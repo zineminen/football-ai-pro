@@ -207,8 +207,8 @@ class SportradarClient:
         """Read a bounded sample of one season's schedule; never fetch an unbounded feed."""
         if not season_id.startswith("sr:season:") or not season_id.removeprefix("sr:season:").isdigit():
             raise ValueError("Invalid Sportradar season ID.")
-        if not 1 <= limit <= 100:
-            raise ValueError("Schedule limit must be between 1 and 100.")
+        if not 1 <= limit <= 1000:
+            raise ValueError("Schedule limit must be between 1 and 1000.")
         payload = await self._get_json(f"seasons/{season_id}/schedules", params={"limit": limit, "start": 0})
         schedules = payload.get("schedules")
         if not isinstance(schedules, list) or any(not isinstance(item, dict) for item in schedules):
