@@ -176,3 +176,39 @@ def test_sportradar_single_league_season_check_rejects_unknown_league(monkeypatc
     response = client.get("/v1/providers/sportradar/seasons-check/UNKNOWN")
     assert response.status_code == 400
     assert response.json()["detail"]["status"] == "unsupported_league"
+
+
+
+def test_sportradar_schedule_check_uses_one_bounded_feed_request(monkeypatch):
+    import app.main as main
+
+    calls = []
+
+    async def fake_schedule(self, season_id, limit=10):
+        calls.append((season_id, limit))
+        return {
+            "season_id": season_id,
+            "generated_at": "2026-12-27T00:00:00+00:00",
+            "returned_match_count": 1,
+            "matches": [{"sport_event_id": "sr:sport_event:1", "start_time": "2026-12-28T00:00:00+00:00"}],
+        }
+
+    monkeypatch.setattr(main.settings, "sportradar_api_key", "unit-test-only")
+    monkeypatch.setattr(main.SportradarClient, "fetch_season_schedule", fake_schedule)
+    monkeypatch.setattr(main, "_last_sportradar_schedule_at", 0.0)
+    response = client.get("/v1/providers/sportradar/schedules-check/EPL")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["season_id"] == "sr:season:140756"
+    assert body["returned_match_count"] == 1
+    assert calls == [("sr:season:140756", 10)]
+    assert "unit-test-only" not in response.text
+
+
+def test_sportradar_schedule_check_rejects_unknown_league(monkeypatch):
+    import app.main as main
+
+    monkeypatch.setattr(main.settings, "sportradar_api_key", "unit-test-only")
+    response = client.get("/v1/providers/sportradar/schedules-check/UNKNOWN")
+    assert response.status_code == 400
+    assert response.json()["detail"]["status"] == "unsupported_league"
