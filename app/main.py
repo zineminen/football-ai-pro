@@ -1,4 +1,5 @@
 from fastapi import FastAPI, Depends, HTTPException
+from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import Base, engine, get_db
@@ -11,6 +12,43 @@ from app.services.prediction import run_prediction
 
 Base.metadata.create_all(bind=engine)
 app = FastAPI(title="Football AI Pro", version="3.10.0")
+
+PREDICTION_PAGE = """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Football AI Pro 3.10</title>
+<style>
+body{margin:0;padding:24px;max-width:900px;margin-inline:auto;background:#0b1220;color:#e8eef9;font-family:system-ui}
+.card{background:#131e31;border:1px solid #2a3a55;border-radius:14px;padding:18px;margin:14px 0}
+label{display:block;margin:12px 0 6px}input,select,button{box-sizing:border-box;width:100%;padding:12px;border-radius:9px;border:1px solid #435675;background:#0c1729;color:#eef4ff;font:inherit}
+button{background:#2563eb;border:0;font-weight:700;margin-top:16px}.status{padding:10px;background:#0c1729;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:600px){.grid{grid-template-columns:1fr}}
+small{color:#aebbd0}
+</style></head><body>
+<h1>Football AI Pro 3.10</h1><p>七大成年职业联赛 · 比赛输入与运行状态</p>
+<section class="card"><h2>系统状态</h2><div id="status" class="status">正在检查…</div></section>
+<section class="card"><h2>比赛输入</h2><form id="matchForm">
+<label>联赛</label><select id="league"></select>
+<div class="grid"><div><label>主队</label><input id="home" required maxlength="160" placeholder="主队名称"></div><div><label>客队</label><input id="away" required maxlength="160" placeholder="客队名称"></div></div>
+<label>开球时间（UTC，可选）</label><input id="kickoff" type="datetime-local">
+<button id="submit" type="submit">登记比赛并检查预测资格</button></form>
+<div id="result" class="status" style="margin-top:14px">尚未提交比赛。</div></section>
+<p><small>安全规则：缺少已核验赛前数据或有效联赛模型时，系统会拒绝预测，不会展示模拟概率。</small></p>
+<script>
+const box=document.getElementById('status'),sel=document.getElementById('league'),out=document.getElementById('result'),btn=document.getElementById('submit');
+async function init(){try{const s=await (await fetch('/v1/system/status')).json();box.textContent=JSON.stringify(s,null,2);const l=await (await fetch('/v1/leagues')).json();sel.innerHTML=Object.entries(l).map(([k,v])=>'<option value="'+k+'">'+v.name+'</option>').join('')}catch(e){box.textContent='状态检查失败：'+e.message}}
+document.getElementById('matchForm').addEventListener('submit',async e=>{e.preventDefault();btn.disabled=true;try{
+const p={league_key:sel.value,home_team:document.getElementById('home').value.trim(),away_team:document.getElementById('away').value.trim(),is_adult_competition:true};
+const k=document.getElementById('kickoff').value;if(k)p.kickoff_utc=new Date(k).toISOString();
+const cr=await fetch('/v1/matches',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});const m=await cr.json();if(!cr.ok)throw new Error(JSON.stringify(m));
+const pr=await fetch('/v1/predictions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({match_id:m.id})});const r=await pr.json();
+out.textContent='比赛记录：'+JSON.stringify(m,null,2)+'\n预测资格检查（HTTP '+pr.status+'）：\n'+JSON.stringify(r,null,2);
+}catch(err){out.textContent='操作失败：'+err.message}finally{btn.disabled=false}});
+init();
+</script></body></html>"""
+
+@app.get("/", response_class=HTMLResponse)
+def prediction_page():
+    return PREDICTION_PAGE
 
 @app.get("/health")
 def health():
