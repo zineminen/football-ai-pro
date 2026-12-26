@@ -30,7 +30,7 @@ button{background:#2563eb;border:0;font-weight:700;margin-top:16px}.status{paddi
 small{color:#aebbd0}
 </style></head><body>
 <h1>Football AI Pro 3.10</h1><p>七大成年职业联赛 · 比赛输入与运行状态</p>
-<section class="card"><h2>系统状态</h2><div id="status" class="status">正在检查…</div></section>
+<section class="card"><h2>系统状态</h2><div id="status" class="status">正在检查…</div><button id="srTest" type="button">测试 Sportradar 连接</button><div id="srResult" class="status" style="margin-top:10px">连接测试尚未执行。需要先在 Render 配置 SPORTRADAR_API_KEY。</div></section>
 <section class="card"><h2>比赛输入</h2><form id="matchForm">
 <label>联赛</label><select id="league"></select>
 <div class="grid"><div><label>主队</label><input id="home" required maxlength="160" placeholder="主队名称"></div><div><label>客队</label><input id="away" required maxlength="160" placeholder="客队名称"></div></div>
@@ -39,7 +39,7 @@ small{color:#aebbd0}
 <div id="result" class="status" style="margin-top:14px">尚未提交比赛。</div></section>
 <p><small>安全规则：缺少已核验赛前数据或有效联赛模型时，系统会拒绝预测，不会展示模拟概率。</small></p>
 <script>
-const box=document.getElementById('status'),sel=document.getElementById('league'),out=document.getElementById('result'),btn=document.getElementById('submit');
+const box=document.getElementById('status'),sel=document.getElementById('league'),out=document.getElementById('result'),btn=document.getElementById('submit'),srBtn=document.getElementById('srTest'),srOut=document.getElementById('srResult');
 async function init(){try{const s=await (await fetch('/v1/system/status')).json();box.textContent=JSON.stringify(s,null,2);const l=await (await fetch('/v1/leagues')).json();sel.innerHTML=Object.entries(l).map(([k,v])=>'<option value="'+k+'">'+v.name+'</option>').join('')}catch(e){box.textContent='状态检查失败：'+e.message}}
 document.getElementById('matchForm').addEventListener('submit',async e=>{e.preventDefault();btn.disabled=true;try{
 const p={league_key:sel.value,home_team:document.getElementById('home').value.trim(),away_team:document.getElementById('away').value.trim(),is_adult_competition:true};
@@ -48,6 +48,7 @@ const cr=await fetch('/v1/matches',{method:'POST',headers:{'Content-Type':'appli
 const pr=await fetch('/v1/predictions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({match_id:m.id})});const r=await pr.json();
 out.textContent='比赛记录：'+JSON.stringify(m,null,2)+'\n预测资格检查（HTTP '+pr.status+'）：\n'+JSON.stringify(r,null,2);
 }catch(err){out.textContent='操作失败：'+err.message}finally{btn.disabled=false}});
+srBtn.addEventListener('click',async()=>{srBtn.disabled=true;srOut.textContent='正在进行一次只读连接检查…';try{const r=await fetch('/v1/providers/sportradar/test-connection',{method:'POST'});const data=await r.json();srOut.textContent='HTTP '+r.status+'\\n'+JSON.stringify(data,null,2)}catch(e){srOut.textContent='连接检查请求失败：'+e.message}finally{srBtn.disabled=false}});
 init();
 </script></body></html>"""
 
