@@ -16,6 +16,7 @@ from app.services.prediction import run_prediction
 Base.metadata.create_all(bind=engine)
 app = FastAPI(title="Football AI Pro", version="3.10.0")
 _last_sportradar_test_at = 0.0
+_last_sportradar_coverage_at = 0.0
 SPORTRADAR_TEST_COOLDOWN_SECONDS = 60
 
 PREDICTION_PAGE = """<!doctype html>
@@ -116,6 +117,41 @@ async def test_sportradar_connection():
             "category": exc.category,
             "upstream_status": exc.status_code,
             "message": str(exc),
+        }) from None
+
+
+@app.get("/v1/providers/sportradar/coverage-check")
+async def sportradar_coverage_check():
+    """One-request catalog lookup for the seven requested adult competitions."""
+    global _last_sportradar_coverage_at
+    if not settings.sportradar_api_key:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured",
+            "message": "SPORTRADAR_API_KEY is not configured in Render.",
+        })
+    now = time.monotonic()
+    remaining = SPORTRADAR_TEST_COOLDOWN_SECONDS - (now - _last_sportradar_coverage_at)
+    if remaining > 0:
+        raise HTTPException(status_code=429, detail={
+            "status": "cooldown",
+            "retry_after_seconds": int(remaining) + 1,
+            "message": "Coverage check is rate-limited to one request per minute.",
+        })
+    _last_sportradar_coverage_at = now
+    try:
+        client = SportradarClient()
+        competitions = await client.fetch_competitions()
+        result = client.summarize_target_competitions(competitions)
+        return {"status": "catalog_checked", "provider": "sportradar", **result}
+    except ProviderNotConfigured:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured", "message": "SPORTRADAR_API_KEY is not configured."
+        }) from None
+    except SportradarAPIError as exc:
+        code = 504 if exc.category == "timeout" else 429 if exc.category == "rate_limit" else 502
+        raise HTTPException(status_code=code, detail={
+            "status": "failed", "category": exc.category,
+            "upstream_status": exc.status_code, "message": str(exc),
         }) from None
 
 
