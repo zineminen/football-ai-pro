@@ -79,7 +79,11 @@ async def teams_check(league_key: str):
     client = SportradarClient()
     try:
         payload = await client._get_json(f"seasons/{target['season_id']}/competitors")
-        rows = payload.get("competitors")
+        # Soccer v4 documents the response array as "season_competitors";
+        # accept "competitors" as a compatibility fallback for older wrappers.
+        rows = payload.get("season_competitors")
+        if rows is None:
+            rows = payload.get("competitors")
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
             raise SportradarAPIError("schema", "Season competitors response was malformed.", 200)
         competitors = []
@@ -89,6 +93,7 @@ async def teams_check(league_key: str):
                 "id": item.get("id"),
                 "name": item.get("name"),
                 "short_name": item.get("short_name"),
+                "long_name": item.get("long_name"),
                 "abbreviation": item.get("abbreviation"),
                 "gender": item.get("gender"),
                 "age_group": item.get("age_group"),
