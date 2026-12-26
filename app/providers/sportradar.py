@@ -56,7 +56,7 @@ class SportradarClient:
             if configured else "SPORTRADAR_API_KEY is not configured.",
         )
 
-    async def _get_json(self, feed_path: str) -> dict[str, Any]:
+    async def _get_json(self, feed_path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         if not self._api_key or not self._api_key.strip():
             raise ProviderNotConfigured("SPORTRADAR_API_KEY is not configured.")
 
@@ -71,7 +71,7 @@ class SportradarClient:
                 transport=self._transport,
                 follow_redirects=False,
             ) as client:
-                response = await client.get(url, headers=headers)
+                response = await client.get(url, headers=headers, params=params)
         except httpx.TimeoutException:
             raise SportradarAPIError("timeout", "Sportradar request timed out.") from None
         except httpx.RequestError:
@@ -202,6 +202,46 @@ class SportradarClient:
                 "is_current": season.get("current_season"),
             })
         return {"competition_id": competition_id, "season_count": len(safe_seasons), "seasons": safe_seasons}
+
+    async def fetch_season_schedule(self, season_id: str, limit: int = 10) -> dict[str, Any]:
+        """Read a bounded sample of one season's schedule; never fetch an unbounded feed."""
+        if not season_id.startswith("sr:season:") or not season_id.removeprefix("sr:season:").isdigit():
+            raise ValueError("Invalid Sportradar season ID.")
+        if not 1 <= limit <= 100:
+            raise ValueError("Schedule limit must be between 1 and 100.")
+        payload = await self._get_json(f"seasons/{season_id}/schedules", params={"limit": limit, "start": 0})
+        schedules = payload.get("schedules")
+        if not isinstance(schedules, list) or any(not isinstance(item, dict) for item in schedules):
+            raise SportradarAPIError("schema", "Sportradar season schedule response was malformed.", 200)
+        safe_matches = []
+        for item in schedules:
+            event = item.get("sport_event") if isinstance(item.get("sport_event"), dict) else {}
+            context = event.get("sport_event_context") if isinstance(event.get("sport_event_context"), dict) else {}
+            competition = context.get("competition") if isinstance(context.get("competition"), dict) else {}
+            competitors = event.get("competitors") if isinstance(event.get("competitors"), list) else []
+            safe_competitors = []
+            for competitor in competitors:
+                if isinstance(competitor, dict):
+                    safe_competitors.append({
+                        "id": competitor.get("id"),
+                        "name": competitor.get("name"),
+                        "qualifier": competitor.get("qualifier"),
+                    })
+            safe_matches.append({
+                "sport_event_id": event.get("id"),
+                "start_time": event.get("start_time"),
+                "start_time_confirmed": event.get("start_time_confirmed"),
+                "status": item.get("sport_event_status", {}).get("status") if isinstance(item.get("sport_event_status"), dict) else None,
+                "competitors": safe_competitors,
+                "coverage": item.get("coverage"),
+                "competition": competition.get("name"),
+            })
+        return {
+            "season_id": season_id,
+            "generated_at": payload.get("generated_at"),
+            "returned_match_count": len(safe_matches),
+            "matches": safe_matches,
+        }
 
     async def fetch_match_data(self, *args: Any, **kwargs: Any) -> None:
         raise NotImplementedError(
