@@ -60,3 +60,21 @@ def test_sportradar_connection_check_returns_catalog_result(monkeypatch):
     assert response.json()["status"] == "connected"
     assert response.json()["competitions_count"] == 7
     assert "unit-test-only" not in response.text
+
+
+def test_sportradar_catalog_matches_only_exact_country_and_mens_gender():
+    from app.providers.sportradar import SportradarClient
+
+    rows = [
+        {"competition": {"id": "sr:competition:17", "name": "Premier League", "gender": "men"},
+         "category": {"name": "England", "country_code": "ENG"}},
+        {"competition": {"id": "sr:competition:999", "name": "Premier League", "gender": "women"},
+         "category": {"name": "England", "country_code": "ENG"}},
+        {"competition": {"id": "sr:competition:18", "name": "J1 League", "gender": "men"},
+         "category": {"name": "Japan", "country_code": "JPN"}},
+    ]
+    result = SportradarClient.summarize_target_competitions(rows)
+    assert result["leagues"]["EPL"]["adult_men_confirmed"] is True
+    assert result["leagues"]["EPL"]["candidates"][0]["id"] == "sr:competition:17"
+    assert result["leagues"]["J_LEAGUE"]["adult_men_confirmed"] is True
+    assert result["leagues"]["LALIGA"]["catalog_match"] is False
