@@ -19,6 +19,7 @@ _last_sportradar_test_at = 0.0
 _last_sportradar_coverage_at = 0.0
 _last_sportradar_seasons_at = 0.0
 _last_sportradar_single_season_at = 0.0
+_last_sportradar_schedule_at = 0.0
 SPORTRADAR_TEST_COOLDOWN_SECONDS = 60
 
 PREDICTION_PAGE = """<!doctype html>
@@ -290,6 +291,64 @@ async def sportradar_single_league_seasons_check(league_key: str):
             "category": exc.category,
             "upstream_status": exc.status_code,
             "message": str(exc),
+        }) from None
+
+
+@app.get("/v1/providers/sportradar/schedules-check/{league_key}")
+async def sportradar_single_league_schedule_check(league_key: str):
+    """Check one known, date-current season schedule with a single bounded upstream request."""
+    global _last_sportradar_schedule_at
+    if not settings.sportradar_api_key:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured",
+            "message": "SPORTRADAR_API_KEY is not configured in Render.",
+        })
+    targets = {
+        "EPL": {"name": "Premier League", "season_id": "sr:season:140756", "season_name": "Premier League 26/27", "competition_id": "sr:competition:17"},
+        "LALIGA": {"name": "LaLiga", "season_id": "sr:season:142176", "season_name": "LaLiga 26/27", "competition_id": "sr:competition:8"},
+        "SERIE_A": {"name": "Serie A", "season_id": "sr:season:140782", "season_name": "Serie A 26/27", "competition_id": "sr:competition:23"},
+        "BUNDESLIGA": {"name": "Bundesliga", "season_id": "sr:season:140768", "season_name": "Bundesliga 26/27", "competition_id": "sr:competition:35"},
+        "LIGUE_1": {"name": "Ligue 1", "season_id": "sr:season:140780", "season_name": "Ligue 1 26/27", "competition_id": "sr:competition:34"},
+        "J_LEAGUE": {"name": "J1 League", "season_id": "sr:season:142740", "season_name": "J1 League 26/27", "competition_id": "sr:competition:196"},
+        "A_LEAGUE_MEN": {"name": "A-League", "season_id": "sr:season:144174", "season_name": "A-League 26/27", "competition_id": "sr:competition:136"},
+    }
+    key = league_key.upper()
+    target = targets.get(key)
+    if target is None:
+        raise HTTPException(status_code=400, detail={
+            "status": "unsupported_league", "allowed_leagues": list(targets),
+        })
+    now = time.monotonic()
+    cooldown_seconds = 60
+    remaining = cooldown_seconds - (now - _last_sportradar_schedule_at)
+    if remaining > 0:
+        raise HTTPException(status_code=429, detail={
+            "status": "cooldown",
+            "retry_after_seconds": int(remaining) + 1,
+            "message": "Single-league schedule check is limited to one upstream request per minute.",
+        })
+    _last_sportradar_schedule_at = now
+    client = SportradarClient()
+    try:
+        data = await client.fetch_season_schedule(target["season_id"], limit=10)
+        return {
+            "status": "accessible",
+            "provider": "sportradar",
+            "access_level": client.access_level,
+            "league_key": key,
+            **target,
+            **data,
+            "validation_scope": "one season schedule feed, first 10 events only; teams, lineups and detailed match statistics remain untested",
+        }
+    except ProviderNotConfigured:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured", "message": "SPORTRADAR_API_KEY is not configured."
+        }) from None
+    except SportradarAPIError as exc:
+        code = 504 if exc.category == "timeout" else 429 if exc.category == "rate_limit" else 502
+        raise HTTPException(status_code=code, detail={
+            "status": "failed", "league_key": key, "category": exc.category,
+            "upstream_status": exc.status_code, "message": str(exc),
         }) from None
 
 
