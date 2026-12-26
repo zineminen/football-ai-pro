@@ -187,7 +187,7 @@ class SportradarClient:
         """Read the season catalog for one known competition ID; return sanitized fields only."""
         if not competition_id.startswith("sr:competition:") or not competition_id.removeprefix("sr:competition:").isdigit():
             raise ValueError("Invalid Sportradar competition ID.")
-        payload = await self._get_json(f"seasons/{competition_id}")
+        payload = await self._get_json(f"competitions/{competition_id}/seasons")
         seasons = payload.get("seasons")
         if not isinstance(seasons, list) or any(not isinstance(item, dict) for item in seasons):
             raise SportradarAPIError("schema", "Sportradar seasons response was malformed.", 200)
