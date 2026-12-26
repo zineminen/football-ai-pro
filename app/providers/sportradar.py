@@ -183,6 +183,26 @@ class SportradarClient:
             "validation_scope": "competition catalog matching only; season and match-feed access not yet tested",
         }
 
+    async def fetch_competition_seasons(self, competition_id: str) -> dict[str, Any]:
+        """Read the season catalog for one known competition ID; return sanitized fields only."""
+        if not competition_id.startswith("sr:competition:") or not competition_id.removeprefix("sr:competition:").isdigit():
+            raise ValueError("Invalid Sportradar competition ID.")
+        payload = await self._get_json(f"seasons/{competition_id}")
+        seasons = payload.get("seasons")
+        if not isinstance(seasons, list) or any(not isinstance(item, dict) for item in seasons):
+            raise SportradarAPIError("schema", "Sportradar seasons response was malformed.", 200)
+        safe_seasons = []
+        for season in seasons:
+            safe_seasons.append({
+                "id": season.get("id"),
+                "name": season.get("name"),
+                "year": season.get("year"),
+                "start_date": season.get("start_date"),
+                "end_date": season.get("end_date"),
+                "is_current": season.get("current_season"),
+            })
+        return {"competition_id": competition_id, "season_count": len(safe_seasons), "seasons": safe_seasons}
+
     async def fetch_match_data(self, *args: Any, **kwargs: Any) -> None:
         raise NotImplementedError(
             "Match-feed collection and normalization are not enabled yet; do not treat catalog access as match data."
