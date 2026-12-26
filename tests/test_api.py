@@ -78,3 +78,63 @@ def test_sportradar_catalog_matches_only_exact_country_and_mens_gender():
     assert result["leagues"]["EPL"]["candidates"][0]["id"] == "sr:competition:17"
     assert result["leagues"]["J_LEAGUE"]["adult_men_confirmed"] is True
     assert result["leagues"]["LALIGA"]["catalog_match"] is False
+
+
+def test_sportradar_seasons_check_requires_server_side_key(monkeypatch):
+    import app.main as main
+
+    monkeypatch.setattr(main.settings, "sportradar_api_key", None)
+    response = client.get("/v1/providers/sportradar/seasons-check")
+    assert response.status_code == 503
+    assert response.json()["detail"]["status"] == "not_configured"
+
+
+def test_sportradar_seasons_check_queries_all_seven_competitions(monkeypatch):
+    import app.main as main
+
+    calls = []
+
+    async def fake_fetch_seasons(self, competition_id):
+        calls.append(competition_id)
+        return {
+            "competition_id": competition_id,
+            "season_count": 1,
+            "seasons": [{"id": "sr:season:1", "name": "2026", "year": "2026",
+                         "start_date": "2026-01-01", "end_date": "2026-12-31",
+                         "is_current": True}],
+        }
+
+    monkeypatch.setattr(main.settings, "sportradar_api_key", "unit-test-only")
+    monkeypatch.setattr(main.SportradarClient, "fetch_competition_seasons", fake_fetch_seasons)
+    monkeypatch.setattr(main, "_last_sportradar_seasons_at", 0.0)
+    response = client.get("/v1/providers/sportradar/seasons-check")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "seasons_checked"
+    assert body["requests_made"] == 7
+    assert body["accessible_leagues"] == 7
+    assert len(calls) == 7
+    assert body["leagues"]["EPL"]["status"] == "accessible"
+    assert "unit-test-only" not in response.text
+
+
+def test_sportradar_seasons_check_stops_after_rate_limit(monkeypatch):
+    import app.main as main
+    from app.providers.sportradar import SportradarAPIError
+
+    calls = []
+
+    async def fake_fetch_seasons(self, competition_id):
+        calls.append(competition_id)
+        raise SportradarAPIError("rate_limit", "Sportradar request quota/rate limit reached.", 429)
+
+    monkeypatch.setattr(main.settings, "sportradar_api_key", "unit-test-only")
+    monkeypatch.setattr(main.SportradarClient, "fetch_competition_seasons", fake_fetch_seasons)
+    monkeypatch.setattr(main, "_last_sportradar_seasons_at", 0.0)
+    response = client.get("/v1/providers/sportradar/seasons-check")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["requests_made"] == 1
+    assert len(calls) == 1
+    assert body["leagues"]["EPL"]["status"] == "failed"
+    assert body["leagues"]["LALIGA"]["status"] == "not_checked"
