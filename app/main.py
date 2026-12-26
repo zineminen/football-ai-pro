@@ -17,6 +17,7 @@ Base.metadata.create_all(bind=engine)
 app = FastAPI(title="Football AI Pro", version="3.10.0")
 _last_sportradar_test_at = 0.0
 _last_sportradar_coverage_at = 0.0
+_last_sportradar_seasons_at = 0.0
 SPORTRADAR_TEST_COOLDOWN_SECONDS = 60
 
 PREDICTION_PAGE = """<!doctype html>
@@ -153,6 +154,77 @@ async def sportradar_coverage_check():
             "status": "failed", "category": exc.category,
             "upstream_status": exc.status_code, "message": str(exc),
         }) from None
+
+
+@app.get("/v1/providers/sportradar/seasons-check")
+async def sportradar_seasons_check():
+    """Check season-feed access for the seven catalog-confirmed adult men's competitions."""
+    global _last_sportradar_seasons_at
+    if not settings.sportradar_api_key:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured",
+            "message": "SPORTRADAR_API_KEY is not configured in Render.",
+        })
+
+    now = time.monotonic()
+    cooldown_seconds = 300
+    remaining = cooldown_seconds - (now - _last_sportradar_seasons_at)
+    if remaining > 0:
+        raise HTTPException(status_code=429, detail={
+            "status": "cooldown",
+            "retry_after_seconds": int(remaining) + 1,
+            "message": "Season access check is limited to one run every five minutes.",
+        })
+
+    _last_sportradar_seasons_at = now
+    targets = {
+        "EPL": {"name": "Premier League", "competition_id": "sr:competition:17"},
+        "LALIGA": {"name": "LaLiga", "competition_id": "sr:competition:8"},
+        "SERIE_A": {"name": "Serie A", "competition_id": "sr:competition:23"},
+        "BUNDESLIGA": {"name": "Bundesliga", "competition_id": "sr:competition:35"},
+        "LIGUE_1": {"name": "Ligue 1", "competition_id": "sr:competition:34"},
+        "J_LEAGUE": {"name": "J1 League", "competition_id": "sr:competition:196"},
+        "A_LEAGUE_MEN": {"name": "A-League", "competition_id": "sr:competition:136"},
+    }
+
+    client = SportradarClient()
+    results = {}
+    requests_made = 0
+    rate_limited = False
+    for key, target in targets.items():
+        if rate_limited:
+            results[key] = {
+                **target, "status": "not_checked",
+                "reason": "Skipped because Sportradar rate limit was reached.",
+            }
+            continue
+        requests_made += 1
+        try:
+            data = await client.fetch_competition_seasons(target["competition_id"])
+            results[key] = {**target, "status": "accessible", **data}
+        except SportradarAPIError as exc:
+            results[key] = {
+                **target, "status": "failed", "category": exc.category,
+                "upstream_status": exc.status_code, "message": str(exc),
+            }
+            if exc.category == "rate_limit":
+                rate_limited = True
+        except ProviderNotConfigured:
+            raise HTTPException(status_code=503, detail={
+                "status": "not_configured", "message": "SPORTRADAR_API_KEY is not configured."
+            }) from None
+
+    accessible = sum(1 for item in results.values() if item["status"] == "accessible")
+    return {
+        "status": "seasons_checked",
+        "provider": "sportradar",
+        "access_level": client.access_level,
+        "requests_made": requests_made,
+        "accessible_leagues": accessible,
+        "total_leagues": len(targets),
+        "leagues": results,
+        "validation_scope": "season catalog access only; schedules, teams, lineups and match feeds remain untested",
+    }
 
 
 @app.get("/v1/leagues")
