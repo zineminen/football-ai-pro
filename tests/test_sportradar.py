@@ -1,0 +1,83 @@
+import asyncio
+
+import httpx
+import pytest
+
+from app.providers.base import ProviderNotConfigured
+from app.providers.sportradar import SportradarAPIError, SportradarClient
+
+
+def client_with_response(response):
+    def handler(request):
+        assert request.url.path == "/soccer/trial/v4/en/competitions.json"
+        assert request.headers.get("x-api-key") == "test-secret"
+        return response
+    return SportradarClient(
+        api_key="test-secret",
+        access_level="trial",
+        transport=httpx.MockTransport(handler),
+    )
+
+
+def test_connection_success():
+    client = client_with_response(httpx.Response(
+        200, json={"competitions": [{"id": "sr:competition:17"}]},
+        headers={"content-type": "application/json"},
+    ))
+    result = asyncio.run(client.test_connection())
+    assert result["success"] is True
+    assert result["competitions_count"] == 1
+    assert result["validation_scope"].endswith("connectivity only")
+
+
+def test_missing_key_fails_before_network():
+    client = SportradarClient(api_key="")
+    with pytest.raises(ProviderNotConfigured):
+        asyncio.run(client.test_connection())
+
+
+@pytest.mark.parametrize("status,category", [
+    (401, "authentication_or_entitlement"),
+    (403, "authentication_or_entitlement"),
+    (404, "endpoint"),
+    (429, "rate_limit"),
+    (503, "upstream"),
+])
+def test_http_errors_are_classified_and_sanitized(status, category):
+    client = client_with_response(httpx.Response(
+        status, text="upstream body must not be copied into errors",
+        headers={"content-type": "text/html"},
+    ))
+    with pytest.raises(SportradarAPIError) as exc:
+        asyncio.run(client.test_connection())
+    assert exc.value.category == category
+    assert "test-secret" not in str(exc.value)
+    assert "upstream body" not in str(exc.value)
+
+
+def test_invalid_json_is_rejected():
+    client = client_with_response(httpx.Response(
+        200, text="not-json", headers={"content-type": "application/json"},
+    ))
+    with pytest.raises(SportradarAPIError) as exc:
+        asyncio.run(client.test_connection())
+    assert exc.value.category == "invalid_json"
+
+
+def test_unexpected_schema_is_rejected():
+    client = client_with_response(httpx.Response(
+        200, json={"unexpected": []}, headers={"content-type": "application/json"},
+    ))
+    with pytest.raises(SportradarAPIError) as exc:
+        asyncio.run(client.test_connection())
+    assert exc.value.category == "schema"
+
+
+def test_production_access_level_builds_production_path():
+    def handler(request):
+        assert request.url.path == "/soccer/production/v4/en/competitions.json"
+        return httpx.Response(200, json={"competitions": []},
+                              headers={"content-type": "application/json"})
+    client = SportradarClient(api_key="test-secret", access_level="production",
+                              transport=httpx.MockTransport(handler))
+    assert client.access_level == "production"
