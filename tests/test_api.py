@@ -26,3 +26,37 @@ def test_prediction_is_not_fabricated():
     response = client.post("/v1/predictions", json={"match_id": match.json()["id"]})
     assert response.status_code == 503
     assert "blocked" in str(response.json()).lower()
+
+
+def test_sportradar_connection_check_requires_server_side_key(monkeypatch):
+    import app.main as main
+
+    monkeypatch.setattr(main.settings, "sportradar_api_key", None)
+    response = client.post("/v1/providers/sportradar/test-connection")
+    assert response.status_code == 503
+    assert response.json()["detail"]["status"] == "not_configured"
+
+
+def test_sportradar_connection_check_returns_catalog_result(monkeypatch):
+    import asyncio
+    import app.main as main
+
+    async def fake_test_connection(self):
+        return {
+            "success": True,
+            "provider": "sportradar",
+            "access_level": "trial",
+            "http_status": 200,
+            "competitions_count": 7,
+            "observed_at": "2026-12-27T00:00:00+00:00",
+            "validation_scope": "Soccer v4 competitions catalog connectivity only",
+        }
+
+    monkeypatch.setattr(main.settings, "sportradar_api_key", "unit-test-only")
+    monkeypatch.setattr(main.SportradarClient, "test_connection", fake_test_connection)
+    monkeypatch.setattr(main, "_last_sportradar_test_at", 0.0)
+    response = client.post("/v1/providers/sportradar/test-connection")
+    assert response.status_code == 200
+    assert response.json()["status"] == "connected"
+    assert response.json()["competitions_count"] == 7
+    assert "unit-test-only" not in response.text
