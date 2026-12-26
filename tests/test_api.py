@@ -138,3 +138,41 @@ def test_sportradar_seasons_check_stops_after_rate_limit(monkeypatch):
     assert len(calls) == 1
     assert body["leagues"]["EPL"]["status"] == "failed"
     assert body["leagues"]["LALIGA"]["status"] == "not_checked"
+
+
+
+def test_sportradar_single_league_season_check_uses_one_upstream_request(monkeypatch):
+    import app.main as main
+
+    calls = []
+
+    async def fake_fetch_seasons(self, competition_id):
+        calls.append(competition_id)
+        return {
+            "competition_id": competition_id,
+            "season_count": 1,
+            "seasons": [{"id": "sr:season:1", "name": "2026/27", "year": "2026/27",
+                         "start_date": "2026-08-01", "end_date": "2027-05-31",
+                         "is_current": None}],
+        }
+
+    monkeypatch.setattr(main.settings, "sportradar_api_key", "unit-test-only")
+    monkeypatch.setattr(main.SportradarClient, "fetch_competition_seasons", fake_fetch_seasons)
+    monkeypatch.setattr(main, "_last_sportradar_single_season_at", 0.0)
+    response = client.get("/v1/providers/sportradar/seasons-check/BUNDESLIGA")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["league_key"] == "BUNDESLIGA"
+    assert body["competition_id"] == "sr:competition:35"
+    assert body["status"] == "accessible"
+    assert len(calls) == 1
+    assert "unit-test-only" not in response.text
+
+
+def test_sportradar_single_league_season_check_rejects_unknown_league(monkeypatch):
+    import app.main as main
+
+    monkeypatch.setattr(main.settings, "sportradar_api_key", "unit-test-only")
+    response = client.get("/v1/providers/sportradar/seasons-check/UNKNOWN")
+    assert response.status_code == 400
+    assert response.json()["detail"]["status"] == "unsupported_league"
