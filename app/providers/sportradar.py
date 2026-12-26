@@ -1,14 +1,137 @@
+"""Small, safe Sportradar Soccer v4 client.
+
+The catalog smoke test validates API connectivity only. It does not imply that
+all requested leagues/feeds are licensed or that match collection is complete.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+import httpx
+
 from app.config import settings
-from app.providers.base import ProviderStatus, ProviderNotConfigured
+from app.providers.base import ProviderNotConfigured, ProviderStatus
+
+
+class SportradarAPIError(RuntimeError):
+    """Sanitized upstream error; never includes request headers or response body."""
+
+    def __init__(self, category: str, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.category = category
+        self.status_code = status_code
+
 
 class SportradarClient:
-    def status(self) -> ProviderStatus:
-        ready = bool(settings.sportradar_api_key)
-        return ProviderStatus("sportradar", ready,
-            "API key present; product entitlement and endpoint validation still required."
-            if ready else "SPORTRADAR_API_KEY is not configured.")
+    BASE_URL = "https://api.sportradar.com"
 
-    async def fetch_match_data(self, *args, **kwargs):
-        if not settings.sportradar_api_key:
-            raise ProviderNotConfigured("Sportradar API key is missing.")
-        raise NotImplementedError("Implement licensed Sportradar endpoints, normalization and rate limits before collection.")
+    def __init__(
+        self,
+        api_key: str | None = None,
+        access_level: str | None = None,
+        language: str | None = None,
+        timeout_seconds: float | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._api_key = settings.sportradar_api_key if api_key is None else api_key
+        self.access_level = access_level or settings.sportradar_access_level
+        self.language = language or settings.sportradar_language
+        self.timeout_seconds = timeout_seconds or settings.sportradar_timeout_seconds
+        self._transport = transport
+
+        if self.access_level not in {"trial", "production"}:
+            raise ValueError("SPORTRADAR_ACCESS_LEVEL must be trial or production.")
+        if not self.language or not self.language.isalpha() or len(self.language) not in {2, 3}:
+            raise ValueError("SPORTRADAR_LANGUAGE must be a supported language code.")
+        if self.timeout_seconds <= 0:
+            raise ValueError("SPORTRADAR_TIMEOUT_SECONDS must be positive.")
+
+    def status(self) -> ProviderStatus:
+        configured = bool(self._api_key and self._api_key.strip())
+        return ProviderStatus(
+            "sportradar",
+            configured,
+            "Key configured; live connectivity and product entitlements are not yet verified."
+            if configured else "SPORTRADAR_API_KEY is not configured.",
+        )
+
+    async def _get_json(self, feed_path: str) -> dict[str, Any]:
+        if not self._api_key or not self._api_key.strip():
+            raise ProviderNotConfigured("SPORTRADAR_API_KEY is not configured.")
+
+        url = f"{self.BASE_URL}/soccer/{self.access_level}/v4/{self.language}/{feed_path}.json"
+        headers = {
+            "accept": "application/json",
+            "x-api-key": self._api_key.strip(),
+        }
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(self.timeout_seconds, connect=min(5.0, self.timeout_seconds)),
+                transport=self._transport,
+                follow_redirects=False,
+            ) as client:
+                response = await client.get(url, headers=headers)
+        except httpx.TimeoutException:
+            raise SportradarAPIError("timeout", "Sportradar request timed out.") from None
+        except httpx.RequestError:
+            raise SportradarAPIError("network", "Could not reach Sportradar API.") from None
+
+        status = response.status_code
+        if status in {401, 403}:
+            raise SportradarAPIError(
+                "authentication_or_entitlement",
+                "Sportradar rejected the key or this product/access level is not enabled.",
+                status,
+            )
+        if status == 404:
+            raise SportradarAPIError("endpoint", "Sportradar endpoint was not found.", status)
+        if status == 429:
+            retry_after = response.headers.get("Retry-After")
+            suffix = f" Retry-After: {retry_after}." if retry_after else ""
+            raise SportradarAPIError("rate_limit", "Sportradar request quota/rate limit reached." + suffix, status)
+        if 500 <= status <= 599:
+            raise SportradarAPIError("upstream", "Sportradar service returned a server error.", status)
+        if status < 200 or status >= 300:
+            raise SportradarAPIError("http", f"Sportradar returned HTTP {status}.", status)
+
+        content_type = response.headers.get("content-type", "").lower()
+        if "json" not in content_type:
+            raise SportradarAPIError("content_type", "Sportradar response was not JSON.", status)
+        try:
+            payload = response.json()
+        except ValueError:
+            raise SportradarAPIError("invalid_json", "Sportradar returned invalid JSON.", status) from None
+        if not isinstance(payload, dict):
+            raise SportradarAPIError("schema", "Sportradar JSON response had an unexpected shape.", status)
+        return payload
+
+    async def test_connection(self) -> dict[str, Any]:
+        """One-request, read-only connectivity check against the competitions catalog."""
+        payload = await self._get_json("competitions")
+        competitions = payload.get("competitions")
+        if not isinstance(competitions, list):
+            raise SportradarAPIError(
+                "schema", "Sportradar competitions response did not contain a competitions list.", 200
+            )
+        return {
+            "success": True,
+            "provider": "sportradar",
+            "access_level": self.access_level,
+            "http_status": 200,
+            "competitions_count": len(competitions),
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "validation_scope": "Soccer v4 competitions catalog connectivity only",
+        }
+
+    async def fetch_competitions(self) -> list[dict[str, Any]]:
+        payload = await self._get_json("competitions")
+        competitions = payload.get("competitions")
+        if not isinstance(competitions, list) or any(not isinstance(item, dict) for item in competitions):
+            raise SportradarAPIError("schema", "Sportradar competitions payload is malformed.", 200)
+        return competitions
+
+    async def fetch_match_data(self, *args: Any, **kwargs: Any) -> None:
+        raise NotImplementedError(
+            "Match-feed collection and normalization are not enabled yet; do not treat catalog access as match data."
+        )
