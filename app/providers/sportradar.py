@@ -131,6 +131,58 @@ class SportradarClient:
             raise SportradarAPIError("schema", "Sportradar competitions payload is malformed.", 200)
         return competitions
 
+    @staticmethod
+    def summarize_target_competitions(competitions: list[dict[str, Any]]) -> dict[str, Any]:
+        """Match requested adult leagues against catalog metadata without guessing IDs."""
+        targets = {
+            "EPL": {"country": "ENG", "aliases": {"premier league", "english premier league"}},
+            "LALIGA": {"country": "ESP", "aliases": {"la liga", "laliga", "primera division"}},
+            "SERIE_A": {"country": "ITA", "aliases": {"serie a", "italian serie a"}},
+            "BUNDESLIGA": {"country": "DEU", "aliases": {"bundesliga", "german bundesliga"}},
+            "LIGUE_1": {"country": "FRA", "aliases": {"ligue 1", "league 1"}},
+            "J_LEAGUE": {"country": "JPN", "aliases": {"j1 league", "j league", "j.league", "j1"}},
+            "A_LEAGUE_MEN": {"country": "AUS", "aliases": {"a league", "a-league", "a league men"}},
+        }
+
+        def norm(value: Any) -> str:
+            return "".join(ch.lower() for ch in str(value or "") if ch.isalnum())
+
+        result: dict[str, Any] = {}
+        for key, target in targets.items():
+            found = []
+            for item in competitions:
+                comp = item.get("competition") if isinstance(item.get("competition"), dict) else item
+                category = item.get("category") if isinstance(item.get("category"), dict) else {}
+                name = comp.get("name")
+                alt = comp.get("alternative_name")
+                names = {norm(name), norm(alt)}
+                aliases = {norm(x) for x in target["aliases"]}
+                country = str(category.get("country_code") or "").upper()
+                gender = str(comp.get("gender") or "").lower()
+                name_match = bool(names & aliases)
+                country_match = country == target["country"]
+                if name_match and country_match:
+                    found.append({
+                        "id": comp.get("id"),
+                        "name": name,
+                        "alternative_name": alt,
+                        "country": category.get("name"),
+                        "country_code": country or None,
+                        "gender": gender or None,
+                        "adult_men_confirmed": gender == "men",
+                        "catalog_match_only": True,
+                    })
+            result[key] = {
+                "catalog_match": bool(found),
+                "adult_men_confirmed": any(x["adult_men_confirmed"] for x in found),
+                "candidates": found,
+            }
+        return {
+            "catalog_count": len(competitions),
+            "leagues": result,
+            "validation_scope": "competition catalog matching only; season and match-feed access not yet tested",
+        }
+
     async def fetch_match_data(self, *args: Any, **kwargs: Any) -> None:
         raise NotImplementedError(
             "Match-feed collection and normalization are not enabled yet; do not treat catalog access as match data."
