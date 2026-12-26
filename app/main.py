@@ -81,6 +81,7 @@ def system_status():
         "prediction_allowed": False,
     }
 
+@app.get("/v1/providers/sportradar/test-connection")
 @app.post("/v1/providers/sportradar/test-connection")
 async def test_sportradar_connection():
     """Run one server-side, authenticated read-only catalog request; throttled to protect quota."""
