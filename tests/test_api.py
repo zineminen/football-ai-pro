@@ -212,3 +212,46 @@ def test_sportradar_schedule_check_rejects_unknown_league(monkeypatch):
     response = client.get("/v1/providers/sportradar/schedules-check/UNKNOWN")
     assert response.status_code == 400
     assert response.json()["detail"]["status"] == "unsupported_league"
+
+
+
+def test_sportradar_upcoming_check_filters_status_time_and_duplicates(monkeypatch):
+    import app.main as main
+
+    async def fake_schedule(self, season_id, limit=10):
+        assert season_id == "sr:season:140756"
+        assert limit == 1000
+        return {
+            "season_id": season_id,
+            "generated_at": "2026-12-27T00:00:00+00:00",
+            "returned_match_count": 4,
+            "matches": [
+                {"sport_event_id": "sr:sport_event:future", "start_time": "2027-01-10T12:00:00+00:00", "status": "not_started", "competitors": []},
+                {"sport_event_id": "sr:sport_event:closed", "start_time": "2026-12-20T12:00:00+00:00", "status": "closed", "competitors": []},
+                {"sport_event_id": "sr:sport_event:postponed", "start_time": "2027-01-11T12:00:00+00:00", "status": "postponed", "competitors": []},
+                {"sport_event_id": "sr:sport_event:future", "start_time": "2027-01-10T12:00:00+00:00", "status": "not_started", "competitors": []},
+            ],
+        }
+
+    monkeypatch.setattr(main.settings, "sportradar_api_key", "unit-test-only")
+    monkeypatch.setattr(main.SportradarClient, "fetch_season_schedule", fake_schedule)
+    monkeypatch.setattr(main, "_last_sportradar_upcoming_at", -1_000_000.0)
+    response = client.get("/v1/providers/sportradar/upcoming-check/EPL")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["upcoming_match_count"] == 1
+    assert body["upcoming_matches"][0]["sport_event_id"] == "sr:sport_event:future"
+    assert body["duplicate_or_missing_id_count"] == 1
+    assert body["excluded_status_counts"]["closed"] == 1
+    assert body["excluded_status_counts"]["postponed"] == 1
+    assert body["may_be_truncated"] is False
+    assert "unit-test-only" not in response.text
+
+
+def test_sportradar_upcoming_check_rejects_unknown_league(monkeypatch):
+    import app.main as main
+
+    monkeypatch.setattr(main.settings, "sportradar_api_key", "unit-test-only")
+    response = client.get("/v1/providers/sportradar/upcoming-check/UNKNOWN")
+    assert response.status_code == 400
+    assert response.json()["detail"]["status"] == "unsupported_league"
