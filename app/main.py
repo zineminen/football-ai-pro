@@ -1,3 +1,5 @@
+import time
+
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
@@ -6,12 +8,15 @@ from app.database import Base, engine, get_db
 from app.models import Match
 from app.schemas import MatchCreate, MatchOut, PredictionRequest
 from app.leagues import LEAGUES
-from app.providers.sportradar import SportradarClient
+from app.providers.sportradar import SportradarClient, SportradarAPIError
+from app.providers.base import ProviderNotConfigured
 from app.providers.api_football import ApiFootballClient
 from app.services.prediction import run_prediction
 
 Base.metadata.create_all(bind=engine)
 app = FastAPI(title="Football AI Pro", version="3.10.0")
+_last_sportradar_test_at = 0.0
+SPORTRADAR_TEST_COOLDOWN_SECONDS = 60
 
 PREDICTION_PAGE = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -66,9 +71,51 @@ def system_status():
             "sportradar": {"configured": sr.configured, "note": sr.note},
             "api_football": {"configured": af.configured, "note": af.note},
         },
+        "sportradar_connection_test": {
+            "endpoint": "/v1/providers/sportradar/test-connection",
+            "state": "not_tested",
+            "note": "A one-request live catalog check is available; it does not validate every league feed.",
+        },
         "prediction_engine": {"ready": False, "note": "Validated league models are not registered."},
         "prediction_allowed": False,
     }
+
+@app.post("/v1/providers/sportradar/test-connection")
+async def test_sportradar_connection():
+    """Run one read-only catalog request; throttled to protect the account quota."""
+    global _last_sportradar_test_at
+    if not settings.sportradar_api_key:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured",
+            "message": "SPORTRADAR_API_KEY is not configured in Render.",
+        })
+
+    now = time.monotonic()
+    remaining = SPORTRADAR_TEST_COOLDOWN_SECONDS - (now - _last_sportradar_test_at)
+    if remaining > 0:
+        raise HTTPException(status_code=429, detail={
+            "status": "cooldown",
+            "retry_after_seconds": int(remaining) + 1,
+            "message": "Connection test is rate-limited to one request per minute.",
+        })
+
+    _last_sportradar_test_at = now
+    try:
+        result = await SportradarClient().test_connection()
+        return {"status": "connected", **result}
+    except ProviderNotConfigured:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured", "message": "SPORTRADAR_API_KEY is not configured."
+        }) from None
+    except SportradarAPIError as exc:
+        code = 504 if exc.category == "timeout" else 429 if exc.category == "rate_limit" else 502
+        raise HTTPException(status_code=code, detail={
+            "status": "failed",
+            "category": exc.category,
+            "upstream_status": exc.status_code,
+            "message": str(exc),
+        }) from None
+
 
 @app.get("/v1/leagues")
 def leagues():
