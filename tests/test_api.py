@@ -54,7 +54,7 @@ def test_sportradar_connection_check_returns_catalog_result(monkeypatch):
 
     monkeypatch.setattr(main.settings, "sportradar_api_key", "unit-test-only")
     monkeypatch.setattr(main.SportradarClient, "test_connection", fake_test_connection)
-    monkeypatch.setattr(main, "_last_sportradar_test_at", 0.0)
+    monkeypatch.setattr(main, "_last_sportradar_test_at", -1_000_000.0)
     response = client.post("/v1/providers/sportradar/test-connection")
     assert response.status_code == 200
     assert response.json()["status"] == "connected"
@@ -106,7 +106,7 @@ def test_sportradar_seasons_check_queries_all_seven_competitions(monkeypatch):
 
     monkeypatch.setattr(main.settings, "sportradar_api_key", "unit-test-only")
     monkeypatch.setattr(main.SportradarClient, "fetch_competition_seasons", fake_fetch_seasons)
-    monkeypatch.setattr(main, "_last_sportradar_seasons_at", 0.0)
+    monkeypatch.setattr(main, "_last_sportradar_seasons_at", -1_000_000.0)
     response = client.get("/v1/providers/sportradar/seasons-check")
     assert response.status_code == 200
     body = response.json()
@@ -130,7 +130,7 @@ def test_sportradar_seasons_check_stops_after_rate_limit(monkeypatch):
 
     monkeypatch.setattr(main.settings, "sportradar_api_key", "unit-test-only")
     monkeypatch.setattr(main.SportradarClient, "fetch_competition_seasons", fake_fetch_seasons)
-    monkeypatch.setattr(main, "_last_sportradar_seasons_at", 0.0)
+    monkeypatch.setattr(main, "_last_sportradar_seasons_at", -1_000_000.0)
     response = client.get("/v1/providers/sportradar/seasons-check")
     assert response.status_code == 200
     body = response.json()
@@ -158,7 +158,7 @@ def test_sportradar_single_league_season_check_uses_one_upstream_request(monkeyp
 
     monkeypatch.setattr(main.settings, "sportradar_api_key", "unit-test-only")
     monkeypatch.setattr(main.SportradarClient, "fetch_competition_seasons", fake_fetch_seasons)
-    monkeypatch.setattr(main, "_last_sportradar_single_season_at", 0.0)
+    monkeypatch.setattr(main, "_last_sportradar_single_season_at", -1_000_000.0)
     response = client.get("/v1/providers/sportradar/seasons-check/BUNDESLIGA")
     assert response.status_code == 200
     body = response.json()
@@ -195,7 +195,7 @@ def test_sportradar_schedule_check_uses_one_bounded_feed_request(monkeypatch):
 
     monkeypatch.setattr(main.settings, "sportradar_api_key", "unit-test-only")
     monkeypatch.setattr(main.SportradarClient, "fetch_season_schedule", fake_schedule)
-    monkeypatch.setattr(main, "_last_sportradar_schedule_at", 0.0)
+    monkeypatch.setattr(main, "_last_sportradar_schedule_at", -1_000_000.0)
     response = client.get("/v1/providers/sportradar/schedules-check/EPL")
     assert response.status_code == 200
     body = response.json()
