@@ -18,9 +18,11 @@ def test_teams_check_returns_adult_team_directory(monkeypatch):
 
     async def fake_get_json(self, path, params=None):
         calls.append(path)
-        return {"generated_at": "2026-12-27T00:00:00+00:00", "competitors": [
-            {"competitor": {"id": "sr:competitor:1", "name": "Team A", "gender": "male"}},
-            {"competitor": {"id": "sr:competitor:2", "name": "Team B", "gender": "male"}},
+        # Official Soccer v4 Season Competitors schema: flat objects
+        # inside the "season_competitors" array.
+        return {"generated_at": "2026-12-27T00:00:00+00:00", "season_competitors": [
+            {"id": "sr:competitor:1", "name": "Team A", "gender": "male"},
+            {"id": "sr:competitor:2", "name": "Team B", "gender": "male"},
         ]}
 
     monkeypatch.setattr(SportradarClient, "_get_json", fake_get_json)
