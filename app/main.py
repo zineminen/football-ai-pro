@@ -20,6 +20,7 @@ _last_sportradar_coverage_at = 0.0
 _last_sportradar_seasons_at = 0.0
 _last_sportradar_single_season_at = 0.0
 _last_sportradar_schedule_at = 0.0
+_last_sportradar_upcoming_at = 0.0
 SPORTRADAR_TEST_COOLDOWN_SECONDS = 60
 
 PREDICTION_PAGE = """<!doctype html>
@@ -339,6 +340,96 @@ async def sportradar_single_league_schedule_check(league_key: str):
             **target,
             **data,
             "validation_scope": "one season schedule feed, first 10 events only; teams, lineups and detailed match statistics remain untested",
+        }
+    except ProviderNotConfigured:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured", "message": "SPORTRADAR_API_KEY is not configured."
+        }) from None
+    except SportradarAPIError as exc:
+        code = 504 if exc.category == "timeout" else 429 if exc.category == "rate_limit" else 502
+        raise HTTPException(status_code=code, detail={
+            "status": "failed", "league_key": key, "category": exc.category,
+            "upstream_status": exc.status_code, "message": str(exc),
+        }) from None
+
+
+@app.get("/v1/providers/sportradar/upcoming-check/{league_key}")
+async def sportradar_upcoming_schedule_check(league_key: str):
+    """Fetch a full bounded season schedule and return future scheduled, deduplicated events."""
+    global _last_sportradar_upcoming_at
+    if not settings.sportradar_api_key:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured",
+            "message": "SPORTRADAR_API_KEY is not configured in Render.",
+        })
+    targets = {
+        "EPL": {"name": "Premier League", "season_id": "sr:season:140756", "competition_id": "sr:competition:17"},
+        "LALIGA": {"name": "LaLiga", "season_id": "sr:season:142176", "competition_id": "sr:competition:8"},
+        "SERIE_A": {"name": "Serie A", "season_id": "sr:season:140782", "competition_id": "sr:competition:23"},
+        "BUNDESLIGA": {"name": "Bundesliga", "season_id": "sr:season:140768", "competition_id": "sr:competition:35"},
+        "LIGUE_1": {"name": "Ligue 1", "season_id": "sr:season:140780", "competition_id": "sr:competition:34"},
+        "J_LEAGUE": {"name": "J1 League", "season_id": "sr:season:142740", "competition_id": "sr:competition:196"},
+        "A_LEAGUE_MEN": {"name": "A-League", "season_id": "sr:season:144174", "competition_id": "sr:competition:136"},
+    }
+    key = league_key.upper()
+    target = targets.get(key)
+    if target is None:
+        raise HTTPException(status_code=400, detail={
+            "status": "unsupported_league", "allowed_leagues": list(targets),
+        })
+    now = time.monotonic()
+    remaining = 60 - (now - _last_sportradar_upcoming_at)
+    if remaining > 0:
+        raise HTTPException(status_code=429, detail={
+            "status": "cooldown", "retry_after_seconds": int(remaining) + 1,
+            "message": "Upcoming schedule check is limited to one upstream request per minute.",
+        })
+    _last_sportradar_upcoming_at = now
+    from datetime import datetime, timezone
+    client = SportradarClient()
+    try:
+        data = await client.fetch_season_schedule(target["season_id"], limit=1000)
+        observed_at = datetime.now(timezone.utc)
+        seen = set()
+        upcoming = []
+        duplicate_count = 0
+        excluded_status_counts = {}
+        invalid_time_count = 0
+        for match in data["matches"]:
+            event_id = match.get("sport_event_id")
+            if not event_id or event_id in seen:
+                duplicate_count += 1
+                continue
+            seen.add(event_id)
+            status = str(match.get("status") or "").lower()
+            if status not in {"not_started", "scheduled"}:
+                excluded_status_counts[status or "missing"] = excluded_status_counts.get(status or "missing", 0) + 1
+                continue
+            try:
+                kickoff = datetime.fromisoformat(str(match.get("start_time")).replace("Z", "+00:00"))
+                if kickoff.tzinfo is None:
+                    kickoff = kickoff.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                invalid_time_count += 1
+                continue
+            if kickoff <= observed_at:
+                continue
+            upcoming.append(match)
+        upcoming.sort(key=lambda item: item["start_time"])
+        count = data["returned_match_count"]
+        return {
+            "status": "accessible", "provider": "sportradar",
+            "access_level": client.access_level, "league_key": key,
+            **target, "generated_at": data["generated_at"],
+            "observed_at": observed_at.isoformat(),
+            "season_events_returned": count,
+            "upcoming_match_count": len(upcoming),
+            "upcoming_matches": upcoming,
+            "duplicate_or_missing_id_count": duplicate_count,
+            "excluded_status_counts": excluded_status_counts,
+            "invalid_time_count": invalid_time_count,
+            "may_be_truncated": count >= 1000,
+            "validation_scope": "one season schedule request, up to 1000 events; returns only future events with not_started/scheduled status; team, lineup, injury, odds and detailed statistics feeds remain untested",
         }
     except ProviderNotConfigured:
         raise HTTPException(status_code=503, detail={
