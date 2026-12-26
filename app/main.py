@@ -12,9 +12,11 @@ from app.providers.sportradar import SportradarClient, SportradarAPIError
 from app.providers.base import ProviderNotConfigured
 from app.providers.api_football import ApiFootballClient
 from app.services.prediction import run_prediction
+from app.providers.sportradar_checks import router as sportradar_checks_router
 
 Base.metadata.create_all(bind=engine)
 app = FastAPI(title="Football AI Pro", version="3.10.0")
+app.include_router(sportradar_checks_router)
 _last_sportradar_test_at = 0.0
 _last_sportradar_coverage_at = 0.0
 _last_sportradar_seasons_at = 0.0
