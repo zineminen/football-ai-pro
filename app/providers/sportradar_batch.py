@@ -35,6 +35,7 @@ MAX_HISTORY_PER_LEAGUE = 5
 _last_upstream_request_at = 0.0
 _season_catalogs: dict[str, list[str]] = {}
 _season_cursors: dict[str, int] = {league: 0 for league in AUTO_LEAGUES}
+_pinned_seasons: dict[str, str] = {}  # Keep draining a partially processed page before rotating seasons.
 
 _state: dict[str, Any] = {
     "status": "starting",
@@ -182,9 +183,13 @@ async def _run_league(league: str) -> bool:
             flush=True,
         )
     season_ids = _season_catalogs[league]
-    season_index = _season_cursors[league] % len(season_ids)
-    season_id = season_ids[season_index]
-    _season_cursors[league] = (_season_cursors[league] + 1) % len(season_ids)
+    pinned_season = _pinned_seasons.get(league)
+    if pinned_season in season_ids:
+        season_id = pinned_season
+    else:
+        season_index = _season_cursors[league] % len(season_ids)
+        season_id = season_ids[season_index]
+        _season_cursors[league] = (_season_cursors[league] + 1) % len(season_ids)
     offset_key = (league, season_id)
     page_start = _schedule_offsets.get(offset_key, 0)
     schedule = await _invoke(
@@ -210,6 +215,7 @@ async def _run_league(league: str) -> bool:
     if returned_count == 0:
         # End of this season feed: restart from the first page on the next cycle.
         _schedule_offsets[offset_key] = 0
+        _pinned_seasons.pop(league, None)
         await _skip(league, "historical_summary_sample", "Schedule page empty; pagination reset to first page.")
         return True
 
@@ -222,6 +228,7 @@ async def _run_league(league: str) -> bool:
     ]
     if not completed:
         _schedule_offsets[offset_key] = page_start + returned_count
+        _pinned_seasons.pop(league, None)
         await _skip(league, "historical_summary_sample", "No completed match on this schedule page; advancing pagination offset.")
         return True
 
@@ -234,6 +241,7 @@ async def _run_league(league: str) -> bool:
 
     if not pending:
         _schedule_offsets[offset_key] = page_start + returned_count
+        _pinned_seasons.pop(league, None)
         await _skip(league, "historical_summary_sample", "All completed matches on this schedule page are audited; advancing pagination offset.")
         return True
 
@@ -278,7 +286,9 @@ async def _run_league(league: str) -> bool:
         }
     if page_complete and len(unimported) <= len(pending):
         _schedule_offsets[offset_key] = page_start + returned_count
+        _pinned_seasons.pop(league, None)
     elif page_complete:
+        _pinned_seasons[league] = season_id
         print(
             f"historical_schedule_page league={league} season={season_id} "
             f"start={page_start} remaining_unimported={len(unimported) - len(pending)} "
