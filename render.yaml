@@ -1,58 +1,28 @@
 databases:
   - name: football-ai-pro-db
-    databaseName: football_ai_pro
-    user: football_ai_pro
-    plan: basic-256mb
+    databaseName: football_ai_pro_db
+    user: football_ai_pro_db_user
+    plan: free
+    region: ohio
+    postgresMajorVersion: "18"
+    ipAllowList: []
 
 services:
   - type: web
     name: football-ai-pro-api
     runtime: docker
+    repo: https://github.com/zineminen/football-ai-pro
+    branch: feature/football-ai-pro-3.10
     dockerfilePath: ./Dockerfile
+    dockerContext: .
     healthCheckPath: /health
+    autoDeployTrigger: commit
     envVars:
       - key: APP_ENV
         value: production
-      - key: DATABASE_URL
-        fromDatabase:
-          name: football-ai-pro-db
-          property: connectionString
       - key: REQUIRE_VERIFIED_DATA
         value: "true"
-      - key: SPORTRADAR_API_KEY
-        sync: false
-      - key: API_FOOTBALL_API_KEY
-        sync: false
-  - type: worker
-    name: football-ai-pro-worker
-    runtime: docker
-    dockerfilePath: ./Dockerfile
-    dockerCommand: python -m app.worker
-    envVars:
-      - key: APP_ENV
-        value: production
       - key: DATABASE_URL
         fromDatabase:
           name: football-ai-pro-db
           property: connectionString
-      - key: SPORTRADAR_API_KEY
-        sync: false
-      - key: API_FOOTBALL_API_KEY
-        sync: false
-  - type: cron
-    name: football-ai-pro-hourly-collector
-    runtime: docker
-    dockerfilePath: ./Dockerfile
-    dockerCommand: python -m app.collector
-    schedule: "0 * * * *"
-    envVars:
-      - key: APP_ENV
-        value: production
-      - key: DATABASE_URL
-        fromDatabase:
-          name: football-ai-pro-db
-          property: connectionString
-      - key: SPORTRADAR_API_KEY
-        sync: false
-      - key: API_FOOTBALL_API_KEY
-        sync: false
