@@ -27,11 +27,11 @@ from app.providers.sportradar_checks import TARGETS, teams_check, season_info_ch
 router = APIRouter()
 logger = logging.getLogger("football_ai_pro.auto_collection")
 AUTO_LEAGUES = list(TARGETS)
-REQUEST_GAP_SECONDS = 61
-CYCLE_GAP_SECONDS = 60
+REQUEST_GAP_SECONDS = 1.1  # Trial default is 1 QPS; keep a small safety margin.
+CYCLE_GAP_SECONDS = 24 * 60 * 60  # Budget the default 1,000-call rolling 30-day trial quota.
 MISSING_KEY_RETRY_SECONDS = 5 * 60
 CHECKS_PER_LEAGUE = 1  # one schedule request; historical summaries are counted separately
-MAX_HISTORY_PER_LEAGUE = 5
+MAX_HISTORY_PER_LEAGUE = 2  # 7 catalogs + 7 schedules + up to 14 summaries = 28 calls per daily pass.
 _last_upstream_request_at = 0.0
 _season_catalogs: dict[str, list[str]] = {}
 _season_cursors: dict[str, int] = {league: 0 for league in AUTO_LEAGUES}
@@ -41,7 +41,7 @@ _state: dict[str, Any] = {
     "status": "starting",
     "enabled": True,
     "completed": 0,
-    "total": len(AUTO_LEAGUES) * (CHECKS_PER_LEAGUE + MAX_HISTORY_PER_LEAGUE - 1),
+    "total": len(AUTO_LEAGUES) * (2 + MAX_HISTORY_PER_LEAGUE),
     "current": None,
     "results": [],
     "historical_results": [],
