@@ -91,22 +91,49 @@ def _multiclass_metrics(weights: list[list[float]], rows: list[tuple[list[float]
     }
 
 
+def _group_boundaries(group_keys: list[Any]) -> list[int]:
+    """Return row boundaries without ever splitting a shared kickoff-time group."""
+    if not group_keys:
+        return [0]
+    boundaries = [0]
+    for index in range(1, len(group_keys)):
+        if group_keys[index] != group_keys[index - 1]:
+            boundaries.append(index)
+    boundaries.append(len(group_keys))
+    return boundaries
+
+
+def _chronological_split_index(group_keys: list[Any], train_fraction: float = 0.8) -> int:
+    """Choose a train/validation boundary between kickoff groups, never within one."""
+    boundaries = _group_boundaries(group_keys)
+    group_count = len(boundaries) - 1
+    if group_count < 2:
+        return 0
+    train_groups = min(group_count - 1, max(1, int(group_count * train_fraction)))
+    return boundaries[train_groups]
+
+
 def _walk_forward_validation(
     rows: list[tuple[list[float], int]],
     *,
+    group_keys: list[Any] | None = None,
     folds: int = 4,
     initial_train_fraction: float = 0.60,
 ) -> dict[str, Any]:
-    """Expanding-window validation: every test block is later than its training data."""
+    """Expanding-window validation on whole kickoff-time groups only."""
     count = len(rows)
-    first_test = max(1, int(count * initial_train_fraction))
-    if folds < 2 or count - first_test < folds:
+    keys = group_keys if group_keys is not None else list(range(count))
+    boundaries = _group_boundaries(keys)
+    group_count = len(boundaries) - 1
+    first_test_group = max(1, int(group_count * initial_train_fraction))
+    if folds < 2 or group_count - first_test_group < folds:
         return {
             "fold_count": 0,
             "validation_matches": 0,
             "model_brier_score": None,
             "baseline_brier_score": None,
             "improved_folds": 0,
+            "validation_time_groups": 0,
             "quality_status": "below_or_not_proven_better_than_prevalence_baseline",
         }
 
@@ -118,8 +145,10 @@ def _walk_forward_validation(
     class_count = len(CLASS_NAMES)
 
     for fold in range(folds):
-        start = first_test + ((count - first_test) * fold // folds)
-        end = first_test + ((count - first_test) * (fold + 1) // folds)
+        start_group = first_test_group + ((group_count - first_test_group) * fold // folds)
+        end_group = first_test_group + ((group_count - first_test_group) * (fold + 1) // folds)
+        start = boundaries[start_group]
+        end = boundaries[end_group]
         train_rows = rows[:start]
         validation_rows = rows[start:end]
         if not train_rows or not validation_rows:
@@ -169,6 +198,7 @@ def _walk_forward_validation(
         "model_brier_score": model_score,
         "baseline_brier_score": baseline_score,
         "improved_folds": improved_folds,
+        "validation_time_groups": group_count - first_test_group,
         "required_improved_folds": folds - 1,
         "quality_status": (
             "validated_better_than_prevalence_baseline"
@@ -256,27 +286,47 @@ def _build_rows(records: list[HistoricalMatchRecord]) -> tuple[list[tuple[list[f
     form: dict[str, list[tuple[int, int]]] = {}
     rows: list[tuple[list[float], int]] = []
     teams: set[str] = set()
+
+    # All fixtures with the same kickoff timestamp must see identical pre-match
+    # team state. Never let one fixture's final score update another simultaneous
+    # fixture's features merely because its database row sorts first.
+    groups: list[list[HistoricalMatchRecord]] = []
+    previous_key: Any = None
     for record in records:
-        home_id, away_id = record.home_team_id, record.away_team_id
-        if not home_id or not away_id or record.home_score is None or record.away_score is None:
-            continue
-        features = _features(home_id, away_id, ratings, form)
-        label = 0 if record.home_score > record.away_score else 1 if record.home_score == record.away_score else 2
-        rows.append((features, label))
-        teams.update((home_id, away_id))
+        group_key = record.kickoff_utc if record.kickoff_utc is not None else ("missing", record.id)
+        if not groups or group_key != previous_key:
+            groups.append([])
+            previous_key = group_key
+        groups[-1].append(record)
 
-        home_rating = ratings.get(home_id, 1500.0)
-        away_rating = ratings.get(away_id, 1500.0)
-        expected_home = _sigmoid_expected(home_rating + 55.0 - away_rating)
-        actual_home = 1.0 if label == 0 else 0.5 if label == 1 else 0.0
-        delta = 20.0 * (actual_home - expected_home)
-        ratings[home_id] = home_rating + delta
-        ratings[away_id] = away_rating - delta
+    for group in groups:
+        updates: list[tuple[str, str, int, int, int]] = []
+        for record in group:
+            home_id, away_id = record.home_team_id, record.away_team_id
+            if not home_id or not away_id or record.home_score is None or record.away_score is None:
+                continue
+            features = _features(home_id, away_id, ratings, form)
+            label = 0 if record.home_score > record.away_score else 1 if record.home_score == record.away_score else 2
+            rows.append((features, label))
+            teams.update((home_id, away_id))
+            updates.append((home_id, away_id, label, int(record.home_score), int(record.away_score)))
 
-        home_points = 3 if label == 0 else 1 if label == 1 else 0
-        away_points = 3 if label == 2 else 1 if label == 1 else 0
-        form.setdefault(home_id, []).append((home_points, record.home_score - record.away_score))
-        form.setdefault(away_id, []).append((away_points, record.away_score - record.home_score))
+        # Apply every result only after all fixtures in this kickoff group have
+        # had their features frozen from the same pre-kickoff state.
+        for home_id, away_id, label, home_score, away_score in updates:
+            home_rating = ratings.get(home_id, 1500.0)
+            away_rating = ratings.get(away_id, 1500.0)
+            expected_home = _sigmoid_expected(home_rating + 55.0 - away_rating)
+            actual_home = 1.0 if label == 0 else 0.5 if label == 1 else 0.0
+            delta = 20.0 * (actual_home - expected_home)
+            ratings[home_id] = home_rating + delta
+            ratings[away_id] = away_rating - delta
+
+            home_points = 3 if label == 0 else 1 if label == 1 else 0
+            away_points = 3 if label == 2 else 1 if label == 1 else 0
+            form.setdefault(home_id, []).append((home_points, home_score - away_score))
+            form.setdefault(away_id, []).append((away_points, away_score - home_score))
+
     return rows, ratings, {key: [[p, gd] for p, gd in values[-5:]] for key, values in form.items()}, teams
 
 
@@ -341,6 +391,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     away_goal_rows = [(features, min(4, int(record.away_score))) for (features, _), record in zip(rows, valid_records)]
     total_goal_rows = [(features, min(6, int(record.home_score) + int(record.away_score))) for (features, _), record in zip(rows, valid_records)]
     half_time_full_time_rows = []
+    half_time_full_time_group_keys = []
     for (features, full_time_label), record in zip(rows, valid_records):
         raw = record.raw_record if isinstance(record.raw_record, dict) else {}
         half_home = raw.get("half_time_home_score")
@@ -352,6 +403,9 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         ):
             half_time_label = 0 if half_home > half_away else 1 if half_home == half_away else 2
             half_time_full_time_rows.append((features, half_time_label * 3 + full_time_label))
+            half_time_full_time_group_keys.append(
+                record.kickoff_utc if record.kickoff_utc is not None else ("missing", record.id)
+            )
     if len(rows) < MIN_TRAINING_MATCHES or len(teams) < MIN_TEAMS:
         return {
             "status": "insufficient_verified_history",
@@ -365,7 +419,20 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             "reason": "Not enough verified completed matches to train and evaluate a league-isolated model safely.",
         }
 
-    split = max(1, int(len(rows) * 0.8))
+    time_group_keys = [
+        record.kickoff_utc if record.kickoff_utc is not None else ("missing", record.id)
+        for record in valid_records
+    ]
+    split = _chronological_split_index(time_group_keys, 0.8)
+    if split <= 0 or split >= len(rows):
+        return {
+            "status": "insufficient_chronological_groups",
+            "league_key": key,
+            "verified_match_count": len(rows),
+            "kickoff_time_groups": len(_group_boundaries(time_group_keys)) - 1,
+            "model_created": False,
+            "reason": "At least two distinct kickoff-time groups are required for a leakage-safe chronological holdout.",
+        }
     train_rows, validation_rows = rows[:split], rows[split:]
     weights = _fit(train_rows)
     margin_train_rows = margin_rows[:split]
@@ -374,10 +441,10 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     home_goal_weights = _fit_multiclass(home_goal_rows[:split], 5)
     away_goal_weights = _fit_multiclass(away_goal_rows[:split], 5)
     total_goal_weights = _fit_multiclass(total_goal_rows[:split], 7)
-    htft_split = max(1, int(len(half_time_full_time_rows) * 0.8))
+    htft_split = _chronological_split_index(half_time_full_time_group_keys, 0.8)
     htft_weights = (
         _fit_multiclass(half_time_full_time_rows[:htft_split], 9)
-        if len(half_time_full_time_rows) >= MIN_TRAINING_MATCHES else []
+        if len(half_time_full_time_rows) >= MIN_TRAINING_MATCHES and 0 < htft_split < len(half_time_full_time_rows) else []
     )
     margin_correct = 0
     margin_brier_sum = 0.0
@@ -412,7 +479,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         "home_goal_validation": home_goal_metrics,
         "away_goal_validation": away_goal_metrics,
         "total_goal_validation": total_goal_metrics,
-        "temporal_split": "first 80% train, final 20% validation",
+        "temporal_split": "first 80% train, final 20% validation; whole kickoff-time groups",
     }
     # Compare the fitted 1X2 model against a simple training-set prevalence
     # baseline on the exact same chronological holdout. This does not train
@@ -440,7 +507,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     metrics["improves_prevalence_baseline"] = improves_baseline
     # Recommendation eligibility uses repeated expanding-window validation,
     # not a single lucky 20% holdout. Keep the original holdout metrics for audit.
-    walk_forward_metrics = _walk_forward_validation(rows)
+    walk_forward_metrics = _walk_forward_validation(rows, group_keys=time_group_keys)
     metrics["walk_forward_validation"] = walk_forward_metrics
     metrics["single_holdout_quality_status"] = (
         "validated_better_than_prevalence_baseline"
@@ -503,7 +570,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         "away_goal_weights": away_goal_weights,
         "total_goal_weights": total_goal_weights,
         "half_time_full_time_weights": htft_weights,
-        "half_time_full_time_sample_count": len(half_time_full_time_rows),
+        "half_time_full_time_sample_count": len(half_time_full_time_rows) if htft_weights else 0,
         "half_time_full_time_classes": ["home_home", "home_draw", "home_away", "draw_home", "draw_draw", "draw_away", "away_home", "away_draw", "away_away"],
         "goal_class_names": ["0", "1", "2", "3", "4+"],
         "total_goal_class_names": ["0", "1", "2", "3", "4", "5", "6+"],
