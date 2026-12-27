@@ -1,3 +1,5 @@
+"""Regression tests for automatic, server-side feed validation."""
+
 from fastapi.testclient import TestClient
 
 from app.main import app
