@@ -46,6 +46,8 @@ _state: dict[str, Any] = {
     "last_error": None,
 }
 _runner_task: asyncio.Task | None = None
+# Advance through schedule pages across cycles; DB deduplication makes restarts safe.
+_schedule_offsets: dict[str, int] = {league: 0 for league in AUTO_LEAGUES}
 
 
 def _now() -> str:
@@ -146,13 +148,20 @@ async def _run_league(league: str) -> bool:
     """Backfill verified completed matches; skip repeated entitlement probes."""
     client = SportradarClient()
     season_id = TARGETS[league]["season_id"]
+    page_start = _schedule_offsets.get(league, 0)
     schedule = await _invoke(
         league,
         "schedule_sample",
-        lambda: client.fetch_season_schedule(season_id, limit=1000),
+        lambda: client.fetch_season_schedule(season_id, limit=1000, start=page_start),
     )
     if schedule is None:
         await _skip(league, "historical_summary_sample", "Schedule feed did not return a usable sample.")
+        return True
+    returned_count = int(schedule.get("returned_match_count") or 0)
+    if returned_count == 0:
+        # End of this season feed: restart from the first page on the next cycle.
+        _schedule_offsets[league] = 0
+        await _skip(league, "historical_summary_sample", "Schedule page empty; pagination reset to first page.")
         return True
 
     completed = [
@@ -163,7 +172,8 @@ async def _run_league(league: str) -> bool:
         and item["sport_event_id"].startswith("sr:sport_event:")
     ]
     if not completed:
-        await _skip(league, "historical_summary_sample", "No completed match in the returned schedule sample.")
+        _schedule_offsets[league] = page_start + returned_count
+        await _skip(league, "historical_summary_sample", "No completed match on this schedule page; advancing pagination offset.")
         return True
 
     already_imported = _already_imported_event_ids(league)
@@ -173,9 +183,11 @@ async def _run_league(league: str) -> bool:
     ][:MAX_HISTORY_PER_LEAGUE]
 
     if not pending:
-        await _skip(league, "historical_summary_sample", "All completed matches in the returned schedule window are already audited.")
+        _schedule_offsets[league] = page_start + returned_count
+        await _skip(league, "historical_summary_sample", "All completed matches on this schedule page are audited; advancing pagination offset.")
         return True
 
+    _state["current"] = {"league_key": league, "check": "historical_summary_sample", "schedule_start": page_start, "schedule_returned": returned_count}
     for index, sample in enumerate(pending):
         event_id = sample["sport_event_id"]
         if index:
@@ -206,6 +218,8 @@ async def _run_league(league: str) -> bool:
         _state["results"][-1]["data"] = {
             "sport_event_id": event_id,
             "schedule_status": sample.get("status"),
+            "schedule_start": page_start,
+            "schedule_returned": returned_count,
             "generated_at": summary.get("generated_at"),
             "top_level_fields": sorted(summary.keys()),
             "historical_ingestion": ingestion,
