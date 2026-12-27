@@ -9,13 +9,7 @@ class QualityGateError(Exception):
     pass
 
 
-REQUIRED_VERIFIED_SECTIONS = {
-    "fixture",
-    "recent_form",
-    "team_statistics",
-    "squad_status",
-    "lineup_status",
-}
+REQUIRED_BASELINE_SECTIONS = {"fixture", "recent_form", "team_statistics"}
 
 
 def validate_prediction_prerequisites(db: Session, match: Match) -> None:
@@ -36,15 +30,24 @@ def validate_prediction_prerequisites(db: Session, match: Match) -> None:
     if not snapshots:
         raise QualityGateError("No verified pre-match data snapshot exists.")
 
-    # A verified fixture row proves only event identity and kickoff. It is not
-    # sufficient evidence for a match forecast. Require an explicitly enriched
-    # pre-match snapshot before allowing inference.
+    # The current model is a limited historical 1X2 baseline. It may run
+    # only when recent form and team statistics are derived from verified
+    # same-league results. Missing squad/lineup data must be explicit, not
+    # silently represented as confirmed.
     for snapshot in snapshots:
         payload = snapshot.payload if isinstance(snapshot.payload, dict) else {}
-        if payload.get("snapshot_scope") != "full_pre_match_data":
+        if payload.get("snapshot_scope") != "pre_match_baseline":
             continue
         sections = set(payload.get("verified_sections") or [])
-        if not REQUIRED_VERIFIED_SECTIONS.issubset(sections):
+        if not REQUIRED_BASELINE_SECTIONS.issubset(sections):
+            continue
+        if payload.get("prediction_scope") != "limited_1x2_historical_baseline":
+            continue
+        squad = payload.get("squad_status")
+        lineup = payload.get("lineup_status")
+        if not isinstance(squad, dict) or not squad.get("status"):
+            continue
+        if not isinstance(lineup, dict) or not lineup.get("status"):
             continue
         observed = payload.get("observed_at")
         try:
@@ -59,7 +62,7 @@ def validate_prediction_prerequisites(db: Session, match: Match) -> None:
         return
 
     raise QualityGateError(
-        "Prediction blocked: the available verified snapshot confirms fixture identity only. "
-        "A fresh full_pre_match_data snapshot with verified fixture, recent_form, "
-        "team_statistics, squad_status and lineup_status sections is required."
+        "Prediction blocked: a fresh limited 1X2 baseline with verified fixture, recent_form "
+        "and team_statistics plus explicit squad/lineup availability states is required. "
+        "This baseline does not provide confirmed injuries, lineups or odds."
     )
