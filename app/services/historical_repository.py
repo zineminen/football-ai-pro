@@ -22,9 +22,17 @@ def _as_datetime(value: Any) -> datetime | None:
 
 
 def _fingerprint(result: dict[str, Any]) -> str:
+    # Observation timestamps and provider generation timestamps change on each
+    # poll even when the match facts are identical. Exclude those volatile
+    # fields so re-collecting the same event remains idempotent.
+    record = result.get("record") or {}
+    stable_record = {
+        key: value for key, value in record.items()
+        if key not in {"observed_at", "provider_generated_at"}
+    }
     encoded = json.dumps(
         {"status": result.get("status"), "reasons": result.get("reasons", []),
-         "record": result.get("record", {})},
+         "record": stable_record},
         sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str,
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
