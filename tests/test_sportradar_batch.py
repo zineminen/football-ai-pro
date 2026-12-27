@@ -358,6 +358,50 @@ def test_backfill_half_time_prioritizes_newest_unchecked_match(monkeypatch):
     assert client.requested_path == "sport_events/sr:sport_event:newest/summary"
 
 
+def test_half_time_backfill_batch_collects_two_successes_and_stops(monkeypatch):
+    import asyncio
+    import app.providers.sportradar_batch as automatic
+
+    calls = []
+    outcomes = [
+        {"status": "half_time_backfilled", "event_id": "event-new"},
+        {"status": "period_scores_unavailable", "event_id": "event-next"},
+    ]
+
+    async def fake_backfill(league, client):
+        calls.append((league, client))
+        return outcomes[len(calls) - 1]
+
+    monkeypatch.setattr(automatic, "_backfill_half_time_history", fake_backfill)
+    client = object()
+    results = asyncio.run(automatic._backfill_half_time_history_batch("EPL", client, limit=2))
+
+    assert [item["status"] for item in results] == [
+        "half_time_backfilled",
+        "period_scores_unavailable",
+    ]
+    assert len(calls) == 2
+    assert all(league == "EPL" and used_client is client for league, used_client in calls)
+
+
+def test_half_time_backfill_batch_stops_after_failed_fetch(monkeypatch):
+    import asyncio
+    import app.providers.sportradar_batch as automatic
+
+    calls = []
+
+    async def fake_backfill(league, client):
+        calls.append(league)
+        return {"status": "summary_fetch_failed", "event_id": "event-new"}
+
+    monkeypatch.setattr(automatic, "_backfill_half_time_history", fake_backfill)
+    results = asyncio.run(automatic._backfill_half_time_history_batch("EPL", object(), limit=2))
+
+    assert len(results) == 1
+    assert results[0]["status"] == "summary_fetch_failed"
+    assert calls == ["EPL"]
+
+
 def test_backfill_half_time_appends_only_matching_official_summary(monkeypatch):
     import asyncio
     from types import SimpleNamespace

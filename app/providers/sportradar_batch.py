@@ -37,7 +37,7 @@ MISSING_KEY_RETRY_SECONDS = 5 * 60
 CHECKS_PER_LEAGUE = 1  # one schedule request; historical summaries are counted separately
 MAX_HISTORY_PER_LEAGUE = 1000  # Import every completed fixture with a score in the schedule response.
 MAX_SUMMARY_FALLBACK_PER_LEAGUE = 0  # Skip incomplete schedule scores and retry on the next daily pass.
-MAX_HALFTIME_BACKFILL_PER_LEAGUE = 1  # One summary request per league per daily pass, bounded by the trial quota.
+MAX_HALFTIME_BACKFILL_PER_LEAGUE = 2  # Two recent summary requests per league per daily pass, bounded by the trial quota.
 MAX_UPCOMING_PREDICTIONS_PER_LEAGUE = 3  # Bound daily model runs without extra provider requests.
 _last_upstream_request_at = 0.0
 _season_catalogs: dict[str, list[str]] = {}
@@ -581,20 +581,43 @@ async def _backfill_half_time_history(league: str, client: SportradarClient) -> 
         "persistence": persistence.get("persistence", {}),
     }
 
+async def _backfill_half_time_history_batch(
+    league: str,
+    client: SportradarClient,
+    limit: int = MAX_HALFTIME_BACKFILL_PER_LEAGUE,
+) -> list[dict[str, Any]]:
+    """Backfill a bounded number of recent halftime summaries, stopping on the first failure."""
+    results: list[dict[str, Any]] = []
+    reusable_statuses = {
+        "half_time_backfilled",
+        "period_scores_unavailable",
+        "audit_revision_already_present",
+    }
+    for _ in range(max(0, limit)):
+        result = await _backfill_half_time_history(league, client)
+        results.append(result)
+        if result.get("status") not in reusable_statuses:
+            break
+    return results
+
+
 async def _run_league(league: str) -> bool:
     """Refresh the current season and independently backfill one audited half-time sample."""
     client = SportradarClient()
     try:
-        half_time_backfill = await _backfill_half_time_history(league, client)
-        print(
-            f"historical_half_time_backfill league={league} status={half_time_backfill.get('status')} "
-            f"event_id={half_time_backfill.get('event_id')}",
-            flush=True,
-        )
+        backfill_results = await _backfill_half_time_history_batch(league, client)
+        for half_time_backfill in backfill_results:
+            print(
+                f"historical_half_time_backfill league={league} status={half_time_backfill.get('status')} "
+                f"event_id={half_time_backfill.get('event_id')}",
+                flush=True,
+            )
+        first_backfill = backfill_results[0] if backfill_results else {"status": "not_requested"}
         _state["historical_results"].append({
             "league_key": league,
-            "status": half_time_backfill.get("status"),
-            "half_time_backfill": half_time_backfill,
+            "status": first_backfill.get("status"),
+            "half_time_backfill": first_backfill,
+            "backfill_results": backfill_results,
         })
     except Exception as exc:
         logger.exception("historical_half_time_backfill_failed league=%s", league)
@@ -602,6 +625,7 @@ async def _run_league(league: str) -> bool:
         _state["historical_results"].append({
             "league_key": league, "status": "backfill_failed",
             "half_time_backfill": half_time_backfill,
+            "backfill_results": [half_time_backfill],
         })
 
     # Older verified seasons remain in the audited dataset. New collection focuses
