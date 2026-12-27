@@ -50,15 +50,15 @@ def test_historical_season_rotation_is_restart_safe_and_daily():
     from datetime import datetime, timezone
     import app.providers.sportradar_batch as automatic
 
-    day_before_rollout = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
+    day_zero = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
     day_one = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
     day_two = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
-    assert automatic._season_rotation_index(3, day_before_rollout) == 0
-    first = automatic._season_rotation_index(3, day_one)
-    assert first == 2  # first scheduled run after rollout starts at oldest item
-    assert automatic._season_rotation_index(3, day_one) == first
-    assert automatic._season_rotation_index(3, day_two) == 1
-    assert automatic._season_rotation_index(3, datetime(2026, 12, 30, tzinfo=timezone.utc)) == 0
+    first = automatic._season_rotation_index(3, day_zero)
+    assert first == 2  # start at the oldest catalog item immediately
+    assert automatic._season_rotation_index(3, day_zero) == first
+    assert automatic._season_rotation_index(3, day_one) == 1
+    assert automatic._season_rotation_index(3, day_two) == 0
+    assert automatic._season_rotation_index(3, datetime(2026, 12, 30, tzinfo=timezone.utc)) == 2
     assert automatic._season_rotation_index(1, day_one) == 0
 
 
