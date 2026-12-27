@@ -12,7 +12,7 @@ def test_automatic_validation_status_is_read_only():
     assert response.status_code == 200
     body = response.json()
     assert body["enabled"] is True
-    assert body["total"] == 35  # seven schedule checks plus up to 28 history summary checks
+    assert body["total"] == 28  # seven catalogs + seven schedules + up to 14 history summaries
     assert isinstance(body["results"], list)
 
 
@@ -38,5 +38,6 @@ def test_automatic_validation_runner_targets_seven_adult_leagues():
         "A_LEAGUE_MEN",
     ]
     assert automatic.CHECKS_PER_LEAGUE == 1
-    assert automatic.REQUEST_GAP_SECONDS >= 60
-    assert automatic.CYCLE_GAP_SECONDS >= 60
+    assert 1.0 <= automatic.REQUEST_GAP_SECONDS < 2.0  # Sportradar trial default is 1 QPS
+    assert automatic.MAX_HISTORY_PER_LEAGUE == 2
+    assert automatic.CYCLE_GAP_SECONDS >= 24 * 60 * 60
