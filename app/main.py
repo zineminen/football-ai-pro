@@ -637,10 +637,33 @@ async def sync_match_fixture(match_id: int, db: Session = Depends(get_db)):
             notes="Official fixture snapshot verified. Lineups, injuries, odds and detailed team/player statistics are not included in this schedule snapshot.",
         )
         db.add(snapshot)
+        db.flush()
+
+        # Persist event feeds separately as partial, unverified evidence.
+        # Feed access alone must never satisfy the prediction quality gate.
+        match_feeds = await client.fetch_match_data(fixture["sport_event_id"])
+        detail_snapshot = DataSnapshot(
+            match_id=match.id,
+            source="Sportradar Soccer v4 event summary and lineups",
+            source_status="unverified",
+            captured_at=datetime.now(timezone.utc),
+            payload={
+                **match_feeds,
+                "snapshot_scope": "partial_match_feeds",
+                "required_but_not_verified": [
+                    "recent_form", "team_statistics", "squad_status", "lineup_status"
+                ],
+            },
+            notes="Partial event feeds retained for review; not prediction eligible.",
+        )
+        db.add(detail_snapshot)
         db.commit()
         db.refresh(snapshot)
+        db.refresh(detail_snapshot)
         return {
             "status": "verified",
+            "match_feeds_status": match_feeds.get("status"),
+            "match_feeds_snapshot_id": detail_snapshot.id,
             "match_id": match.id,
             "sport_event_id": match.provider_match_id,
             "snapshot_id": snapshot.id,
