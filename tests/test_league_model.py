@@ -57,6 +57,9 @@ def test_league_model_trains_and_returns_probabilities_from_verified_history():
     probs = prediction["probabilities"]
     assert set(probs) == {"home_win", "draw", "away_win"}
     assert abs(sum(probs.values()) - 100) < 0.1
+    assert set(prediction["feature_values"]) == {
+        "intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"
+    }
     db.close()
 
 
