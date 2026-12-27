@@ -578,6 +578,7 @@ async def _run_league(league: str) -> bool:
                     "status": sample.get("status"),
                     "home_score": sample.get("home_score"),
                     "away_score": sample.get("away_score"),
+                    "period_scores": sample.get("period_scores", []),
                 },
             }
             evidence_source = "official_season_schedule_with_final_score"
