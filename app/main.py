@@ -1,3 +1,4 @@
+# Trigger multi-market retraining workflow after queue recovery.
 import time
 import secrets
 from datetime import datetime, timezone
