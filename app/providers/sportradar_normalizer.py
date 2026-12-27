@@ -69,6 +69,21 @@ def normalize_sportradar_summary(
         "observed_at": (observed_at or datetime.now(timezone.utc)).isoformat(),
     }
     result = validate_historical_record(record)
+    period_scores = status.get("period_scores") if isinstance(status.get("period_scores"), list) else []
+    first_period = next((
+        item for item in period_scores
+        if isinstance(item, dict) and (
+            str(item.get("period_number", item.get("number", ""))) == "1"
+            or str(item.get("period", "")).strip().lower() in {"1", "first", "first_half", "1st_half"}
+        )
+    ), None)
+    if first_period is not None:
+        half_home = first_period.get("home_score")
+        half_away = first_period.get("away_score")
+        if isinstance(half_home, int) and not isinstance(half_home, bool) and half_home >= 0:
+            result["record"]["half_time_home_score"] = half_home
+        if isinstance(half_away, int) and not isinstance(half_away, bool) and half_away >= 0:
+            result["record"]["half_time_away_score"] = half_away
     result["record"]["provider_generated_at"] = payload.get("generated_at")
     result["record"]["source_competition_id"] = (
         event.get("sport_event_context", {}).get("competition", {}).get("id")
