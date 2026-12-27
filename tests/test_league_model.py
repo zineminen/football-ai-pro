@@ -19,7 +19,7 @@ def make_db():
     return sessionmaker(bind=engine)()
 
 
-def add_history(db, count=120):
+def add_history(db, count=120, include_half_time=False):
     start = datetime(2026, 1, 1, tzinfo=timezone.utc)
     for i in range(count):
         home = f"team-{i % 12}"
@@ -37,7 +37,7 @@ def add_history(db, count=120):
             home_score=hs, away_score=aws, match_status="closed",
             source="Sportradar Soccer v4", evidence_status="official_confirmed",
             validation_status="accepted", quarantine_reasons=[],
-            record_fingerprint=f"{i:064x}", raw_record={},
+            record_fingerprint=f"{i:064x}", raw_record=({"half_time_home_score": max(0, hs - 1), "half_time_away_score": min(aws, max(0, hs - 1))} if include_half_time else {}),
             observed_at=start + timedelta(days=i),
         ))
     db.commit()
@@ -95,4 +95,18 @@ def test_model_training_is_isolated_by_league():
     add_history(db, 120)
     assert train_league_model(db, "LALIGA")["status"] == "insufficient_verified_history"
     assert get_league_model_status(db, "EPL")["model_ready"] is False
+    db.close()
+
+
+def test_half_time_full_time_model_trains_only_when_verified_period_scores_exist():
+    db = make_db()
+    add_history(db, 120, include_half_time=True)
+    result = train_league_model(db, "EPL")
+    assert result["status"] == "trained"
+    prediction = predict_from_league_model(db, "EPL", "team-1", "team-2")
+    htft = prediction["half_time_full_time_prediction"]
+    assert htft["status"] == "completed"
+    assert htft["sample_count"] == 120
+    assert len(htft["distribution"]) == 9
+    assert abs(sum(htft["distribution"].values()) - 100) < 0.1
     db.close()
