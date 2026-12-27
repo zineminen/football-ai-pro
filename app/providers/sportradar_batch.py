@@ -484,9 +484,15 @@ async def _backfill_half_time_history(league: str, client: SportradarClient) -> 
         row.provider_match_id for row in records
         if _has_verified_half_time(row.raw_record)
     }
+    checked_ids = {
+        row.provider_match_id for row in records
+        if isinstance(row.raw_record, dict) and row.raw_record.get("half_time_backfill_checked_at")
+    }
     candidate = next((
         row for row in records
-        if row.provider_match_id and row.provider_match_id not in enriched_ids
+        if row.provider_match_id
+        and row.provider_match_id not in enriched_ids
+        and row.provider_match_id not in checked_ids
     ), None)
     if candidate is None:
         return {"status": "no_missing_half_time_candidate"}
@@ -513,7 +519,19 @@ async def _backfill_half_time_history(league: str, client: SportradarClient) -> 
     if normalized.get("status") != "accepted" or not identity_matches:
         return {"status": "summary_identity_or_result_mismatch", "event_id": event_id}
     if not _has_verified_half_time(row):
-        return {"status": "period_scores_unavailable", "event_id": event_id}
+        # Record a checked marker as a new audit revision so uncovered matches
+        # are not requested repeatedly on every daily collection pass.
+        normalized["record"]["half_time_backfill_checked_at"] = _now()
+        normalized["record"]["half_time_backfill_status"] = "period_scores_unavailable"
+        def persist_checked_revision():
+            with SessionLocal() as db:
+                return persist_historical_import(db, [normalized])
+        persistence = await asyncio.to_thread(persist_checked_revision)
+        return {
+            "status": "period_scores_unavailable",
+            "event_id": event_id,
+            "persistence": persistence,
+        }
 
     persistence = await asyncio.to_thread(_persist_history, league, event_id, summary)
     return {
