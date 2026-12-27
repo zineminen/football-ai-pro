@@ -1,0 +1,245 @@
+"""Train isolated three-way match outcome models from verified completed matches.
+
+Only official/user-screenshot-confirmed adult men's results enter training.
+Features are generated strictly before each match to prevent target leakage.
+The model is a fitted multinomial logistic model, not a Poisson score generator.
+"""
+from __future__ import annotations
+
+import math
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.leagues import get_league
+from app.models_history import HistoricalMatchRecord
+from app.models_trained import LeagueModelArtifact
+
+MIN_TRAINING_MATCHES = 100
+MIN_TEAMS = 8
+MODEL_VERSION = "fapro-softmax-1.0"
+FEATURE_COUNT = 5
+CLASS_NAMES = ["home_win", "draw", "away_win"]
+
+
+def _sigmoid_expected(diff: float) -> float:
+    return 1.0 / (1.0 + 10.0 ** (-diff / 400.0))
+
+
+def _features(home_id: str, away_id: str, ratings: dict[str, float], form: dict[str, list[tuple[int, int]]]) -> list[float]:
+    home_rating = ratings.get(home_id, 1500.0)
+    away_rating = ratings.get(away_id, 1500.0)
+    home_form = form.get(home_id, [])[-5:]
+    away_form = form.get(away_id, [])[-5:]
+
+    def summary(rows: list[tuple[int, int]]) -> tuple[float, float]:
+        if not rows:
+            return 0.0, 0.0
+        points = sum(p for p, _ in rows) / len(rows)
+        goal_diff = sum(g for _, g in rows) / len(rows)
+        return points, goal_diff
+
+    hp, hg = summary(home_form)
+    ap, ag = summary(away_form)
+    return [1.0, (home_rating - away_rating) / 400.0, (hp - ap) / 3.0, (hg - ag) / 3.0, 1.0]
+
+
+def _softmax(scores: list[float]) -> list[float]:
+    peak = max(scores)
+    values = [math.exp(max(-40.0, min(40.0, score - peak))) for score in scores]
+    total = sum(values)
+    return [value / total for value in values]
+
+
+def _log_loss(weights: list[list[float]], rows: list[tuple[list[float], int]]) -> float:
+    if not rows:
+        return 0.0
+    total = 0.0
+    for features, label in rows:
+        probabilities = _softmax([sum(w * x for w, x in zip(class_weights, features)) for class_weights in weights])
+        total -= math.log(max(1e-12, probabilities[label]))
+    return total / len(rows)
+
+
+def _fit(rows: list[tuple[list[float], int]], epochs: int = 700) -> list[list[float]]:
+    weights = [[0.0] * FEATURE_COUNT for _ in range(3)]
+    if not rows:
+        return weights
+    learning_rate = 0.06
+    regularization = 0.002
+    for epoch in range(epochs):
+        gradients = [[0.0] * FEATURE_COUNT for _ in range(3)]
+        for features, label in rows:
+            probabilities = _softmax([sum(w * x for w, x in zip(class_weights, features)) for class_weights in weights])
+            for class_index in range(3):
+                error = probabilities[class_index] - (1.0 if class_index == label else 0.0)
+                for j, value in enumerate(features):
+                    gradients[class_index][j] += error * value
+        rate = learning_rate / (1.0 + epoch / 250.0)
+        scale = 1.0 / len(rows)
+        for class_index in range(3):
+            for j in range(FEATURE_COUNT):
+                gradient = gradients[class_index][j] * scale
+                if j:
+                    gradient += regularization * weights[class_index][j]
+                weights[class_index][j] -= rate * gradient
+    return weights
+
+
+def _build_rows(records: list[HistoricalMatchRecord]) -> tuple[list[tuple[list[float], int]], dict[str, float], dict[str, list[list[float]]], set[str]]:
+    ratings: dict[str, float] = {}
+    form: dict[str, list[tuple[int, int]]] = {}
+    rows: list[tuple[list[float], int]] = []
+    teams: set[str] = set()
+    for record in records:
+        home_id, away_id = record.home_team_id, record.away_team_id
+        if not home_id or not away_id or record.home_score is None or record.away_score is None:
+            continue
+        features = _features(home_id, away_id, ratings, form)
+        label = 0 if record.home_score > record.away_score else 1 if record.home_score == record.away_score else 2
+        rows.append((features, label))
+        teams.update((home_id, away_id))
+
+        home_rating = ratings.get(home_id, 1500.0)
+        away_rating = ratings.get(away_id, 1500.0)
+        expected_home = _sigmoid_expected(home_rating + 55.0 - away_rating)
+        actual_home = 1.0 if label == 0 else 0.5 if label == 1 else 0.0
+        delta = 20.0 * (actual_home - expected_home)
+        ratings[home_id] = home_rating + delta
+        ratings[away_id] = away_rating - delta
+
+        home_points = 3 if label == 0 else 1 if label == 1 else 0
+        away_points = 3 if label == 2 else 1 if label == 1 else 0
+        form.setdefault(home_id, []).append((home_points, record.home_score - record.away_score))
+        form.setdefault(away_id, []).append((away_points, record.away_score - record.home_score))
+    return rows, ratings, {key: [[p, gd] for p, gd in values[-5:]] for key, values in form.items()}, teams
+
+
+def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
+    key = league_key.upper()
+    league = get_league(key)
+    if league is None:
+        return {"status": "unsupported_league", "league_key": key}
+
+    records = list(db.scalars(
+        select(HistoricalMatchRecord)
+        .where(
+            HistoricalMatchRecord.league_key == key,
+            HistoricalMatchRecord.validation_status == "accepted",
+            HistoricalMatchRecord.evidence_status.in_([ "official_confirmed", "user_screenshot_confirmed" ]),
+            HistoricalMatchRecord.match_status.in_([ "closed", "ended", "finished" ]),
+        )
+        .order_by(HistoricalMatchRecord.kickoff_utc.asc(), HistoricalMatchRecord.id.asc())
+    ))
+    rows, ratings, form, teams = _build_rows(records)
+    if len(rows) < MIN_TRAINING_MATCHES or len(teams) < MIN_TEAMS:
+        return {
+            "status": "insufficient_verified_history",
+            "league_key": key,
+            "dataset_key": league["dataset"],
+            "verified_match_count": len(rows),
+            "team_count": len(teams),
+            "minimum_match_count": MIN_TRAINING_MATCHES,
+            "minimum_team_count": MIN_TEAMS,
+            "model_created": False,
+            "reason": "Not enough verified completed matches to train and evaluate a league-isolated model safely.",
+        }
+
+    split = max(1, int(len(rows) * 0.8))
+    train_rows, validation_rows = rows[:split], rows[split:]
+    weights = _fit(train_rows)
+    correct = 0
+    brier_sum = 0.0
+    for features, label in validation_rows:
+        probs = _softmax([sum(w * x for w, x in zip(class_weights, features)) for class_weights in weights])
+        correct += int(max(range(3), key=lambda i: probs[i]) == label)
+        brier_sum += sum((probs[i] - (1.0 if i == label else 0.0)) ** 2 for i in range(3))
+    metrics = {
+        "train_matches": len(train_rows),
+        "validation_matches": len(validation_rows),
+        "validation_accuracy": correct / len(validation_rows) if validation_rows else None,
+        "validation_log_loss": _log_loss(weights, validation_rows),
+        "validation_brier_score": brier_sum / len(validation_rows) if validation_rows else None,
+        "temporal_split": "first 80% train, final 20% validation",
+    }
+    artifact = {
+        "classes": CLASS_NAMES,
+        "feature_order": ["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference", "home_advantage"],
+        "weights": weights,
+        "team_ratings": ratings,
+        "team_form": form,
+        "trained_through": records[-1].kickoff_utc.isoformat() if records[-1].kickoff_utc else None,
+    }
+    existing = db.scalar(select(LeagueModelArtifact).where(LeagueModelArtifact.league_key == key))
+    if existing is None:
+        existing = LeagueModelArtifact(league_key=key, model_version=MODEL_VERSION)
+        db.add(existing)
+    existing.model_version = MODEL_VERSION
+    existing.status = "ready"
+    existing.sample_count = len(rows)
+    existing.team_count = len(teams)
+    existing.artifact = artifact
+    existing.metrics = metrics
+    existing.trained_at = datetime.now(timezone.utc)
+    existing.last_training_match_at = records[-1].kickoff_utc
+    db.commit()
+    return {
+        "status": "trained",
+        "league_key": key,
+        "dataset_key": league["dataset"],
+        "model_version": MODEL_VERSION,
+        "sample_count": len(rows),
+        "team_count": len(teams),
+        "metrics": metrics,
+        "trained_at": existing.trained_at.isoformat() if existing.trained_at else None,
+    }
+
+
+def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
+    key = league_key.upper()
+    artifact = db.scalar(select(LeagueModelArtifact).where(LeagueModelArtifact.league_key == key))
+    if artifact is None:
+        return {"status": "not_trained", "league_key": key, "model_ready": False}
+    return {
+        "status": artifact.status,
+        "league_key": key,
+        "model_version": artifact.model_version,
+        "model_ready": artifact.status == "ready",
+        "sample_count": artifact.sample_count,
+        "team_count": artifact.team_count,
+        "metrics": artifact.metrics,
+        "trained_at": artifact.trained_at.isoformat() if artifact.trained_at else None,
+    }
+
+
+def predict_from_league_model(db: Session, league_key: str, home_team_id: str, away_team_id: str) -> dict[str, Any]:
+    key = league_key.upper()
+    artifact_row = db.scalar(select(LeagueModelArtifact).where(
+        LeagueModelArtifact.league_key == key, LeagueModelArtifact.status == "ready"
+    ))
+    if artifact_row is None:
+        return {"status": "blocked", "reason": "No trained, validated model exists for this league."}
+    artifact = artifact_row.artifact or {}
+    ratings = artifact.get("team_ratings", {})
+    form_data = artifact.get("team_form", {})
+    form = {team_id: [(int(item[0]), int(item[1])) for item in rows] for team_id, rows in form_data.items()}
+    features = _features(home_team_id, away_team_id, ratings, form)
+    weights = artifact.get("weights", [])
+    if len(weights) != 3:
+        return {"status": "blocked", "reason": "Stored model artifact is malformed."}
+    probabilities = _softmax([sum(float(w) * x for w, x in zip(class_weights, features)) for class_weights in weights])
+    return {
+        "status": "completed",
+        "model_version": artifact_row.model_version,
+        "league_key": key,
+        "home_team_id": home_team_id,
+        "away_team_id": away_team_id,
+        "probabilities": {name: round(value * 100, 2) for name, value in zip(CLASS_NAMES, probabilities)},
+        "training_sample_count": artifact_row.sample_count,
+        "validation_metrics": artifact_row.metrics,
+        "trained_through": artifact.get("trained_through"),
+        "feature_values": dict(zip(["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference", "home_advantage"], features)),
+        "prediction_scope": "trained historical 1X2 baseline only; current injuries, lineups, odds, weather and match-specific live inputs are not incorporated",
+    }
