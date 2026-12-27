@@ -175,6 +175,12 @@ async def _run_league(league: str) -> bool:
         if current_id not in discovered:
             discovered.insert(0, current_id)
         _season_catalogs[league] = discovered or [current_id]
+        print(
+            f"historical_season_catalog league={league} "
+            f"seasons={len(_season_catalogs[league])} "
+            f"ids={','.join(_season_catalogs[league])}",
+            flush=True,
+        )
     season_ids = _season_catalogs[league]
     season_index = _season_cursors[league] % len(season_ids)
     season_id = season_ids[season_index]
@@ -190,6 +196,17 @@ async def _run_league(league: str) -> bool:
         await _skip(league, "historical_summary_sample", "Schedule feed did not return a usable sample.")
         return True
     returned_count = int(schedule.get("returned_match_count") or 0)
+    completed_count = sum(
+        1 for item in schedule.get("matches", [])
+        if isinstance(item, dict)
+        and str(item.get("status") or "").lower() in {"closed", "ended", "finished"}
+    )
+    print(
+        f"historical_schedule_page league={league} season={season_id} "
+        f"start={page_start} returned={returned_count} "
+        f"completed={completed_count}",
+        flush=True,
+    )
     if returned_count == 0:
         # End of this season feed: restart from the first page on the next cycle.
         _schedule_offsets[offset_key] = 0
