@@ -714,3 +714,44 @@ def test_season_catalog_rejects_invalid_season_urns():
         {"id": "sr:competition:17", "name": "Premier League 2025/26"},
     ], "sr:competition:17")
     assert rows == []
+
+
+def test_enrichment_refresh_intervals_follow_kickoff_stages():
+    from datetime import datetime, timedelta, timezone
+    from app.providers.sportradar_batch import _enrichment_refresh_interval
+
+    now = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
+    assert _enrichment_refresh_interval("prematch_odds", now + timedelta(hours=30), now) == timedelta(hours=24)
+    assert _enrichment_refresh_interval("prematch_odds", now + timedelta(hours=12), now) == timedelta(hours=6)
+    assert _enrichment_refresh_interval("prematch_odds", now + timedelta(hours=3), now) == timedelta(hours=1)
+    assert _enrichment_refresh_interval("prematch_odds", now + timedelta(minutes=45), now) == timedelta(minutes=30)
+    assert _enrichment_refresh_interval("event_lineups", now + timedelta(hours=3), now) == timedelta(hours=1)
+    assert _enrichment_refresh_interval("event_lineups", now + timedelta(minutes=45), now) == timedelta(minutes=30)
+    assert _enrichment_refresh_interval("season_missing_players", now + timedelta(hours=12), now) == timedelta(hours=6)
+
+
+def test_enrichment_refresh_due_skips_fresh_snapshot(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import app.providers.sportradar_batch as automatic
+
+    now = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(automatic, "_latest_enrichment_snapshot_at", lambda match_id, section: now - timedelta(minutes=10))
+    due, last_capture, interval = automatic._enrichment_refresh_due(
+        17, "prematch_odds", now + timedelta(minutes=45), now
+    )
+    assert due is False
+    assert last_capture == now - timedelta(minutes=10)
+    assert interval == timedelta(minutes=30)
+
+
+def test_enrichment_refresh_due_allows_refresh_after_stage_interval(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import app.providers.sportradar_batch as automatic
+
+    now = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(automatic, "_latest_enrichment_snapshot_at", lambda match_id, section: now - timedelta(minutes=40))
+    due, _, interval = automatic._enrichment_refresh_due(
+        17, "prematch_odds", now + timedelta(minutes=45), now
+    )
+    assert due is True
+    assert interval == timedelta(minutes=30)
