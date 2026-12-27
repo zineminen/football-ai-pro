@@ -85,10 +85,16 @@ def _verified_player_statistics(
                     and value >= 0
                 ):
                     clean_stats[name] = value
+            if "passes_successful" in clean_stats and "passes_total" in clean_stats and clean_stats["passes_total"] > 0:
+                clean_stats["pass_accuracy_pct"] = round(
+                    min(100.0, clean_stats["passes_successful"] / clean_stats["passes_total"] * 100.0), 3
+                )
             row: dict[str, Any] = {
                 "player_id": player["id"],
                 "name": player.get("name"),
                 "starter": player.get("starter") if isinstance(player.get("starter"), bool) else None,
+                "position": player.get("type") or player.get("position"),
+                "preferred_foot": player.get("preferred_foot"),
                 "statistics": clean_stats,
             }
             if clean_stats or row["starter"] is not None:
@@ -170,6 +176,10 @@ def _verified_team_statistics(payload: dict[str, Any], home_id: Any, away_id: An
             if name == "ball_possession" and value > 100:
                 continue
             clean[name] = value
+        if "passes_successful" in clean and "passes_total" in clean and clean["passes_total"] > 0:
+            clean["pass_accuracy_pct"] = round(
+                min(100.0, clean["passes_successful"] / clean["passes_total"] * 100.0), 3
+            )
         if clean:
             result[qualifier] = clean
     return result
