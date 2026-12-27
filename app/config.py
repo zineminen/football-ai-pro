@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./football_ai_pro.db"
     sportradar_api_key: str | None = Field(default=None, repr=False)
     sportradar_odds_api_key: str | None = Field(default=None, repr=False)
+    sportradar_extended_api_key: str | None = Field(default=None, repr=False)
     sportradar_test_token: str | None = Field(default=None, repr=False)
     # Must match the access level enabled for this API key in Sportradar.
     sportradar_access_level: str = "trial"
