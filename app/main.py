@@ -676,19 +676,37 @@ def retrain_all_models_status(db: Session = Depends(get_db)):
         and isinstance(item.get("metrics"), dict)
         and item["metrics"].get("prevalence_baseline_brier_score") is not None
     ]
+    market_quality_ready = [
+        key for key, item in statuses.items()
+        if isinstance(item.get("metrics"), dict)
+        and all(
+            isinstance(item["metrics"].get(field), dict)
+            and item["metrics"][field].get("prevalence_baseline_brier_score") is not None
+            and item["metrics"][field].get("quality_status") in {
+                "validated_better_than_prevalence_baseline",
+                "below_or_not_proven_better_than_prevalence_baseline",
+            }
+            for field in (
+                "goal_margin_validation", "home_goal_validation",
+                "away_goal_validation", "total_goal_validation",
+            )
+        )
+    ]
     state = (
         "running" if _model_retrain_all_running
-        else "completed" if len(ready) == len(LEAGUES) and len(quality_ready) == len(LEAGUES) and not _model_retrain_all_errors
+        else "completed" if len(ready) == len(LEAGUES) and len(quality_ready) == len(LEAGUES)
+        and len(market_quality_ready) == len(LEAGUES) and not _model_retrain_all_errors
         else "partial" if ready
         else "not_started"
     )
     return {
         "deployment_ready": True,
-        "deployment_revision": "fapro-3.10-multimarket-r11",
+        "deployment_revision": "fapro-3.10-multimarket-r12",
         "status": state,
         "target_model_version": "fapro-softmax-1.2-multimarket",
         "multi_market_ready_leagues": len(ready),
         "quality_ready_leagues": len(quality_ready),
+        "market_quality_ready_leagues": len(market_quality_ready),
         "total_leagues": len(LEAGUES),
         "ready_leagues": ready,
         "models": statuses,
