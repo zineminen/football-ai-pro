@@ -188,6 +188,9 @@ def test_collection_retrains_outdated_artifact_for_multimarket_version(monkeypat
         def scalar(self, statement):
             return ExistingArtifact()
 
+        def scalars(self, statement):
+            return []
+
     monkeypatch.setattr(automatic, "SessionLocal", lambda: FakeSession())
     monkeypatch.setattr(automatic, "_train_league_model_sync", lambda league: {
         "status": "trained", "model_version": automatic.MODEL_VERSION, "sample_count": 167,
@@ -484,7 +487,7 @@ def test_existing_history_retrains_when_verified_sample_count_grows(monkeypatch)
         def __exit__(self, *args): return False
         def scalar(self, statement): return existing
         def scalars(self, statement):
-            return type("Rows", (), {"all": lambda self: records})()
+            return records
     monkeypatch.setattr(automatic, "SessionLocal", lambda: FakeSession())
     trained = []
     monkeypatch.setattr(automatic, "_train_league_model_sync", lambda league: trained.append(league) or {"status": "trained"})
