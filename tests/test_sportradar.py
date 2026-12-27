@@ -139,3 +139,40 @@ def test_season_schedule_preserves_official_final_scores():
     assert match["status"] == "closed"
     assert match["home_score"] == 2
     assert match["away_score"] == 1
+
+
+def test_fetch_match_data_reads_summary_and_lineups_without_claiming_full_readiness():
+    requested = []
+
+    def handler(request):
+        requested.append(request.url.path)
+        if request.url.path.endswith("/summary.json"):
+            return httpx.Response(
+                200, json={"generated_at": "2026-12-27T00:00:00Z", "sport_event": {"id": "sr:sport_event:123"}},
+                headers={"content-type": "application/json"},
+            )
+        if request.url.path.endswith("/lineups.json"):
+            return httpx.Response(
+                404, json={"message": "not published"},
+                headers={"content-type": "application/json"},
+            )
+        raise AssertionError(f"Unexpected endpoint: {request.url.path}")
+
+    client = SportradarClient(
+        api_key="test-secret", access_level="trial",
+        transport=httpx.MockTransport(handler),
+    )
+    result = asyncio.run(client.fetch_match_data("sr:sport_event:123"))
+    assert result["status"] == "partial"
+    assert result["feeds"]["summary"]["status"] == "accessible"
+    assert result["feeds"]["lineups"]["status"] == "unavailable"
+    assert "lineup_status" not in result["verified_sections"]
+    assert "injuries" in result["not_covered"]
+    assert len(requested) == 2
+
+
+def test_fetch_match_data_rejects_invalid_event_id_before_network():
+    client = SportradarClient(api_key="test-secret", access_level="trial",
+                              transport=httpx.MockTransport(lambda request: (_ for _ in ()).throw(AssertionError())))
+    with pytest.raises(ValueError):
+        asyncio.run(client.fetch_match_data("not-an-event-id"))
