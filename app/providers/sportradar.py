@@ -234,6 +234,8 @@ class SportradarClient:
                 "start_time": event.get("start_time"),
                 "start_time_confirmed": event.get("start_time_confirmed"),
                 "status": item.get("sport_event_status", {}).get("status") if isinstance(item.get("sport_event_status"), dict) else None,
+                "home_score": item.get("sport_event_status", {}).get("home_score") if isinstance(item.get("sport_event_status"), dict) else None,
+                "away_score": item.get("sport_event_status", {}).get("away_score") if isinstance(item.get("sport_event_status"), dict) else None,
                 "competitors": safe_competitors,
                 "coverage": item.get("coverage"),
                 "competition": competition.get("name"),
