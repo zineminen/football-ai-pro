@@ -652,6 +652,8 @@ async def sync_match_fixture(match_id: int, db: Session = Depends(get_db)):
                 HistoricalMatchRecord.validation_status == "accepted",
                 HistoricalMatchRecord.evidence_status.in_(["official_confirmed", "user_screenshot_confirmed"]),
                 HistoricalMatchRecord.match_status.in_(["closed", "ended", "finished"]),
+                HistoricalMatchRecord.home_score.is_not(None),
+                HistoricalMatchRecord.away_score.is_not(None),
             )
             .order_by(HistoricalMatchRecord.kickoff_utc.desc(), HistoricalMatchRecord.id.desc())
             .limit(1500)
