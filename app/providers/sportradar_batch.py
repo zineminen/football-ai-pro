@@ -19,7 +19,7 @@ from sqlalchemy import select
 from app.config import settings
 from app.database import SessionLocal
 from app.models_history import HistoricalMatchRecord
-from app.models import Match, DataSnapshot, ModelRun
+from app.models import Match, DataSnapshot, ModelRun, SportradarSeasonCatalog
 from app.models_trained import LeagueModelArtifact
 from app.providers.sportradar_normalizer import (
     normalize_sportradar_summary,
@@ -36,6 +36,7 @@ logger = logging.getLogger("football_ai_pro.auto_collection")
 AUTO_LEAGUES = list(TARGETS)
 REQUEST_GAP_SECONDS = 1.1  # Trial default is 1 QPS; keep a small safety margin.
 CYCLE_GAP_SECONDS = 24 * 60 * 60  # Budget the default 1,000-call rolling 30-day trial quota.
+SEASON_CATALOG_TTL = timedelta(days=7)  # One directory refresh per league per week at most.
 MISSING_KEY_RETRY_SECONDS = 5 * 60
 CHECKS_PER_LEAGUE = 1  # one schedule request; historical summaries are counted separately
 MAX_HISTORY_PER_LEAGUE = 1000  # Import every completed fixture with a score in the schedule response.
@@ -85,6 +86,78 @@ def _season_rotation_index(season_count: int, observed_at: datetime | None = Non
     rotation_anchor = datetime(2026, 12, 28, tzinfo=timezone.utc).date()
     elapsed_days = (observed_day - rotation_anchor).days
     return (season_count - 1 - (elapsed_days % season_count)) % season_count
+
+
+def _eligible_adult_seasons(seasons: Any, competition_id: str) -> list[dict[str, Any]]:
+    """Keep only valid season URNs from the configured adult competition; reject youth/women labels."""
+    if not isinstance(seasons, list):
+        return []
+    excluded = ("u17", "u18", "u19", "u20", "u21", "u23", "youth", "women", "female")
+    eligible = []
+    for item in seasons:
+        if not isinstance(item, dict):
+            continue
+        season_id = item.get("id")
+        if not isinstance(season_id, str) or not season_id.startswith("sr:season:") or not season_id.removeprefix("sr:season:").isdigit():
+            continue
+        label = " ".join(str(item.get(key) or "") for key in ("name", "year")).lower()
+        if any(token in label for token in excluded):
+            continue
+        eligible.append({
+            "id": season_id,
+            "name": item.get("name"),
+            "year": item.get("year"),
+            "start_date": item.get("start_date"),
+            "end_date": item.get("end_date"),
+            "is_current": item.get("is_current") is True,
+            "competition_id": competition_id,
+        })
+    # Newest first: the restart-safe rotation starts from the oldest season slot.
+    eligible.sort(key=lambda x: str(x.get("start_date") or x.get("year") or ""), reverse=True)
+    return eligible
+
+
+async def _season_catalog_for_league(league: str, client: SportradarClient) -> tuple[list[dict[str, Any]], str]:
+    """Load a durable weekly season catalog; refresh only when missing or expired."""
+    target = TARGETS[league]
+    cached = None
+    with SessionLocal() as db:
+        cached = db.get(SportradarSeasonCatalog, league)
+        if cached and cached.competition_id == target["competition_id"]:
+            age = datetime.now(timezone.utc) - (cached.fetched_at if cached.fetched_at.tzinfo else cached.fetched_at.replace(tzinfo=timezone.utc))
+            cached_rows = _eligible_adult_seasons(cached.seasons, target["competition_id"])
+            if age < SEASON_CATALOG_TTL and cached_rows:
+                _season_catalogs[league] = [row["id"] for row in cached_rows]
+                return cached_rows, "persistent_cache"
+    payload = await _invoke(
+        league,
+        "season_catalog",
+        lambda: client.fetch_competition_seasons(target["competition_id"]),
+    )
+    if isinstance(payload, dict):
+        rows = _eligible_adult_seasons(payload.get("seasons"), target["competition_id"])
+        if rows:
+            with SessionLocal() as db:
+                entry = db.get(SportradarSeasonCatalog, league)
+                if entry is None:
+                    entry = SportradarSeasonCatalog(league_key=league, competition_id=target["competition_id"], seasons=rows)
+                    db.add(entry)
+                else:
+                    entry.competition_id = target["competition_id"]
+                    entry.seasons = rows
+                entry.fetched_at = datetime.now(timezone.utc)
+                db.commit()
+            _season_catalogs[league] = [row["id"] for row in rows]
+            return rows, "refreshed"
+    # If the provider temporarily fails, retain a valid stale catalog before falling back to the known current season.
+    if cached and cached.competition_id == target["competition_id"]:
+        stale_rows = _eligible_adult_seasons(cached.seasons, target["competition_id"])
+        if stale_rows:
+            _season_catalogs[league] = [row["id"] for row in stale_rows]
+            return stale_rows, "stale_cache_after_refresh_failure"
+    fallback = [{"id": target["season_id"], "name": "configured season fallback", "is_current": True, "competition_id": target["competition_id"]}]
+    _season_catalogs[league] = [target["season_id"]]
+    return fallback, "configured_current_season_fallback"
 
 
 def _record(league: str, check_name: str, status: str, data: Any = None) -> None:
@@ -739,8 +812,8 @@ async def _backfill_half_time_history_batch(
     return results
 
 
-async def _run_league(league: str) -> bool:
-    """Refresh the current season and independently backfill one audited half-time sample."""
+async def _run_league(league: str, season_step: int = 0) -> bool:
+    """Rotate through cached adult seasons and independently backfill audited match data."""
     client = SportradarClient()
     try:
         backfill_results = await _backfill_half_time_history_batch(league, client)
@@ -766,9 +839,18 @@ async def _run_league(league: str) -> bool:
             "backfill_results": [half_time_backfill],
         })
 
-    # Older verified seasons remain in the audited dataset. New collection focuses
-    # on the active season to reserve trial API calls for period-score backfill.
-    season_id = TARGETS[league]["season_id"]
+    # Resolve the competition's official season directory once per seven-day cache window.
+    seasons, catalog_source = await _season_catalog_for_league(league, client)
+    base_index = _season_rotation_index(len(seasons))
+    season_id = seasons[(base_index + max(0, season_step)) % len(seasons)]["id"]
+    pinned = _pinned_seasons.get(league)
+    if pinned and any(item["id"] == pinned for item in seasons):
+        season_id = pinned
+    print(
+        f"historical_season_selection league={league} season={season_id} "
+        f"catalog_source={catalog_source} season_count={len(seasons)} season_step={season_step}",
+        flush=True,
+    )
     offset_key = (league, season_id)
     page_start = _schedule_offsets.get(offset_key, 0)
     schedule = await _invoke(
@@ -949,8 +1031,8 @@ async def _automatic_runner() -> None:
         # without waiting for multiple daily cycles.
         season_passes = {"A_LEAGUE_MEN": 3}
         for league in AUTO_LEAGUES:
-            for _ in range(season_passes.get(league, 1)):
-                can_continue = await _run_league(league)
+            for season_step in range(season_passes.get(league, 1)):
+                can_continue = await _run_league(league, season_step=season_step)
                 if not can_continue:
                     blocked = True
                     break
