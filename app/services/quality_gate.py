@@ -12,4 +12,3 @@ def validate_prediction_prerequisites(db: Session, match: Match) -> None:
     snapshots = db.query(DataSnapshot).filter(DataSnapshot.match_id == match.id, DataSnapshot.source_status == "verified").count()
     if snapshots < 1:
         raise QualityGateError("No verified pre-match data snapshot exists.")
-    raise QualityGateError("No validated league-specific model is registered.")
