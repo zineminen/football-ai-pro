@@ -738,14 +738,23 @@ async def run_one_shot_collection(x_collection_token: str | None = Header(defaul
             "next_run_at": None,
             "last_error": failures or failed_checks or None,
         })
+        upcoming_results = [
+            item.get("data") or {}
+            for item in _state.get("results", [])
+            if item.get("check") == "upcoming_prediction"
+        ]
         return {
             "status": _state["status"],
             "leagues_processed": leagues_processed,
             "leagues_total": len(AUTO_LEAGUES),
             "historical_results_count": len(_state.get("historical_results", [])),
+            "upcoming_fixtures_considered": sum(int(item.get("fixtures_considered", 0)) for item in upcoming_results),
+            "baseline_snapshots_created": sum(int(item.get("baseline_snapshots_created", 0)) for item in upcoming_results),
+            "model_runs_completed": sum(int(item.get("model_runs_completed", 0)) for item in upcoming_results),
+            "model_runs_blocked": sum(int(item.get("model_runs_blocked", 0)) for item in upcoming_results),
             "failures": failures,
             "failed_checks": failed_checks,
             "started_at": _state.get("started_at"),
             "completed_at": _state.get("updated_at"),
-            "note": "Collection and history training only; this does not create match snapshots or a prediction ModelRun.",
+            "note": "Imports history and up to three confirmed upcoming fixtures per league; generates limited 1X2 baseline snapshots and real ModelRuns only when verified recent form and league model gates pass. Lineups, injuries and odds remain unavailable in this workflow.",
         }
