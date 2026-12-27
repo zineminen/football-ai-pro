@@ -804,9 +804,9 @@ def _persist_match_enrichment(match_id: int, source: str, payload: dict[str, Any
         snapshot = DataSnapshot(
             match_id=match_id,
             source=source,
-            source_status="verified",
+            source_status="accessible",
             payload=payload,
-            notes="Provider feed fetched successfully; this snapshot is not automatically consumed by the historical baseline model.",
+            notes="Provider endpoint returned data; individual facts and official confirmation status must be validated separately. Not consumed by the baseline model.",
         )
         db.add(snapshot)
         db.commit()
@@ -866,6 +866,152 @@ async def run_match_data_enrichment(match_id: int, x_collection_token: str | Non
         "snapshots_created": len(snapshots),
         "prediction_scope": "data enrichment is stored for audit; current baseline model does not consume these fields yet",
     }
+
+
+
+def _upcoming_enrichment_matches(hours: int = 48) -> list[dict[str, Any]]:
+    """Choose at most one nearest verified adult fixture per league in the next 48h."""
+    now = datetime.now(timezone.utc)
+    until = now + timedelta(hours=hours)
+    with SessionLocal() as db:
+        rows = db.scalars(
+            select(Match)
+            .where(
+                Match.is_adult_competition.is_(True),
+                Match.kickoff_utc.is_not(None),
+                Match.kickoff_utc >= now,
+                Match.kickoff_utc <= until,
+            )
+            .order_by(Match.kickoff_utc.asc())
+        ).all()
+        chosen: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            if row.league_key not in AUTO_LEAGUES or row.league_key in chosen:
+                continue
+            if not row.provider_match_id or not row.provider_match_id.startswith("sr:sport_event:"):
+                continue
+            chosen[row.league_key] = {
+                "match_id": row.id,
+                "league_key": row.league_key,
+                "sport_event_id": row.provider_match_id,
+                "home_team": row.home_team,
+                "away_team": row.away_team,
+                "kickoff_utc": row.kickoff_utc.isoformat(),
+            }
+        return list(chosen.values())
+
+
+@router.post("/v1/providers/sportradar/enrichment/run")
+async def run_upcoming_match_enrichment(x_collection_token: str | None = Header(default=None)):
+    """Quota-bounded enrichment: nearest upcoming fixture per league, only within 48 hours."""
+    expected_token = settings.sportradar_test_token
+    if not expected_token:
+        raise HTTPException(status_code=503, detail={"status": "not_configured", "message": "SPORTRADAR_TEST_TOKEN is not configured."})
+    if not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
+        raise HTTPException(status_code=401, detail={"status": "unauthorized"})
+    if not settings.sportradar_api_key:
+        raise HTTPException(status_code=503, detail={"status": "not_configured", "message": "SPORTRADAR_API_KEY is not configured."})
+    if _collection_lock.locked():
+        raise HTTPException(status_code=409, detail={"status": "collection_already_running"})
+
+    fixtures = await asyncio.to_thread(_upcoming_enrichment_matches)
+    if not fixtures:
+        return {
+            "status": "no_upcoming_fixtures",
+            "fixtures_selected": 0,
+            "fixtures_enriched": 0,
+            "snapshots_created": 0,
+            "results": [],
+            "note": "No verified adult fixture in the next 48 hours; no provider requests were made.",
+        }
+
+    client = SportradarClient()
+    results: list[dict[str, Any]] = []
+    snapshots_created = fixtures_enriched = 0
+    async with _collection_lock:
+        _state.update({
+            "status": "match_enrichment_running",
+            "started_at": _now(),
+            "updated_at": _now(),
+            "current": None,
+            "last_error": None,
+        })
+        for fixture in fixtures:
+            league = fixture["league_key"]
+            match_id = fixture["match_id"]
+            sport_event_id = fixture["sport_event_id"]
+            target = TARGETS[league]
+            sections: dict[str, Any] = {}
+            for section, call in (
+                ("season_missing_players", lambda target=target: client.fetch_season_missing_players(target["season_id"])),
+                ("event_lineups", lambda event_id=sport_event_id: client.fetch_event_lineups(event_id)),
+                ("prematch_odds", lambda event_id=sport_event_id: client.fetch_prematch_odds(event_id)),
+            ):
+                data = await _invoke(league, f"scheduled_enrichment_{section}", call)
+                if isinstance(data, dict) and data.get("status") == "accessible":
+                    try:
+                        snapshot_id = await asyncio.to_thread(
+                            _persist_match_enrichment, match_id, f"sportradar:{section}", data
+                        )
+                        snapshots_created += 1
+                        sections[section] = {
+                            "status": "accessible",
+                            "snapshot_id": snapshot_id,
+                            "record_count": data.get("record_count"),
+                            "market_count": data.get("market_count"),
+                            "lineups_confirmed": data.get("lineups_confirmed"),
+                            "generated_at": data.get("generated_at"),
+                        }
+                    except Exception as exc:
+                        logger.exception("scheduled_enrichment_persist_failed match_id=%s section=%s", match_id, section)
+                        sections[section] = {"status": "persist_failed", "reason": type(exc).__name__}
+                else:
+                    last = _state.get("results", [])[-1] if _state.get("results") else {}
+                    sections[section] = {"status": last.get("status", "unavailable"), "detail": last.get("data")}
+            if any(v.get("status") == "accessible" for v in sections.values()):
+                fixtures_enriched += 1
+            results.append({**fixture, "sections": sections})
+        _state.update({"status": "completed", "current": None, "updated_at": _now()})
+    return {
+        "status": "completed",
+        "fixtures_selected": len(fixtures),
+        "fixtures_enriched": fixtures_enriched,
+        "snapshots_created": snapshots_created,
+        "results": results,
+        "provider_request_budget": "At most 3 requests per selected league fixture; only leagues with a verified adult fixture in the next 48 hours are queried.",
+        "prediction_scope": "Enrichment snapshots are audit-only until a separate validation gate and model feature integration are implemented.",
+    }
+
+
+@router.get("/v1/matches/{match_id}/data-enrichment")
+async def get_match_data_enrichment(match_id: int):
+    """Expose the latest separately tagged provider snapshots for the prediction page."""
+    with SessionLocal() as db:
+        match = db.get(Match, match_id)
+        if match is None:
+            raise HTTPException(status_code=404, detail={"status": "match_not_found"})
+        rows = db.scalars(
+            select(DataSnapshot)
+            .where(DataSnapshot.match_id == match_id, DataSnapshot.source.like("sportradar:%"))
+            .order_by(DataSnapshot.captured_at.desc())
+        ).all()
+        latest: dict[str, Any] = {}
+        for row in rows:
+            latest.setdefault(row.source, {
+                "snapshot_id": row.id,
+                "source_status": row.source_status,
+                "captured_at": row.captured_at.isoformat(),
+                "payload": row.payload,
+                "notes": row.notes,
+            })
+        return {
+            "match_id": match.id,
+            "sport_event_id": match.provider_match_id,
+            "league_key": match.league_key,
+            "home_team": match.home_team,
+            "away_team": match.away_team,
+            "feeds": latest,
+        }
 
 
 _collection_lock = asyncio.Lock()
