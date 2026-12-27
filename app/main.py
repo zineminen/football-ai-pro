@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import Base, engine, get_db
 from app.models import Match
+from app.models_history import HistoricalMatchRecord  # register history table before create_all
 from app.schemas import MatchCreate, MatchOut, PredictionRequest
 from app.leagues import LEAGUES
 from app.providers.sportradar import SportradarClient, SportradarAPIError
