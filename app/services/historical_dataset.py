@@ -101,7 +101,7 @@ def validate_historical_record(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def validate_historical_batch(records: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Validate rows and quarantine every copy of a conflicting duplicate ID."""
+    """Validate rows; quarantine conflicting IDs and collapse exact duplicates."""
     results = [validate_historical_record(row) for row in records]
     groups: dict[tuple[str | None, str | None], list[int]] = {}
     for index, result in enumerate(results):
@@ -119,6 +119,7 @@ def validate_historical_batch(records: Iterable[dict[str, Any]]) -> list[dict[st
                 results[i]["record"]["away_team_id"],
                 results[i]["record"]["home_score"],
                 results[i]["record"]["away_score"],
+                results[i]["record"]["kickoff_utc"],
             )
             for i in indices
         }
@@ -126,4 +127,8 @@ def validate_historical_batch(records: Iterable[dict[str, Any]]) -> list[dict[st
             for i in indices:
                 results[i]["status"] = "quarantined"
                 results[i]["reasons"].append("conflicting_duplicate_match_records")
+        else:
+            for i in indices[1:]:
+                results[i]["status"] = "quarantined"
+                results[i]["reasons"].append("duplicate_match_record")
     return results
