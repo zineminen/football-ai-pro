@@ -19,7 +19,7 @@ from sqlalchemy import select
 from app.config import settings
 from app.database import SessionLocal
 from app.models_history import HistoricalMatchRecord
-from app.models import Match, DataSnapshot, ModelRun, SportradarSeasonCatalog
+from app.models import Match, DataSnapshot, ModelRun, ProviderRequestUsage, SportradarSeasonCatalog
 from app.models_trained import LeagueModelArtifact
 from app.providers.sportradar_normalizer import (
     normalize_sportradar_summary,
@@ -36,6 +36,9 @@ logger = logging.getLogger("football_ai_pro.auto_collection")
 AUTO_LEAGUES = list(TARGETS)
 REQUEST_GAP_SECONDS = 1.1  # Trial default is 1 QPS; keep a small safety margin.
 CYCLE_GAP_SECONDS = 24 * 60 * 60  # Budget the default 1,000-call rolling 30-day trial quota.
+ODDS_LOOKAHEAD_HOURS = 48
+MAX_ODDS_REQUESTS_PER_RUN = 2
+ODDS_ROLLING_SOFT_CAP = 400  # Preserve a large quota reserve for core feeds and recovery.
 SEASON_CATALOG_TTL = timedelta(days=7)  # One directory refresh per league per week at most.
 MISSING_KEY_RETRY_SECONDS = 5 * 60
 CHECKS_PER_LEAGUE = 1  # one schedule request; historical summaries are counted separately
@@ -1443,6 +1446,196 @@ async def run_upcoming_match_enrichment(x_collection_token: str | None = Header(
         "results": results,
         "provider_request_budget": "At most 3 provider requests per run; one rotating league fixture is selected per daily run.",
         "prediction_scope": "Enrichment snapshots are audit-only until a separate validation gate and model feature integration are implemented.",
+    }
+
+
+
+def _odds_collection_stage(kickoff_utc: datetime, now: datetime | None = None) -> tuple[str, timedelta, float]:
+    """Return a kickoff-relative odds collection stage and its refresh cadence."""
+    observed = now or datetime.now(timezone.utc)
+    kickoff = kickoff_utc if kickoff_utc.tzinfo else kickoff_utc.replace(tzinfo=timezone.utc)
+    hours = max(0.0, (kickoff.astimezone(timezone.utc) - observed.astimezone(timezone.utc)).total_seconds() / 3600.0)
+    if hours > 24:
+        return "opening_to_24h", timedelta(hours=24), hours
+    if hours > 6:
+        return "24h_to_6h", timedelta(hours=6), hours
+    if hours > 1:
+        return "6h_to_1h", timedelta(hours=1), hours
+    return "last_hour", timedelta(minutes=30), hours
+
+
+def _upcoming_odds_matches(hours: int = ODDS_LOOKAHEAD_HOURS) -> list[dict[str, Any]]:
+    """Read all verified adult fixtures in the lookahead window; no provider request is made here."""
+    now = datetime.now(timezone.utc)
+    until = now + timedelta(hours=hours)
+    with SessionLocal() as db:
+        rows = db.scalars(
+            select(Match)
+            .where(
+                Match.is_adult_competition.is_(True),
+                Match.league_key.in_(AUTO_LEAGUES),
+                Match.status.in_(["scheduled", "not_started"]),
+                Match.kickoff_utc.is_not(None),
+                Match.kickoff_utc >= now,
+                Match.kickoff_utc <= until,
+                Match.provider_match_id.is_not(None),
+            )
+            .order_by(Match.kickoff_utc.asc(), Match.id.asc())
+        ).all()
+    return [{
+        "match_id": row.id,
+        "league_key": row.league_key,
+        "sport_event_id": row.provider_match_id,
+        "home_team": row.home_team,
+        "away_team": row.away_team,
+        "kickoff_utc": _as_utc(row.kickoff_utc).isoformat(),
+    } for row in rows if str(row.provider_match_id).startswith("sr:sport_event:")]
+
+
+def _odds_rolling_usage() -> int:
+    """Count Odds Comparison calls in the same rolling window as the provider quota ledger."""
+    cutoff = datetime.now(timezone.utc) - timedelta(days=30)
+    with SessionLocal() as db:
+        return int(db.query(ProviderRequestUsage).filter(
+            ProviderRequestUsage.provider == "sportradar",
+            ProviderRequestUsage.endpoint.like("oddscomparison-prematch/%"),
+            ProviderRequestUsage.requested_at >= cutoff,
+        ).count())
+
+
+def _odds_snapshot_due(match_id: int, kickoff_utc: datetime, now: datetime | None = None) -> tuple[bool, datetime | None, timedelta, str, float]:
+    """Refresh immediately on stage transitions, otherwise follow 24h/6h/1h/30m cadence."""
+    observed = now or datetime.now(timezone.utc)
+    stage, interval, hours = _odds_collection_stage(kickoff_utc, observed)
+    with SessionLocal() as db:
+        latest = db.scalar(
+            select(DataSnapshot)
+            .where(DataSnapshot.match_id == match_id, DataSnapshot.source == "sportradar:prematch_odds")
+            .order_by(DataSnapshot.captured_at.desc(), DataSnapshot.id.desc())
+            .limit(1)
+        )
+    if latest is None:
+        return True, None, interval, stage, hours
+    captured = _as_utc(latest.captured_at)
+    payload = latest.payload if isinstance(latest.payload, dict) else {}
+    audit = payload.get("odds_collection_audit") if isinstance(payload.get("odds_collection_audit"), dict) else {}
+    previous_stage = audit.get("stage")
+    age = observed.astimezone(timezone.utc) - captured
+    due = previous_stage != stage or age >= interval
+    return due, captured, interval, stage, hours
+
+
+@router.post("/v1/providers/sportradar/odds-collection/run")
+async def run_scheduled_odds_collection(x_collection_token: str | None = Header(default=None)):
+    """Collect only prematch odds for due fixtures; preserve quota for other verified data feeds."""
+    expected_token = settings.sportradar_test_token
+    if not expected_token:
+        raise HTTPException(status_code=503, detail={"status": "not_configured"})
+    if not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
+        raise HTTPException(status_code=401, detail={"status": "unauthorized"})
+    if not settings.sportradar_api_key:
+        raise HTTPException(status_code=503, detail={"status": "not_configured"})
+    if _collection_lock.locked():
+        raise HTTPException(status_code=409, detail={"status": "collection_already_running"})
+
+    fixtures = await asyncio.to_thread(_upcoming_odds_matches)
+    if not fixtures:
+        return {"status": "no_upcoming_fixtures", "fixtures_considered": 0, "odds_requests": 0, "snapshots_created": 0}
+    now = datetime.now(timezone.utc)
+    due_fixtures = []
+    skipped_fresh = 0
+    for fixture in fixtures:
+        kickoff = datetime.fromisoformat(fixture["kickoff_utc"].replace("Z", "+00:00"))
+        due, last_capture, interval, stage, hours = await asyncio.to_thread(
+            _odds_snapshot_due, fixture["match_id"], kickoff, now
+        )
+        if due:
+            due_fixtures.append({**fixture, "stage": stage, "hours_to_kickoff": round(hours, 3), "interval": interval})
+        else:
+            skipped_fresh += 1
+
+    if not due_fixtures:
+        return {
+            "status": "nothing_due",
+            "fixtures_considered": len(fixtures),
+            "fixtures_due": 0,
+            "fixtures_skipped_fresh": skipped_fresh,
+            "odds_requests": 0,
+            "snapshots_created": 0,
+        }
+
+    results: list[dict[str, Any]] = []
+    snapshots_created = odds_requests = 0
+    quota_used = await asyncio.to_thread(_odds_rolling_usage)
+    if quota_used >= ODDS_ROLLING_SOFT_CAP:
+        return {
+            "status": "odds_soft_quota_cap",
+            "fixtures_considered": len(fixtures),
+            "fixtures_due": len(due_fixtures),
+            "odds_requests": 0,
+            "snapshots_created": 0,
+            "odds_calls_rolling_30d": quota_used,
+            "odds_soft_cap": ODDS_ROLLING_SOFT_CAP,
+            "note": "Odds collection paused to preserve Sportradar quota for core feeds and recovery.",
+        }
+
+    async with _collection_lock:
+        _state.update({"status": "odds_collection_running", "started_at": _now(), "updated_at": _now(), "current": None})
+        client = SportradarClient()
+        for fixture in due_fixtures:
+            if odds_requests >= MAX_ODDS_REQUESTS_PER_RUN:
+                break
+            quota_used = await asyncio.to_thread(_odds_rolling_usage)
+            if quota_used >= ODDS_ROLLING_SOFT_CAP:
+                break
+            data = await _invoke(
+                fixture["league_key"],
+                "scheduled_odds_only",
+                lambda event_id=fixture["sport_event_id"]: client.fetch_prematch_odds(event_id),
+            )
+            odds_requests += 1
+            if isinstance(data, dict) and data.get("status") == "accessible":
+                audit = {
+                    "stage": fixture["stage"],
+                    "hours_to_kickoff_at_capture": fixture["hours_to_kickoff"],
+                    "scheduled_interval_minutes": int(fixture["interval"].total_seconds() / 60),
+                    "captured_at": _now(),
+                    "model_input": False,
+                    "policy": "market is an independent reference; no model override or fixed blend weight",
+                }
+                payload = {**data, "odds_collection_audit": audit}
+                try:
+                    snapshot_id = await asyncio.to_thread(
+                        _persist_match_enrichment, fixture["match_id"], "sportradar:prematch_odds", payload
+                    )
+                    snapshots_created += 1
+                    results.append({
+                        **fixture,
+                        "status": "snapshot_saved",
+                        "snapshot_id": snapshot_id,
+                        "market_count": data.get("market_count"),
+                        "odds_consensus_1x2": data.get("odds_consensus_1x2"),
+                    })
+                except Exception as exc:
+                    logger.exception("odds_snapshot_persist_failed match_id=%s", fixture["match_id"])
+                    results.append({**fixture, "status": "persist_failed", "reason": type(exc).__name__})
+            else:
+                last = _state.get("results", [])[-1] if _state.get("results") else {}
+                results.append({**fixture, "status": last.get("status", "unavailable"), "detail": last.get("data")})
+        _state.update({"status": "completed", "current": None, "updated_at": _now()})
+
+    return {
+        "status": "completed",
+        "fixtures_considered": len(fixtures),
+        "fixtures_due": len(due_fixtures),
+        "fixtures_skipped_fresh": skipped_fresh,
+        "odds_requests": odds_requests,
+        "snapshots_created": snapshots_created,
+        "odds_calls_rolling_30d": await asyncio.to_thread(_odds_rolling_usage),
+        "odds_soft_cap": ODDS_ROLLING_SOFT_CAP,
+        "max_requests_per_run": MAX_ODDS_REQUESTS_PER_RUN,
+        "results": results,
+        "prediction_scope": "odds are archived as a separate audit-only market reference; model probabilities remain independent until walk-forward validation proves a fusion gain",
     }
 
 
