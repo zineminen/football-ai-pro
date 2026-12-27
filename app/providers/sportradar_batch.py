@@ -27,9 +27,9 @@ router = APIRouter()
 logger = logging.getLogger("football_ai_pro.auto_collection")
 AUTO_LEAGUES = list(TARGETS)
 REQUEST_GAP_SECONDS = 61
-CYCLE_GAP_SECONDS = 24 * 60 * 60
+CYCLE_GAP_SECONDS = 60
 MISSING_KEY_RETRY_SECONDS = 5 * 60
-CHECKS_PER_LEAGUE = 5
+CHECKS_PER_LEAGUE = 1  # one schedule request; historical summaries are counted separately
 MAX_HISTORY_PER_LEAGUE = 5
 
 _state: dict[str, Any] = {
@@ -143,17 +143,7 @@ def _persist_and_train(league: str, event_id: str, payload: dict[str, Any]) -> d
 
 
 async def _run_league(league: str) -> bool:
-    """Run five checks for a league; return False on key/entitlement rejection."""
-    teams = await _invoke(league, "teams", lambda: teams_check(league))
-    if _state["last_error"] and _state["last_error"].get("category") == "authentication_or_entitlement":
-        return False
-    await asyncio.sleep(REQUEST_GAP_SECONDS)
-
-    await _invoke(league, "season_info", lambda: season_info_check(league))
-    if _state["last_error"] and _state["last_error"].get("category") == "authentication_or_entitlement":
-        return False
-    await asyncio.sleep(REQUEST_GAP_SECONDS)
-
+    """Backfill verified completed matches; skip repeated entitlement probes."""
     client = SportradarClient()
     season_id = TARGETS[league]["season_id"]
     schedule = await _invoke(
@@ -162,8 +152,7 @@ async def _run_league(league: str) -> bool:
         lambda: client.fetch_season_schedule(season_id, limit=1000),
     )
     if schedule is None:
-        await _skip(league, "match_summary_sample", "Schedule feed did not return a usable sample.")
-        await _skip(league, "lineups_sample", "No verified completed match was available.")
+        await _skip(league, "historical_summary_sample", "Schedule feed did not return a usable sample.")
         return True
 
     completed = [
@@ -174,8 +163,7 @@ async def _run_league(league: str) -> bool:
         and item["sport_event_id"].startswith("sr:sport_event:")
     ]
     if not completed:
-        await _skip(league, "match_summary_sample", "No completed match in the returned schedule sample.")
-        await _skip(league, "lineups_sample", "No completed match in the returned schedule sample.")
+        await _skip(league, "historical_summary_sample", "No completed match in the returned schedule sample.")
         return True
 
     already_imported = _already_imported_event_ids(league)
@@ -183,16 +171,18 @@ async def _run_league(league: str) -> bool:
         item for item in reversed(completed)
         if item["sport_event_id"] not in already_imported
     ][:MAX_HISTORY_PER_LEAGUE]
-    lineups_event_id = pending[0]["sport_event_id"] if pending else completed[-1]["sport_event_id"]
+
+    if not pending:
+        await _skip(league, "historical_summary_sample", "All completed matches in the returned schedule window are already audited.")
+        return True
 
     for index, sample in enumerate(pending):
         event_id = sample["sport_event_id"]
         if index:
             await asyncio.sleep(REQUEST_GAP_SECONDS)
-        check_name = "match_summary_sample" if index == 0 else "historical_summary_sample"
         summary = await _invoke(
             league,
-            check_name,
+            "historical_summary_sample",
             lambda event_id=event_id: client._get_json(f"sport_events/{event_id}/summary"),
         )
         if summary is None:
@@ -203,7 +193,6 @@ async def _run_league(league: str) -> bool:
                 return False
             continue
 
-        stats = summary.get("statistics")
         try:
             ingestion = _persist_and_train(league, event_id, summary)
             history_status = ingestion["normalization_status"]
@@ -218,43 +207,11 @@ async def _run_league(league: str) -> bool:
             "sport_event_id": event_id,
             "schedule_status": sample.get("status"),
             "generated_at": summary.get("generated_at"),
-            "statistics_present": isinstance(stats, dict),
-            "statistics_top_level_fields": sorted(stats.keys()) if isinstance(stats, dict) else [],
             "top_level_fields": sorted(summary.keys()),
             "historical_ingestion": ingestion,
             "validation_scope": "official completed-match summary normalized, audited in PostgreSQL, and model retraining attempted only when evidence and sample thresholds pass",
         }
-
-    if len(pending) < MAX_HISTORY_PER_LEAGUE:
-        _state["historical_results"].append({
-            "league_key": league,
-            "status": "collection_window_exhausted",
-            "new_events_found": len(pending),
-        })
-
-    await asyncio.sleep(REQUEST_GAP_SECONDS)
-    lineups = await _invoke(
-        league,
-        "lineups_sample",
-        lambda: client._get_json(f"sport_events/{lineups_event_id}/lineups"),
-    )
-    if lineups is not None:
-        rows = lineups.get("lineups")
-        rows = rows if isinstance(rows, list) else []
-        player_count = sum(
-            len(row.get("players", []))
-            for row in rows if isinstance(row, dict) and isinstance(row.get("players"), list)
-        )
-        _state["results"][-1]["data"] = {
-            "sport_event_id": lineups_event_id,
-            "lineup_team_count": len(rows),
-            "player_count": player_count,
-            "generated_at": lineups.get("generated_at"),
-            "top_level_fields": sorted(lineups.keys()),
-            "validation_scope": "one completed match lineup feed; an empty lineup does not prove lineup coverage",
-        }
     return True
-
 
 async def _automatic_runner() -> None:
     while True:
@@ -323,8 +280,8 @@ def automatic_validation_page():
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#1c293b;padding:14px;border-radius:9px}
 small{color:#bdc8d8}</style></head><body><h1>Football AI Pro 3.10</h1>
 <h2>服务端自动验证状态</h2>
-<p>服务器自动检查七个联赛，并把官方已结束比赛摘要逐场规范化、写入PostgreSQL审计表；每个联赛每轮最多新增5场，达到门槛后才尝试独立训练。</p>
-<p><small>上游请求至少间隔61秒；每轮完成后每日复查。已写入数据库的比赛ID会跳过，避免重复。免费实例休眠或重启会中断本轮，数据库中的历史记录仍保留。</small></p>
+<p>服务器自动检查七个联赛，并把官方已结束比赛摘要逐场规范化、写入PostgreSQL审计表；每个联赛每轮最多新增5场，达到门槛后才尝试独立训练；每轮结束后约1分钟自动开始下一轮。</p>
+<p><small>上游请求至少间隔61秒；每轮完成后约1分钟复查。已写入数据库的比赛ID会跳过，避免重复。免费实例休眠或重启会中断本轮，数据库中的历史记录仍保留。</small></p>
 <pre id="out">正在读取服务端状态…</pre>
 <script>
 const out=document.getElementById('out');
