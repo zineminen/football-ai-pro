@@ -19,7 +19,7 @@ from app.models_trained import LeagueModelArtifact
 
 MIN_TRAINING_MATCHES = 100
 MIN_TEAMS = 8
-MODEL_VERSION = "fapro-softmax-1.2-multimarket"
+MODEL_VERSION = "fapro-softmax-1.3-kickoff-grouped"
 FEATURE_COUNT = 4
 CLASS_NAMES = ["home_win", "draw", "away_win"]
 MARGIN_CLASS_NAMES = ["away_3plus", "away_2", "away_1", "level", "home_1", "home_2", "home_3plus"]
@@ -611,18 +611,25 @@ def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
     if artifact is None:
         return {"status": "not_trained", "league_key": key, "model_ready": False}
     artifact_data = artifact.artifact or {}
+    model_current = artifact.model_version == MODEL_VERSION
     multi_market_ready = (
         len(artifact_data.get("home_goal_weights", [])) == 5
         and len(artifact_data.get("away_goal_weights", [])) == 5
         and len(artifact_data.get("total_goal_weights", [])) == 7
     )
+    model_ready = artifact.status == "ready" and model_current
     return {
-        "status": artifact.status,
+        "status": artifact.status if model_current else "stale_artifact_requires_retraining",
         "league_key": key,
         "model_version": artifact.model_version,
-        "model_ready": artifact.status == "ready",
-        "multi_market_ready": artifact.status == "ready" and multi_market_ready,
-        "quality_status": (artifact.metrics or {}).get("quality_status", "not_evaluated"),
+        "required_model_version": MODEL_VERSION,
+        "model_current": model_current,
+        "model_ready": model_ready,
+        "multi_market_ready": model_ready and multi_market_ready,
+        "quality_status": (
+            (artifact.metrics or {}).get("quality_status", "not_evaluated")
+            if model_current else "stale_artifact_requires_retraining"
+        ),
         "market_quality": {
             "one_x_two": (artifact.metrics or {}).get("quality_status", "not_evaluated"),
             "handicap_1x2": ((artifact.metrics or {}).get("goal_margin_validation") or {}).get("quality_status", "not_evaluated"),
@@ -678,6 +685,14 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
     ))
     if artifact_row is None:
         return {"status": "blocked", "reason": "No trained, validated model exists for this league."}
+    if artifact_row.model_version != MODEL_VERSION:
+        return {
+            "status": "blocked",
+            "reason": "模型训练版本已过期；当前算法已修复同开赛时间数据泄漏，必须重新训练后才能预测。",
+            "stored_model_version": artifact_row.model_version,
+            "required_model_version": MODEL_VERSION,
+            "recommendation_eligible": False,
+        }
     artifact = artifact_row.artifact or {}
     # A trained artifact is not automatically a trustworthy predictor. Refuse
     # to emit a completed forecast unless chronological walk-forward validation
