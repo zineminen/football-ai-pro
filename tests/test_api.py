@@ -255,3 +255,36 @@ def test_sportradar_upcoming_check_rejects_unknown_league(monkeypatch):
     response = client.get("/v1/providers/sportradar/upcoming-check/UNKNOWN")
     assert response.status_code == 400
     assert response.json()["detail"]["status"] == "unsupported_league"
+
+
+
+def test_retrain_all_requires_server_token(monkeypatch):
+    import app.main as main
+
+    monkeypatch.setattr(main.settings, "sportradar_test_token", "expected-secret")
+    response = client.post("/v1/models/retrain-all")
+    assert response.status_code == 401
+    assert response.json()["detail"]["status"] == "unauthorized"
+
+
+def test_retrain_all_returns_only_after_synchronous_training(monkeypatch):
+    import app.main as main
+
+    monkeypatch.setattr(main.settings, "sportradar_test_token", "expected-secret")
+    calls = []
+    monkeypatch.setattr(main, "_run_all_models_synchronously", lambda: calls.append("trained") or {
+        "status": "completed",
+        "multi_market_ready_leagues": 7,
+        "quality_ready_leagues": 7,
+        "market_quality_ready_leagues": 7,
+        "total_leagues": 7,
+        "training_errors": [],
+    })
+    response = client.post(
+        "/v1/models/retrain-all",
+        headers={"X-Collection-Token": "expected-secret"},
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "completed"
+    assert calls == ["trained"]
+    assert main._model_retrain_all_running is False

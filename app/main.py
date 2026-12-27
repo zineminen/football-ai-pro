@@ -5,7 +5,7 @@ import secrets
 import logging
 from datetime import datetime, timezone
 
-from fastapi import FastAPI, Depends, HTTPException, Header, BackgroundTasks
+from fastapi import FastAPI, Depends, HTTPException, Header
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import inspect, text, func
@@ -636,26 +636,46 @@ def model_status(db: Session = Depends(get_db)):
 _model_retrain_all_errors: list[dict[str, str]] = []
 
 
-def _retrain_all_models_background():
-    """Train all league artifacts in a background task, committing each league independently."""
+def _run_all_models_synchronously() -> dict:
+    """Train all leagues in this request and hold a PostgreSQL advisory lock across commits."""
     global _model_retrain_all_running
-    try:
-        with SessionLocal() as training_db:
-            for key in LEAGUES:
-                try:
-                    result = train_league_model(training_db, key)
-                    if result.get("status") != "trained":
+    _model_retrain_all_errors.clear()
+    lock_key = 731104281
+    with engine.connect() as connection:
+        lock_acquired = False
+        try:
+            if connection.dialect.name == "postgresql":
+                lock_acquired = bool(connection.execute(
+                    text("SELECT pg_try_advisory_lock(:lock_key)"),
+                    {"lock_key": lock_key},
+                ).scalar())
+                if not lock_acquired:
+                    raise HTTPException(status_code=409, detail={"status": "training_already_running"})
+            with Session(bind=connection) as training_db:
+                for key in LEAGUES:
+                    try:
+                        result = train_league_model(training_db, key)
+                        if result.get("status") != "trained":
+                            _model_retrain_all_errors.append({
+                                "league_key": key,
+                                "error": f"Training did not complete: {result.get('status', 'unknown_status')}",
+                            })
+                    except Exception as exc:
+                        training_db.rollback()
                         _model_retrain_all_errors.append({
                             "league_key": key,
-                            "error": f"Training did not complete: {result.get('status', 'unknown_status')}",
+                            "error": f"{type(exc).__name__}: {exc}",
                         })
-                except Exception as exc:
-                    training_db.rollback()
-                    error = {"league_key": key, "error": f"{type(exc).__name__}: {exc}"}
-                    _model_retrain_all_errors.append(error)
-                    logger.exception("Multi-market retraining failed for league %s", key)
-    finally:
-        _model_retrain_all_running = False
+                        logger.exception("Multi-market retraining failed for league %s", key)
+                _model_retrain_all_running = False
+                return retrain_all_models_status(training_db)
+        finally:
+            if lock_acquired:
+                connection.execute(
+                    text("SELECT pg_advisory_unlock(:lock_key)"),
+                    {"lock_key": lock_key},
+                )
+                connection.commit()
 
 
 @app.get("/v1/models/retrain-all")
@@ -717,12 +737,11 @@ def retrain_all_models_status(db: Session = Depends(get_db)):
     }
 
 
-@app.post("/v1/models/retrain-all", status_code=202)
+@app.post("/v1/models/retrain-all", status_code=200)
 def retrain_all_models(
-    background_tasks: BackgroundTasks,
     x_collection_token: str | None = Header(default=None),
 ):
-    """Start authenticated provider-free model training without holding an HTTP request open."""
+    """Run authenticated provider-free training synchronously; return only after commits."""
     global _model_retrain_all_running
     expected_token = settings.sportradar_test_token
     if not expected_token or not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
@@ -730,15 +749,10 @@ def retrain_all_models(
     if _model_retrain_all_running:
         raise HTTPException(status_code=409, detail={"status": "training_already_running"})
     _model_retrain_all_running = True
-    _model_retrain_all_errors.clear()
-    background_tasks.add_task(_retrain_all_models_background)
-    return {
-        "status": "started",
-        "target_model_version": "fapro-softmax-1.2-multimarket",
-        "provider_requests_made": 0,
-        "note": "Training runs in the background and commits each league separately.",
-    }
-
+    try:
+        return _run_all_models_synchronously()
+    finally:
+        _model_retrain_all_running = False
 
 _model_retrain_all_running = False
 

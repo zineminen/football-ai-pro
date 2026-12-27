@@ -45,18 +45,18 @@ jobs:
             exit 1
           fi
           training_started_epoch=$(date -u +%s)
-          code=$(curl -sS -o response.json -w "%{http_code}" \
-            --connect-timeout 15 --max-time 45 \
+          code=$(curl -sS -o status.json -w "%{http_code}" \
+            --connect-timeout 15 --max-time 180 \
             -X POST \
             -H "X-Collection-Token: $COLLECTION_TOKEN" \
             https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-          echo "Start HTTP status: $code"
-          cat response.json || true
-          if [ "$code" != "202" ]; then exit 1; fi
-          for attempt in {1..64}; do
-            status_code=$(curl -sS -o status.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-            echo "Training status HTTP: $status_code"
-            if [ "$status_code" = "200" ] && TRAINING_STARTED_EPOCH="$training_started_epoch" python - <<'PY'
+          echo "Synchronous retraining HTTP status: $code"
+          cat status.json || true
+          if [ "$code" != "200" ]; then
+            echo "Synchronous retraining request did not return a completed result."
+            exit 1
+          fi
+          if TRAINING_STARTED_EPOCH="$training_started_epoch" python - <<'PY'
           import json, os, sys
           from datetime import datetime
           try:
@@ -68,20 +68,22 @@ jobs:
                   and datetime.fromisoformat(item["trained_at"].replace("Z", "+00:00")).timestamp() >= started
                   for item in models.values()
               )
-              passed = data.get("status") == "completed" and data.get("multi_market_ready_leagues") == data.get("total_leagues") and data.get("quality_ready_leagues") == data.get("total_leagues") and data.get("market_quality_ready_leagues") == data.get("total_leagues") and not data.get("training_errors") and updated
+              passed = (
+                  data.get("status") == "completed"
+                  and data.get("multi_market_ready_leagues") == data.get("total_leagues")
+                  and data.get("quality_ready_leagues") == data.get("total_leagues")
+                  and data.get("market_quality_ready_leagues") == data.get("total_leagues")
+                  and not data.get("training_errors")
+                  and updated
+              )
               sys.exit(0 if passed else 1)
           except Exception:
               sys.exit(1)
           PY
-            then
-              echo "All seven model artifacts have fresh training timestamps."
-              exit 0
-            fi
-            if [ "$status_code" = "200" ] && python -c 'import json,sys; d=json.load(open("status.json")); sys.exit(0 if d.get("status") == "partial" else 1)'; then
-              echo "At least one league model could not be trained."
-              exit 1
-            fi
-            sleep 15
-          done
-          echo "Multi-market retraining did not complete within 16 minutes."
+          then
+            echo "All seven league models were synchronously trained and persisted with fresh timestamps."
+            exit 0
+          fi
+          echo "Training completed but at least one model artifact failed freshness or quality checks."
+          exit 1
           exit 1
