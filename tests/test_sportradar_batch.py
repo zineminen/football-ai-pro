@@ -447,3 +447,47 @@ def test_scheduled_enrichment_selects_at_most_one_fixture_globally(monkeypatch):
     selected = automatic._upcoming_enrichment_matches()
     assert len(selected) == 1
     assert selected[0]["league_key"] in automatic.AUTO_LEAGUES
+
+
+
+def test_existing_history_retrains_when_verified_sample_count_grows(monkeypatch):
+    from types import SimpleNamespace
+    import app.providers.sportradar_batch as automatic
+
+    existing = SimpleNamespace(
+        league_key="EPL",
+        status="ready",
+        model_version=automatic.MODEL_VERSION,
+        artifact={
+            "home_goal_weights": [1, 2, 3, 4, 5],
+            "away_goal_weights": [1, 2, 3, 4, 5],
+            "total_goal_weights": [1, 2, 3, 4, 5, 6, 7],
+            "half_time_full_time_sample_count": 0,
+        },
+        metrics={"training_epochs": automatic.TRAINING_EPOCHS},
+        sample_count=2,
+    )
+    records = [
+        SimpleNamespace(
+            id=index,
+            provider_match_id=f"sr:sport_event:{index}",
+            home_team_id=f"home-{index}",
+            away_team_id=f"away-{index}",
+            home_score=1,
+            away_score=0,
+            raw_record={},
+        )
+        for index in range(3)
+    ]
+    class FakeSession:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def scalar(self, statement): return existing
+        def scalars(self, statement):
+            return type("Rows", (), {"all": lambda self: records})()
+    monkeypatch.setattr(automatic, "SessionLocal", lambda: FakeSession())
+    trained = []
+    monkeypatch.setattr(automatic, "_train_league_model_sync", lambda league: trained.append(league) or {"status": "trained"})
+    result = automatic._train_existing_league_history("EPL", "new_verified_sample")
+    assert result["status"] == "trained"
+    assert trained == ["EPL"]

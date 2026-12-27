@@ -23,7 +23,7 @@ from app.models import Match, DataSnapshot
 from app.models_trained import LeagueModelArtifact
 from app.providers.sportradar_normalizer import normalize_sportradar_summary
 from app.services.historical_repository import persist_historical_import
-from app.services.league_model import MODEL_VERSION, train_league_model
+from app.services.league_model import MIN_TRAINING_MATCHES, MODEL_VERSION, TRAINING_EPOCHS, train_league_model
 from app.services.prediction import run_prediction
 from app.providers.sportradar import SportradarAPIError, SportradarClient
 from app.providers.sportradar_checks import TARGETS, teams_check, season_info_check
@@ -159,23 +159,59 @@ def _train_league_model_sync(league: str) -> dict[str, Any]:
 
 
 def _train_existing_league_history(league: str, trigger: str) -> dict[str, Any]:
-    """Reuse a ready artifact when this pass has no new history to train on."""
+    """Reuse an artifact only when no new verified target data requires retraining."""
     try:
         with SessionLocal() as db:
             existing = db.scalar(select(LeagueModelArtifact).where(
                 LeagueModelArtifact.league_key == league,
                 LeagueModelArtifact.status == "ready",
             ))
+            records = list(db.scalars(
+                select(HistoricalMatchRecord).where(
+                    HistoricalMatchRecord.league_key == league,
+                    HistoricalMatchRecord.validation_status == "accepted",
+                    HistoricalMatchRecord.evidence_status.in_(["official_confirmed", "user_screenshot_confirmed"]),
+                    HistoricalMatchRecord.match_status.in_(["closed", "ended", "finished"]),
+                )
+            ))
+        verified_event_ids = {
+            record.provider_match_id or f"row:{record.id}"
+            for record in records
+            if record.home_team_id and record.away_team_id
+            and record.home_score is not None and record.away_score is not None
+        }
+        half_time_event_ids = {
+            record.provider_match_id or f"row:{record.id}"
+            for record in records
+            if record.home_team_id and record.away_team_id
+            and record.home_score is not None and record.away_score is not None
+            and _has_verified_half_time(record.raw_record)
+            and record.raw_record.get("half_time_home_score") <= int(record.home_score)
+            and record.raw_record.get("half_time_away_score") <= int(record.away_score)
+        }
+        current_verified_count = len(verified_event_ids)
+        current_half_time_count = len(half_time_event_ids)
+
         if existing is not None and existing.model_version == MODEL_VERSION:
             artifact = existing.artifact or {}
-            if (
+            metrics = existing.metrics or {}
+            heads_ready = (
                 len(artifact.get("home_goal_weights", [])) == 5
                 and len(artifact.get("away_goal_weights", [])) == 5
                 and len(artifact.get("total_goal_weights", [])) == 7
-            ):
+            )
+            new_verified_matches = current_verified_count > int(existing.sample_count or 0)
+            new_trainable_htft = (
+                current_half_time_count >= MIN_TRAINING_MATCHES
+                and current_half_time_count > int(artifact.get("half_time_full_time_sample_count", 0) or 0)
+            )
+            current_epoch_config = metrics.get("training_epochs") == TRAINING_EPOCHS
+            if heads_ready and current_epoch_config and not new_verified_matches and not new_trainable_htft:
                 print(
                     f"historical_batch_training league={league} inserted=0 "
                     f"trigger={trigger} training=skipped_current_model "
+                    f"verified_matches={current_verified_count} "
+                    f"half_time_samples={current_half_time_count} "
                     f"model_version={existing.model_version}",
                     flush=True,
                 )
@@ -183,12 +219,14 @@ def _train_existing_league_history(league: str, trigger: str) -> dict[str, Any]:
                     "status": "already_ready",
                     "model_version": existing.model_version,
                     "sample_count": existing.sample_count,
+                    "observed_half_time_samples": current_half_time_count,
                 }
         training = _train_league_model_sync(league)
         print(
             f"historical_batch_training league={league} inserted=0 "
             f"trigger={trigger} training={training.get('status')} "
-            f"verified_matches={training.get('verified_match_count', training.get('sample_count', 0))}",
+            f"verified_matches={training.get('verified_match_count', training.get('sample_count', 0))} "
+            f"half_time_samples={current_half_time_count}",
             flush=True,
         )
         return training
