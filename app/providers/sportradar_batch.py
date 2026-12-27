@@ -83,7 +83,7 @@ def _season_rotation_index(season_count: int, observed_at: datetime | None = Non
     observed_day = (observed_at or datetime.now(timezone.utc)).astimezone(timezone.utc).date()
     # Anchor the cycle to the rollout date so the first pass always starts at
     # the oldest catalog season, then advances one season per UTC day.
-    rotation_anchor = datetime(2026, 12, 28, tzinfo=timezone.utc).date()
+    rotation_anchor = datetime(2026, 12, 27, tzinfo=timezone.utc).date()
     elapsed_days = (observed_day - rotation_anchor).days
     return (season_count - 1 - (elapsed_days % season_count)) % season_count
 
