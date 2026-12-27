@@ -21,6 +21,24 @@ TEAM_STAT_FIELDS = {
     "interceptions", "offsides", "red_cards", "shots_blocked",
     "shots_off_target", "shots_on_target", "shots_saved", "shots_total",
     "substitutions", "throw_ins", "yellow_cards", "yellow_red_cards",
+    "long_passes_successful", "long_passes_total", "long_passes_unsuccessful",
+    "passes_successful", "passes_total", "passes_unsuccessful",
+    "tackles_successful", "tackles_total", "tackles_unsuccessful",
+    "dribbles", "dribbles_completed", "dribbles_unsuccessful",
+    "crosses_unsuccessful", "loss_of_possession", "was_fouled",
+}
+PLAYER_STAT_FIELDS = {
+    "assists", "chances_created", "clearances", "corner_kicks",
+    "crosses_successful", "crosses_total", "crosses_unsuccessful",
+    "defensive_blocks", "diving_saves", "dribbles", "dribbles_completed",
+    "dribbles_successful_pct", "dribbles_unsuccessful", "fouls_committed",
+    "fouls_won", "goals_scored", "interceptions", "long_passes_successful",
+    "long_passes_total", "long_passes_unsuccessful", "loss_of_possession",
+    "offsides", "own_goals", "passes_successful", "passes_total",
+    "passes_unsuccessful", "red_cards", "shots_blocked", "shots_off_target",
+    "shots_on_target", "substituted_in", "substituted_out",
+    "tackles_successful", "tackles_total", "tackles_unsuccessful",
+    "yellow_cards", "yellow_red_cards",
 }
 COVERAGE_FIELDS = {
     "basic_team_stats", "deeper_team_stats", "extended_team_stats",
@@ -28,6 +46,101 @@ COVERAGE_FIELDS = {
     "basic_play_by_play", "deeper_play_by_play", "extended_play_by_play",
     "lineups", "formations", "venue", "lineups_availability",
 }
+
+
+def _verified_player_statistics(
+    payload: dict[str, Any], home_id: Any, away_id: Any
+) -> dict[str, list[dict[str, Any]]]:
+    """Retain documented numeric player metrics only under exact event team IDs."""
+    statistics = payload.get("statistics")
+    totals = statistics.get("totals") if isinstance(statistics, dict) else None
+    competitors = totals.get("competitors") if isinstance(totals, dict) else None
+    if not isinstance(competitors, list):
+        return {}
+    expected_ids = {"home": home_id, "away": away_id}
+    result: dict[str, list[dict[str, Any]]] = {}
+    for team in competitors:
+        if not isinstance(team, dict):
+            continue
+        side = team.get("qualifier")
+        if side not in expected_ids or team.get("id") != expected_ids[side]:
+            continue
+        players = team.get("players")
+        if not isinstance(players, list):
+            continue
+        clean_players = []
+        for player in players:
+            if not isinstance(player, dict) or not isinstance(player.get("id"), str):
+                continue
+            raw_stats = player.get("statistics")
+            if not isinstance(raw_stats, dict):
+                raw_stats = {}
+            clean_stats: dict[str, int | float] = {}
+            for name, value in raw_stats.items():
+                if (
+                    name in PLAYER_STAT_FIELDS
+                    and isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and math.isfinite(float(value))
+                    and value >= 0
+                ):
+                    clean_stats[name] = value
+            row: dict[str, Any] = {
+                "player_id": player["id"],
+                "name": player.get("name"),
+                "starter": player.get("starter") if isinstance(player.get("starter"), bool) else None,
+                "statistics": clean_stats,
+            }
+            if clean_stats or row["starter"] is not None:
+                clean_players.append(row)
+        if clean_players:
+            result[side] = clean_players
+    return result
+
+
+def _verified_match_context(payload: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
+    """Keep match context fields as provider evidence, without inferring missing values."""
+    conditions = payload.get("sport_event_conditions")
+    if not isinstance(conditions, dict):
+        conditions = event.get("sport_event_conditions")
+    if not isinstance(conditions, dict):
+        conditions = {}
+    venue = event.get("venue")
+    if not isinstance(venue, dict):
+        venue = payload.get("venue")
+    if not isinstance(venue, dict):
+        venue = {}
+    weather = conditions.get("weather")
+    if not isinstance(weather, dict):
+        weather = {}
+    referees = conditions.get("referees")
+    if not isinstance(referees, list):
+        referees = []
+    allowed_venue = {
+        key: venue[key] for key in (
+            "id", "name", "city_name", "country_name", "country_code",
+            "capacity", "timezone", "map_coordinates", "changed",
+            "reduced_capacity", "reduced_capacity_max",
+        ) if key in venue
+    }
+    allowed_weather = {
+        key: weather[key] for key in ("overall_conditions", "pitch_conditions")
+        if key in weather
+    }
+    allowed_referees = []
+    for referee in referees:
+        if not isinstance(referee, dict):
+            continue
+        allowed_referees.append({
+            key: referee[key] for key in ("id", "name", "nationality", "country_code", "type")
+            if key in referee
+        })
+    return {
+        "venue": allowed_venue,
+        "weather": allowed_weather,
+        "referees": allowed_referees,
+        "ground": conditions.get("ground") if isinstance(conditions.get("ground"), dict) else {},
+    }
 
 
 def _verified_team_statistics(payload: dict[str, Any], home_id: Any, away_id: Any) -> dict[str, dict[str, int | float]]:
@@ -137,6 +250,13 @@ def normalize_sportradar_summary(
     result["record"]["team_statistics_status"] = "available" if len(team_statistics) == 2 else "partial" if team_statistics else "unavailable"
     if team_statistics:
         result["record"]["team_statistics"] = team_statistics
+    player_statistics = _verified_player_statistics(payload, home.get("id"), away.get("id"))
+    result["record"]["player_statistics_status"] = (
+        "available" if len(player_statistics) == 2 else "partial" if player_statistics else "unavailable"
+    )
+    if player_statistics:
+        result["record"]["player_statistics"] = player_statistics
+    result["record"]["match_context"] = _verified_match_context(payload, event)
     coverage = event.get("coverage") if isinstance(event.get("coverage"), dict) else {}
     coverage_properties = coverage.get("sport_event_properties") if isinstance(coverage.get("sport_event_properties"), dict) else {}
     result["record"]["coverage_properties"] = {
