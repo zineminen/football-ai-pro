@@ -364,7 +364,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#1c293b;padding:14px;
 small{color:#bdc8d8}</style></head><body><h1>Football AI Pro 3.10</h1>
 <h2>服务端自动验证状态</h2>
 <p>服务器自动检查七个联赛，并把官方已结束比赛摘要逐场规范化、写入PostgreSQL审计表；每个联赛轮换读取官方赛季目录中的历史赛季，每个赛季独立分页；每轮每个联赛最多新增5场，达到门槛后才尝试独立训练。</p>
-<p><small>所有上游请求统一至少间隔61秒；每轮完成后约1分钟复查。已写入数据库的比赛ID会跳过，避免重复。免费实例休眠或重启会中断本轮，数据库中的历史记录仍保留。</small></p>
+<p><small>上游请求按试用版1 QPS限制，间隔约1.1秒；每日每联赛最多采集2场历史摘要，七联赛每日最多约28次请求，以控制默认每30天1,000次的试用额度。已写入数据库的比赛ID会跳过，避免重复。免费实例休眠或重启会中断本轮，数据库中的历史记录仍保留。</small></p>
 <pre id="out">正在读取服务端状态…</pre>
 <script>
 const out=document.getElementById('out');
