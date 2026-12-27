@@ -75,6 +75,9 @@ def test_league_model_trains_and_returns_probabilities_from_verified_history():
     assert abs(sum(prediction["totals_prediction"]["distribution"].values()) - 100) < 0.1
     assert abs(sum(prediction["score_prediction"]["home_goal_bands"].values()) - 100) < 0.1
     assert abs(sum(prediction["score_prediction"]["away_goal_bands"].values()) - 100) < 0.1
+    assert abs(prediction["score_prediction"]["scoreline_total_probability"] - 100) < 0.1
+    assert prediction["totals_prediction"]["consistency_status"] in {"close", "review_required"}
+    assert 0 <= prediction["totals_prediction"]["consistency_difference_percentage_points"] <= 100
     assert prediction["market_module_status"]["half_time_full_time"] == "unavailable_no_verified_half_time_history"
     assert prediction["market_module_status"]["corners"] == "unavailable_no_verified_corner_history"
     db.close()
