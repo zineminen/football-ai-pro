@@ -226,10 +226,11 @@ async def _run_league(league: str) -> bool:
         return True
 
     already_imported = _already_imported_event_ids(league)
-    pending = [
+    unimported = [
         item for item in reversed(completed)
         if item["sport_event_id"] not in already_imported
-    ][:MAX_HISTORY_PER_LEAGUE]
+    ]
+    pending = unimported[:MAX_HISTORY_PER_LEAGUE]
 
     if not pending:
         _schedule_offsets[offset_key] = page_start + returned_count
@@ -275,8 +276,15 @@ async def _run_league(league: str) -> bool:
             "historical_ingestion": ingestion,
             "validation_scope": "official completed-match summary normalized, audited in PostgreSQL, and model retraining attempted only when evidence and sample thresholds pass",
         }
-    if page_complete:
+    if page_complete and len(unimported) <= len(pending):
         _schedule_offsets[offset_key] = page_start + returned_count
+    elif page_complete:
+        print(
+            f"historical_schedule_page league={league} season={season_id} "
+            f"start={page_start} remaining_unimported={len(unimported) - len(pending)} "
+            f"action=continue_same_page",
+            flush=True,
+        )
     return True
 
 async def _automatic_runner() -> None:
