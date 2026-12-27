@@ -755,3 +755,89 @@ def test_enrichment_refresh_due_allows_refresh_after_stage_interval(monkeypatch)
     )
     assert due is True
     assert interval == timedelta(minutes=30)
+
+
+
+def test_odds_collection_stages_follow_kickoff_windows():
+    from datetime import datetime, timezone
+    from app.providers.sportradar_batch import _odds_collection_stage
+
+    now = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
+    assert _odds_collection_stage(datetime(2026, 12, 29, 4, 0, tzinfo=timezone.utc), now)[0] == "opening_to_24h"
+    assert _odds_collection_stage(datetime(2026, 12, 28, 8, 0, tzinfo=timezone.utc), now)[0] == "24h_to_6h"
+    assert _odds_collection_stage(datetime(2026, 12, 27, 16, 0, tzinfo=timezone.utc), now)[0] == "6h_to_1h"
+    stage, interval, hours = _odds_collection_stage(datetime(2026, 12, 27, 12, 30, tzinfo=timezone.utc), now)
+    assert stage == "last_hour"
+    assert interval.total_seconds() == 1800
+    assert hours == 0.5
+
+
+def test_odds_only_collection_persists_separate_audit_snapshot(monkeypatch):
+    import app.providers.sportradar_batch as automatic
+
+    monkeypatch.setattr(settings, "sportradar_test_token", "expected-secret")
+    monkeypatch.setattr(settings, "sportradar_api_key", "configured-provider-key")
+    monkeypatch.setattr(automatic, "MAX_ODDS_REQUESTS_PER_RUN", 2)
+    fixture = {
+        "match_id": 987654,
+        "league_key": "EPL",
+        "sport_event_id": "sr:sport_event:72221518",
+        "home_team": "Home",
+        "away_team": "Away",
+        "kickoff_utc": "2026-12-28T14:00:00+00:00",
+    }
+    monkeypatch.setattr(automatic, "_upcoming_odds_matches", lambda: [fixture])
+    from datetime import timedelta
+    monkeypatch.setattr(
+        automatic, "_odds_snapshot_due",
+        lambda match_id, kickoff, now=None: (True, None, timedelta(hours=6), "24h_to_6h", 12.0),
+    )
+    monkeypatch.setattr(automatic, "_odds_rolling_usage", lambda: 1)
+
+    class FakeClient:
+        async def fetch_prematch_odds(self, event_id):
+            assert event_id == fixture["sport_event_id"]
+            return {
+                "status": "accessible",
+                "generated_at": "2026-12-27T00:00:00Z",
+                "market_count": 4,
+                "odds_consensus_1x2": {
+                    "status": "calculated", "home": 40.0, "draw": 30.0, "away": 30.0,
+                    "model_input": False,
+                },
+            }
+
+    monkeypatch.setattr(automatic, "SportradarClient", FakeClient)
+    async def fake_invoke(league, check_name, fn):
+        assert league == "EPL"
+        assert check_name == "scheduled_odds_only"
+        return await fn()
+    monkeypatch.setattr(automatic, "_invoke", fake_invoke)
+    saved = []
+    def persist(match_id, source, payload):
+        saved.append((match_id, source, payload))
+        return 4321
+    monkeypatch.setattr(automatic, "_persist_match_enrichment", persist)
+
+    response = client.post(
+        "/v1/providers/sportradar/odds-collection/run",
+        headers={"X-Collection-Token": "expected-secret"},
+    )
+    body = response.json()
+    assert response.status_code == 200
+    assert body["odds_requests"] == 1
+    assert body["snapshots_created"] == 1
+    assert saved[0][1] == "sportradar:prematch_odds"
+    assert saved[0][2]["odds_collection_audit"]["stage"] == "24h_to_6h"
+    assert saved[0][2]["odds_collection_audit"]["model_input"] is False
+    assert "independent reference" in saved[0][2]["odds_collection_audit"]["policy"]
+
+
+def test_odds_collection_endpoint_rejects_invalid_token(monkeypatch):
+    monkeypatch.setattr(settings, "sportradar_test_token", "expected-secret")
+    monkeypatch.setattr(settings, "sportradar_api_key", "configured-provider-key")
+    response = client.post(
+        "/v1/providers/sportradar/odds-collection/run",
+        headers={"X-Collection-Token": "incorrect-secret"},
+    )
+    assert response.status_code == 401
