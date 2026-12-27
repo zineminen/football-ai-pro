@@ -38,3 +38,12 @@ class ModelRun(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
+class ProviderRequestUsage(Base):
+    """Durable rolling-window ledger for upstream API quota protection."""
+    __tablename__ = "provider_api_usage"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    provider: Mapped[str] = mapped_column(String(48), index=True)
+    endpoint: Mapped[str] = mapped_column(String(240))
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
