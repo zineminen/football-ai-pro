@@ -117,6 +117,27 @@ def _eligible_adult_seasons(seasons: Any, competition_id: str) -> list[dict[str,
     return eligible
 
 
+def _persistent_schedule_offset(league: str, season_id: str) -> int:
+    with SessionLocal() as db:
+        entry = db.get(SportradarSeasonCatalog, league)
+        offsets = entry.schedule_offsets if entry and isinstance(entry.schedule_offsets, dict) else {}
+        try:
+            return max(0, int(offsets.get(season_id, 0)))
+        except (TypeError, ValueError):
+            return 0
+
+
+def _save_schedule_offset(league: str, season_id: str, offset: int) -> None:
+    with SessionLocal() as db:
+        entry = db.get(SportradarSeasonCatalog, league)
+        if entry is None:
+            return
+        offsets = dict(entry.schedule_offsets) if isinstance(entry.schedule_offsets, dict) else {}
+        offsets[season_id] = max(0, int(offset))
+        entry.schedule_offsets = offsets
+        db.commit()
+
+
 async def _season_catalog_for_league(league: str, client: SportradarClient) -> tuple[list[dict[str, Any]], str]:
     """Load a durable weekly season catalog; refresh only when missing or expired."""
     target = TARGETS[league]
@@ -852,7 +873,7 @@ async def _run_league(league: str, season_step: int = 0) -> bool:
         flush=True,
     )
     offset_key = (league, season_id)
-    page_start = _schedule_offsets.get(offset_key, 0)
+    page_start = _schedule_offsets.get(offset_key, _persistent_schedule_offset(league, season_id))
     schedule = await _invoke(
         league,
         "schedule_sample",
@@ -882,6 +903,7 @@ async def _run_league(league: str, season_step: int = 0) -> bool:
     if returned_count == 0:
         # End of this season feed: restart from the first page on the next cycle.
         _schedule_offsets[offset_key] = 0
+        await asyncio.to_thread(_save_schedule_offset, league, season_id, 0)
         _pinned_seasons.pop(league, None)
         await asyncio.to_thread(_train_existing_league_history, league, "empty_schedule_page")
         await _skip(league, "historical_summary_sample", "Schedule page empty; pagination reset to first page.")
@@ -896,6 +918,7 @@ async def _run_league(league: str, season_step: int = 0) -> bool:
     ]
     if not completed:
         _schedule_offsets[offset_key] = page_start + returned_count
+        await asyncio.to_thread(_save_schedule_offset, league, season_id, page_start + returned_count)
         _pinned_seasons.pop(league, None)
         await asyncio.to_thread(_train_existing_league_history, league, "page_without_completed_matches")
         await _skip(league, "historical_summary_sample", "No completed match on this schedule page; advancing pagination offset.")
@@ -910,6 +933,7 @@ async def _run_league(league: str, season_step: int = 0) -> bool:
 
     if not pending:
         _schedule_offsets[offset_key] = page_start + returned_count
+        await asyncio.to_thread(_save_schedule_offset, league, season_id, page_start + returned_count)
         _pinned_seasons.pop(league, None)
         await asyncio.to_thread(_train_existing_league_history, league, "page_already_audited")
         await _skip(league, "historical_summary_sample", "All completed matches on this schedule page are audited; advancing pagination offset.")
