@@ -693,3 +693,24 @@ def test_saved_prediction_is_not_repeated_when_current_artifact_was_used():
         trained_at=datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc),
     )
     assert _prediction_needs_refresh(latest_run, artifact) is False
+
+
+def test_season_catalog_filters_youth_and_sorts_newest_first():
+    import app.providers.sportradar_batch as automatic
+    rows = automatic._eligible_adult_seasons([
+        {"id": "sr:season:1", "name": "Premier League 2024/25", "start_date": "2024-08-01"},
+        {"id": "sr:season:2", "name": "Premier League U19 2025/26", "start_date": "2025-08-01"},
+        {"id": "sr:season:3", "name": "Premier League 2025/26", "start_date": "2025-08-10"},
+        {"id": "sr:season:4", "name": "Premier League Women 2025/26", "start_date": "2025-08-02"},
+    ], "sr:competition:17")
+    assert [row["id"] for row in rows] == ["sr:season:3", "sr:season:1"]
+    assert all(row["competition_id"] == "sr:competition:17" for row in rows)
+
+
+def test_season_catalog_rejects_invalid_season_urns():
+    import app.providers.sportradar_batch as automatic
+    rows = automatic._eligible_adult_seasons([
+        {"id": "sr:season:abc", "name": "Premier League 2025/26"},
+        {"id": "sr:competition:17", "name": "Premier League 2025/26"},
+    ], "sr:competition:17")
+    assert rows == []
