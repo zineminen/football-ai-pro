@@ -757,6 +757,53 @@ def retrain_all_models(
 _model_retrain_all_running = False
 
 
+def _train_single_league_synchronously(key: str) -> dict:
+    """Train one league while holding a database-level lock for this operation."""
+    lock_key = 731104281
+    with engine.connect() as connection:
+        lock_acquired = False
+        try:
+            if connection.dialect.name == "postgresql":
+                lock_acquired = bool(connection.execute(
+                    text("SELECT pg_try_advisory_lock(:lock_key)"),
+                    {"lock_key": lock_key},
+                ).scalar())
+                if not lock_acquired:
+                    raise HTTPException(status_code=409, detail={"status": "training_already_running"})
+            with Session(bind=connection) as training_db:
+                result = train_league_model(training_db, key)
+                model_status = get_league_model_status(training_db, key)
+                return {
+                    "status": result.get("status"),
+                    "league_key": key,
+                    "training_result": result,
+                    "model": model_status,
+                    "deployment_commit": os.getenv("RENDER_GIT_COMMIT"),
+                }
+        finally:
+            if lock_acquired:
+                connection.execute(
+                    text("SELECT pg_advisory_unlock(:lock_key)"),
+                    {"lock_key": lock_key},
+                )
+                connection.commit()
+
+
+@app.post("/v1/models/retrain/{league_key}", status_code=200)
+def retrain_one_league(
+    league_key: str,
+    x_collection_token: str | None = Header(default=None),
+):
+    """Authenticated synchronous retraining for one league, safe to run as a short job."""
+    expected_token = settings.sportradar_test_token
+    if not expected_token or not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
+        raise HTTPException(status_code=401, detail={"status": "unauthorized"})
+    key = league_key.upper()
+    if key not in LEAGUES:
+        raise HTTPException(status_code=400, detail={"status": "unsupported_league", "allowed_leagues": list(LEAGUES)})
+    return _train_single_league_synchronously(key)
+
+
 @app.post("/v1/models/{league_key}/train")
 def train_model(league_key: str, db: Session = Depends(get_db)):
     """Train one league model from accepted, evidence-verified completed history."""

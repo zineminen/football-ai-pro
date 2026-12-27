@@ -288,3 +288,29 @@ def test_retrain_all_returns_only_after_synchronous_training(monkeypatch):
     assert response.json()["status"] == "completed"
     assert calls == ["trained"]
     assert main._model_retrain_all_running is False
+
+
+
+def test_retrain_one_league_requires_server_token(monkeypatch):
+    import app.main as main
+
+    monkeypatch.setattr(main.settings, "sportradar_test_token", "expected-secret")
+    response = client.post("/v1/models/retrain/EPL")
+    assert response.status_code == 401
+    assert response.json()["detail"]["status"] == "unauthorized"
+
+
+def test_retrain_one_league_returns_after_training(monkeypatch):
+    import app.main as main
+
+    monkeypatch.setattr(main.settings, "sportradar_test_token", "expected-secret")
+    monkeypatch.setattr(main, "_train_single_league_synchronously", lambda key: {
+        "status": "trained", "league_key": key, "model": {"model_ready": True}
+    })
+    response = client.post(
+        "/v1/models/retrain/EPL",
+        headers={"X-Collection-Token": "expected-secret"},
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "trained"
+    assert response.json()["league_key"] == "EPL"

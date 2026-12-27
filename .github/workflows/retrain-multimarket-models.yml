@@ -45,17 +45,24 @@ jobs:
             exit 1
           fi
           training_started_epoch=$(date -u +%s)
-          code=$(curl -sS -o status.json -w "%{http_code}" \
-            --connect-timeout 15 --max-time 180 \
-            -X POST \
-            -H "X-Collection-Token: $COLLECTION_TOKEN" \
-            https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-          echo "Synchronous retraining HTTP status: $code"
+          for league in EPL LALIGA SERIE_A BUNDESLIGA LIGUE_1 J_LEAGUE A_LEAGUE_MEN; do
+            echo "Retraining league: $league"
+            code=$(curl -sS -o "league-$league.json" -w "%{http_code}" \
+              --connect-timeout 15 --max-time 180 \
+              -X POST \
+              -H "X-Collection-Token: $COLLECTION_TOKEN" \
+              "https://football-ai-pro-api.onrender.com/v1/models/retrain/$league" || true)
+            echo "League $league HTTP status: $code"
+            cat "league-$league.json" || true
+            if [ "$code" != "200" ] || ! python -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("status") == "trained" and d.get("model",{}).get("model_ready") is True else 1)' "league-$league.json"; then
+              echo "League $league training did not complete successfully."
+              exit 1
+            fi
+          done
+          code=$(curl -sS -o status.json -w "%{http_code}" --connect-timeout 10 --max-time 30 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+          echo "Final model status HTTP: $code"
           cat status.json || true
-          if [ "$code" != "200" ]; then
-            echo "Synchronous retraining request did not return a completed result."
-            exit 1
-          fi
+          if [ "$code" != "200" ]; then exit 1; fi
           if TRAINING_STARTED_EPOCH="$training_started_epoch" python - <<'PY'
           import json, os, sys
           from datetime import datetime
@@ -85,4 +92,5 @@ jobs:
             exit 0
           fi
           echo "Training completed but at least one model artifact failed freshness or quality checks."
+          exit 1
           exit 1

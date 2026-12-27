@@ -91,7 +91,10 @@ def _multiclass_metrics(weights: list[list[float]], rows: list[tuple[list[float]
     }
 
 
-def _fit(rows: list[tuple[list[float], int]], epochs: int = 700) -> list[list[float]]:
+TRAINING_EPOCHS = 350
+
+
+def _fit(rows: list[tuple[list[float], int]], epochs: int = TRAINING_EPOCHS) -> list[list[float]]:
     weights = [[0.0] * FEATURE_COUNT for _ in range(3)]
     if not rows:
         return weights
@@ -117,7 +120,7 @@ def _fit(rows: list[tuple[list[float], int]], epochs: int = 700) -> list[list[fl
 
 
 
-def _fit_multiclass(rows: list[tuple[list[float], int]], class_count: int, epochs: int = 700) -> list[list[float]]:
+def _fit_multiclass(rows: list[tuple[list[float], int]], class_count: int, epochs: int = TRAINING_EPOCHS) -> list[list[float]]:
     """Fit a league-local softmax classifier for an arbitrary discrete target."""
     weights = [[0.0] * FEATURE_COUNT for _ in range(class_count)]
     if not rows:
@@ -312,6 +315,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     away_goal_metrics = _multiclass_metrics(away_goal_weights, away_goal_rows[split:])
     total_goal_metrics = _multiclass_metrics(total_goal_weights, total_goal_rows[split:])
     metrics = {
+        "training_epochs": TRAINING_EPOCHS,
         "train_matches": len(train_rows),
         "validation_matches": len(validation_rows),
         "validation_accuracy": correct / len(validation_rows) if validation_rows else None,

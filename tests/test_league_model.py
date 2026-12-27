@@ -48,6 +48,7 @@ def test_league_model_trains_and_returns_probabilities_from_verified_history():
     add_history(db)
     result = train_league_model(db, "EPL")
     assert result["status"] == "trained"
+    assert result["metrics"]["training_epochs"] == 350
     assert result["sample_count"] == 120
     assert result["metrics"]["validation_matches"] == 24
     status = get_league_model_status(db, "EPL")
