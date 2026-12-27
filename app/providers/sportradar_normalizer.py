@@ -71,9 +71,9 @@ def normalize_sportradar_summary(
     result = validate_historical_record(record)
     result["record"]["provider_generated_at"] = payload.get("generated_at")
     result["record"]["source_competition_id"] = (
-        payload.get("sport_event_context", {}).get("competition", {}).get("id")
-        if isinstance(payload.get("sport_event_context"), dict)
-        and isinstance(payload.get("sport_event_context", {}).get("competition"), dict)
+        event.get("sport_event_context", {}).get("competition", {}).get("id")
+        if isinstance(event.get("sport_event_context"), dict)
+        and isinstance(event.get("sport_event_context", {}).get("competition"), dict)
         else None
     )
     return result
