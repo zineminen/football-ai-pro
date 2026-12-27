@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
@@ -31,6 +32,9 @@ CYCLE_GAP_SECONDS = 60
 MISSING_KEY_RETRY_SECONDS = 5 * 60
 CHECKS_PER_LEAGUE = 1  # one schedule request; historical summaries are counted separately
 MAX_HISTORY_PER_LEAGUE = 5
+_last_upstream_request_at = 0.0
+_season_catalogs: dict[str, list[str]] = {}
+_season_cursors: dict[str, int] = {league: 0 for league in AUTO_LEAGUES}
 
 _state: dict[str, Any] = {
     "status": "starting",
@@ -46,8 +50,8 @@ _state: dict[str, Any] = {
     "last_error": None,
 }
 _runner_task: asyncio.Task | None = None
-# Advance through schedule pages across cycles; DB deduplication makes restarts safe.
-_schedule_offsets: dict[str, int] = {league: 0 for league in AUTO_LEAGUES}
+# Advance through schedule pages per league/season; DB deduplication makes restarts safe.
+_schedule_offsets: dict[tuple[str, str], int] = {}
 
 
 def _now() -> str:
@@ -69,8 +73,13 @@ def _record(league: str, check_name: str, status: str, data: Any = None) -> None
 
 
 async def _invoke(league: str, check_name: str, fn: Callable[[], Awaitable[Any]]) -> Any:
+    global _last_upstream_request_at
     _state["current"] = {"league_key": league, "check": check_name}
     _state["updated_at"] = _now()
+    wait = REQUEST_GAP_SECONDS - (time.monotonic() - _last_upstream_request_at)
+    if wait > 0:
+        await asyncio.sleep(wait)
+    _last_upstream_request_at = time.monotonic()
     try:
         result = await fn()
         status = result.get("status", "accessible") if isinstance(result, dict) else "accessible"
@@ -147,8 +156,31 @@ def _persist_and_train(league: str, event_id: str, payload: dict[str, Any]) -> d
 async def _run_league(league: str) -> bool:
     """Backfill verified completed matches; skip repeated entitlement probes."""
     client = SportradarClient()
-    season_id = TARGETS[league]["season_id"]
-    page_start = _schedule_offsets.get(league, 0)
+    if league not in _season_catalogs:
+        catalog = await _invoke(
+            league,
+            "season_catalog",
+            lambda: client.fetch_competition_seasons(TARGETS[league]["competition_id"]),
+        )
+        discovered = []
+        if isinstance(catalog, dict):
+            seasons = catalog.get("seasons") or []
+            seasons = sorted(
+                (item for item in seasons if isinstance(item, dict) and isinstance(item.get("id"), str)
+                 and item["id"].startswith("sr:season:")),
+                key=lambda item: str(item.get("start_date") or ""), reverse=True,
+            )
+            discovered = [item["id"] for item in seasons]
+        current_id = TARGETS[league]["season_id"]
+        if current_id not in discovered:
+            discovered.insert(0, current_id)
+        _season_catalogs[league] = discovered or [current_id]
+    season_ids = _season_catalogs[league]
+    season_index = _season_cursors[league] % len(season_ids)
+    season_id = season_ids[season_index]
+    _season_cursors[league] = (_season_cursors[league] + 1) % len(season_ids)
+    offset_key = (league, season_id)
+    page_start = _schedule_offsets.get(offset_key, 0)
     schedule = await _invoke(
         league,
         "schedule_sample",
@@ -160,7 +192,7 @@ async def _run_league(league: str) -> bool:
     returned_count = int(schedule.get("returned_match_count") or 0)
     if returned_count == 0:
         # End of this season feed: restart from the first page on the next cycle.
-        _schedule_offsets[league] = 0
+        _schedule_offsets[offset_key] = 0
         await _skip(league, "historical_summary_sample", "Schedule page empty; pagination reset to first page.")
         return True
 
@@ -172,7 +204,7 @@ async def _run_league(league: str) -> bool:
         and item["sport_event_id"].startswith("sr:sport_event:")
     ]
     if not completed:
-        _schedule_offsets[league] = page_start + returned_count
+        _schedule_offsets[offset_key] = page_start + returned_count
         await _skip(league, "historical_summary_sample", "No completed match on this schedule page; advancing pagination offset.")
         return True
 
@@ -191,8 +223,6 @@ async def _run_league(league: str) -> bool:
     page_complete = True
     for index, sample in enumerate(pending):
         event_id = sample["sport_event_id"]
-        if index:
-            await asyncio.sleep(REQUEST_GAP_SECONDS)
         summary = await _invoke(
             league,
             "historical_summary_sample",
@@ -264,8 +294,6 @@ async def _automatic_runner() -> None:
             if not can_continue:
                 blocked = True
                 break
-            if league_index < len(AUTO_LEAGUES) - 1:
-                await asyncio.sleep(REQUEST_GAP_SECONDS)
 
         _state.update({
             "status": "blocked_by_entitlement" if blocked else "completed",
@@ -299,8 +327,8 @@ def automatic_validation_page():
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#1c293b;padding:14px;border-radius:9px}
 small{color:#bdc8d8}</style></head><body><h1>Football AI Pro 3.10</h1>
 <h2>服务端自动验证状态</h2>
-<p>服务器自动检查七个联赛，并把官方已结束比赛摘要逐场规范化、写入PostgreSQL审计表；每个联赛每轮最多新增5场，达到门槛后才尝试独立训练；每轮结束后约1分钟自动开始下一轮。</p>
-<p><small>上游请求至少间隔61秒；每轮完成后约1分钟复查。已写入数据库的比赛ID会跳过，避免重复。免费实例休眠或重启会中断本轮，数据库中的历史记录仍保留。</small></p>
+<p>服务器自动检查七个联赛，并把官方已结束比赛摘要逐场规范化、写入PostgreSQL审计表；每个联赛轮换读取官方赛季目录中的历史赛季，每个赛季独立分页；每轮每个联赛最多新增5场，达到门槛后才尝试独立训练。</p>
+<p><small>所有上游请求统一至少间隔61秒；每轮完成后约1分钟复查。已写入数据库的比赛ID会跳过，避免重复。免费实例休眠或重启会中断本轮，数据库中的历史记录仍保留。</small></p>
 <pre id="out">正在读取服务端状态…</pre>
 <script>
 const out=document.getElementById('out');
