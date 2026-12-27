@@ -63,7 +63,7 @@ def _record(league: str, check_name: str, status: str, data: Any = None) -> None
     })
     _state["completed"] = len(_state["results"])
     _state["updated_at"] = _now()
-    logger.info("auto_collection league=%s check=%s status=%s", league, check_name, status)
+    print(f"auto_collection league={league} check={check_name} status={status}", flush=True)
 
 
 async def _invoke(league: str, check_name: str, fn: Callable[[], Awaitable[Any]]) -> Any:
@@ -125,11 +125,13 @@ def _persist_and_train(league: str, event_id: str, payload: dict[str, Any]) -> d
     with SessionLocal() as db:
         persistence = persist_historical_import(db, [normalized])
         training = train_league_model(db, league)
-    logger.info(
-        "historical_ingestion league=%s event=%s validation=%s inserted=%s duplicates=%s training=%s",
-        league, event_id, normalized.get("status"),
-        persistence.get("inserted", 0), persistence.get("already_present", 0),
-        training.get("status"),
+    print(
+        f"historical_ingestion league={league} event={event_id} "
+        f"validation={normalized.get('status')} "
+        f"inserted={persistence.get('inserted', 0)} "
+        f"duplicates={persistence.get('already_present', 0)} "
+        f"training={training.get('status')}",
+        flush=True,
     )
     return {
         "event_id": event_id,
