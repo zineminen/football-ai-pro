@@ -47,3 +47,12 @@ class ProviderRequestUsage(Base):
     provider: Mapped[str] = mapped_column(String(48), index=True)
     endpoint: Mapped[str] = mapped_column(String(240))
     requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class SportradarSeasonCatalog(Base):
+    """Durable cached season directory and rotation metadata per adult league."""
+    __tablename__ = "sportradar_season_catalogs"
+    league_key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    competition_id: Mapped[str] = mapped_column(String(64))
+    seasons: Mapped[list] = mapped_column(JSON, default=list)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
