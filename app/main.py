@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import inspect, text, func
 from app.config import settings
 from app.database import Base, engine, get_db, SessionLocal
-from app.models import Match, DataSnapshot, ModelRun
+from app.models import Match, DataSnapshot, ModelRun, SportradarSeasonCatalog
 from app.models_history import HistoricalMatchRecord  # register history table before create_all
 from app.models_trained import LeagueModelArtifact  # register trained model artifacts
 from app.services.league_model import train_league_model, get_league_model_status
