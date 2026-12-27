@@ -70,6 +70,13 @@ def test_league_model_trains_and_returns_probabilities_from_verified_history():
     }
     assert abs(sum(handicap_probs.values()) - 100) < 0.1
     assert len(handicap["goal_margin_distribution"]) == 7
+    assert prediction["score_prediction"]["status"] == "completed"
+    assert prediction["totals_prediction"]["status"] == "completed"
+    assert abs(sum(prediction["totals_prediction"]["distribution"].values()) - 100) < 0.1
+    assert abs(sum(prediction["score_prediction"]["home_goal_bands"].values()) - 100) < 0.1
+    assert abs(sum(prediction["score_prediction"]["away_goal_bands"].values()) - 100) < 0.1
+    assert prediction["market_module_status"]["half_time_full_time"] == "unavailable_no_verified_half_time_history"
+    assert prediction["market_module_status"]["corners"] == "unavailable_no_verified_corner_history"
     db.close()
 
 
