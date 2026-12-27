@@ -23,6 +23,44 @@ class SportradarAPIError(RuntimeError):
         self.status_code = status_code
 
 
+def _summarize_prematch_1x2(markets: list[dict[str, Any]]) -> dict[str, Any]:
+    """Calculate an audit-only, bookmaker-averaged no-vig 1X2 snapshot."""
+    bookmaker_probabilities: list[dict[str, float]] = []
+    for market in markets:
+        if str(market.get("name", "")).strip().lower() not in {"1x2", "three way"}:
+            continue
+        for book in market.get("books") or []:
+            if book.get("removed") or str(book.get("name", "")).strip().lower() == "consensus":
+                continue
+            implied: dict[str, float] = {}
+            for outcome in book.get("outcomes") or []:
+                if outcome.get("removed"):
+                    continue
+                kind = str(outcome.get("type", "")).strip().lower()
+                try:
+                    price = float(outcome.get("odds_decimal"))
+                except (TypeError, ValueError):
+                    continue
+                if kind in {"home", "draw", "away"} and price > 1:
+                    implied[kind] = 1.0 / price
+            if set(implied) == {"home", "draw", "away"}:
+                total = sum(implied.values())
+                if total > 0:
+                    bookmaker_probabilities.append({key: value / total for key, value in implied.items()})
+    if not bookmaker_probabilities:
+        return {"status": "unavailable", "reason": "no_complete_1x2_bookmaker_quotes", "bookmaker_count": 0}
+    count = len(bookmaker_probabilities)
+    return {
+        "status": "calculated",
+        "method": "per_book_overround_removed_then_equal_weight_average",
+        "bookmaker_count": count,
+        "home": round(sum(row["home"] for row in bookmaker_probabilities) / count * 100, 2),
+        "draw": round(sum(row["draw"] for row in bookmaker_probabilities) / count * 100, 2),
+        "away": round(sum(row["away"] for row in bookmaker_probabilities) / count * 100, 2),
+        "model_input": False,
+    }
+
+
 class SportradarClient:
     BASE_URL = "https://api.sportradar.com"
 
@@ -336,6 +374,7 @@ class SportradarClient:
             "market_status": "available" if isinstance(markets, list) else "no_markets_field",
             "market_count": len(market_list),
             "markets": market_list,
+            "odds_consensus_1x2": _summarize_prematch_1x2(market_list),
             "sport_event": payload.get("sport_event"),
             "response_keys": sorted(payload.keys()),
             "raw_response": payload,
