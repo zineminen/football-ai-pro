@@ -19,9 +19,11 @@ from sqlalchemy import select
 from app.config import settings
 from app.database import SessionLocal
 from app.models_history import HistoricalMatchRecord
+from app.models import Match, DataSnapshot
 from app.providers.sportradar_normalizer import normalize_sportradar_summary
 from app.services.historical_repository import persist_historical_import
 from app.services.league_model import train_league_model
+from app.services.prediction import run_prediction
 from app.providers.sportradar import SportradarAPIError, SportradarClient
 from app.providers.sportradar_checks import TARGETS, teams_check, season_info_check
 
@@ -34,6 +36,7 @@ MISSING_KEY_RETRY_SECONDS = 5 * 60
 CHECKS_PER_LEAGUE = 1  # one schedule request; historical summaries are counted separately
 MAX_HISTORY_PER_LEAGUE = 1000  # Import every completed fixture with a score in the schedule response.
 MAX_SUMMARY_FALLBACK_PER_LEAGUE = 2  # Cap extra per-event summary requests per league and daily pass.
+MAX_UPCOMING_PREDICTIONS_PER_LEAGUE = 3  # Bound daily model runs without extra provider requests.
 _last_upstream_request_at = 0.0
 _season_catalogs: dict[str, list[str]] = {}
 _season_cursors: dict[str, int] = {league: 0 for league in AUTO_LEAGUES}
@@ -175,6 +178,208 @@ def _persist_history(league: str, event_id: str, payload: dict[str, Any]) -> dic
     }
 
 
+
+def _upcoming_fixture_candidates(schedule: dict[str, Any], now: datetime | None = None) -> list[dict[str, Any]]:
+    """Select only confirmed adult-league future fixtures with exact provider team IDs."""
+    observed = now or datetime.now(timezone.utc)
+    candidates = []
+    for row in schedule.get("matches", []):
+        if not isinstance(row, dict):
+            continue
+        event_id = row.get("sport_event_id")
+        if not isinstance(event_id, str) or not event_id.startswith("sr:sport_event:"):
+            continue
+        if row.get("start_time_confirmed") is not True:
+            continue
+        if str(row.get("status") or "").lower() not in {"not_started", "scheduled"}:
+            continue
+        competitors = row.get("competitors") if isinstance(row.get("competitors"), list) else []
+        home = next((x for x in competitors if isinstance(x, dict) and x.get("qualifier") == "home"), None)
+        away = next((x for x in competitors if isinstance(x, dict) and x.get("qualifier") == "away"), None)
+        if not home or not away or not home.get("id") or not away.get("id"):
+            continue
+        try:
+            kickoff = datetime.fromisoformat(str(row.get("start_time")).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            continue
+        if kickoff.tzinfo is None or kickoff.utcoffset() is None or kickoff <= observed:
+            continue
+        candidates.append({
+            "sport_event_id": event_id,
+            "kickoff_utc": kickoff.astimezone(timezone.utc),
+            "home_team_id": home["id"],
+            "home_team": home.get("name"),
+            "away_team_id": away["id"],
+            "away_team": away.get("name"),
+            "match_status": str(row["status"]).lower(),
+            "start_time_confirmed": True,
+            "coverage": row.get("coverage"),
+            "provider_generated_at": schedule.get("generated_at"),
+        })
+    candidates.sort(key=lambda x: x["kickoff_utc"])
+    return candidates[:MAX_UPCOMING_PREDICTIONS_PER_LEAGUE]
+
+
+def _persist_upcoming_predictions(league: str, schedule: dict[str, Any]) -> dict[str, Any]:
+    """Create verified limited-baseline snapshots and real model runs from the same schedule call."""
+    candidates = _upcoming_fixture_candidates(schedule)
+    summary = {
+        "fixtures_considered": len(candidates),
+        "matches_created": 0,
+        "matches_updated": 0,
+        "baseline_snapshots_created": 0,
+        "model_runs_completed": 0,
+        "model_runs_blocked": 0,
+        "fixtures_without_sufficient_form": 0,
+        "runs": [],
+        "prediction_scope": "limited_1x2_historical_baseline_only",
+    }
+    if not candidates:
+        return summary
+
+    latest_kickoff = max(item["kickoff_utc"] for item in candidates)
+    with SessionLocal() as db:
+        history_rows = (
+            db.query(HistoricalMatchRecord)
+            .filter(
+                HistoricalMatchRecord.league_key == league,
+                HistoricalMatchRecord.validation_status == "accepted",
+                HistoricalMatchRecord.evidence_status.in_(["official_confirmed", "user_screenshot_confirmed"]),
+                HistoricalMatchRecord.match_status.in_(["closed", "ended", "finished"]),
+                HistoricalMatchRecord.home_score.is_not(None),
+                HistoricalMatchRecord.away_score.is_not(None),
+                HistoricalMatchRecord.kickoff_utc.is_not(None),
+                HistoricalMatchRecord.kickoff_utc < latest_kickoff,
+            )
+            .order_by(HistoricalMatchRecord.kickoff_utc.desc(), HistoricalMatchRecord.id.desc())
+            .limit(1500)
+            .all()
+        )
+
+        for fixture in candidates:
+            match = db.scalars(
+                select(Match).where(Match.provider_match_id == fixture["sport_event_id"])
+            ).first()
+            if match is None:
+                match = Match(
+                    provider_match_id=fixture["sport_event_id"],
+                    league_key=league,
+                    home_team=fixture["home_team"],
+                    away_team=fixture["away_team"],
+                    kickoff_utc=fixture["kickoff_utc"],
+                    status=fixture["match_status"],
+                    is_adult_competition=True,
+                )
+                db.add(match)
+                summary["matches_created"] += 1
+            else:
+                match.league_key = league
+                match.home_team = fixture["home_team"]
+                match.away_team = fixture["away_team"]
+                match.kickoff_utc = fixture["kickoff_utc"]
+                match.status = fixture["match_status"]
+                match.is_adult_competition = True
+                summary["matches_updated"] += 1
+            db.flush()
+
+            form_sections: dict[str, Any] = {}
+            team_statistics: dict[str, Any] = {}
+            for team_id in (fixture["home_team_id"], fixture["away_team_id"]):
+                team_rows = []
+                for row in history_rows:
+                    if row.home_team_id == team_id:
+                        team_rows.append({
+                            "points": 3 if row.home_score > row.away_score else 1 if row.home_score == row.away_score else 0,
+                            "goals_for": row.home_score,
+                            "goals_against": row.away_score,
+                        })
+                    elif row.away_team_id == team_id:
+                        team_rows.append({
+                            "points": 3 if row.away_score > row.home_score else 1 if row.home_score == row.away_score else 0,
+                            "goals_for": row.away_score,
+                            "goals_against": row.home_score,
+                        })
+                    if len(team_rows) == 5:
+                        break
+                if len(team_rows) < 3:
+                    form_sections = {}
+                    break
+                form_sections[team_id] = {
+                    "matches": len(team_rows),
+                    "points": sum(x["points"] for x in team_rows),
+                    "goals_for": sum(x["goals_for"] for x in team_rows),
+                    "goals_against": sum(x["goals_against"] for x in team_rows),
+                    "source": "verified_same_league_historical_match_records",
+                }
+                team_statistics[team_id] = {
+                    "last_matches": len(team_rows),
+                    "average_goals_for": round(sum(x["goals_for"] for x in team_rows) / len(team_rows), 3),
+                    "average_goals_against": round(sum(x["goals_against"] for x in team_rows) / len(team_rows), 3),
+                    "source": "verified_same_league_historical_match_records",
+                }
+
+            if len(form_sections) != 2:
+                summary["fixtures_without_sufficient_form"] += 1
+                continue
+
+            observed_at = datetime.now(timezone.utc)
+            db.add(DataSnapshot(
+                match_id=match.id,
+                source="Sportradar season schedule plus verified same-league history",
+                source_status="verified",
+                captured_at=observed_at,
+                payload={
+                    "snapshot_scope": "pre_match_baseline",
+                    "observed_at": observed_at.isoformat(),
+                    "sport_event_id": fixture["sport_event_id"],
+                    "fixture": {
+                        **fixture,
+                        "kickoff_utc": fixture["kickoff_utc"].isoformat(),
+                    },
+                    "recent_form": form_sections,
+                    "team_statistics": team_statistics,
+                    "squad_status": {
+                        "status": "not_covered",
+                        "detail": "This scheduled workflow does not verify injuries or suspensions.",
+                    },
+                    "lineup_status": {
+                        "status": "not_yet_confirmed_or_unavailable",
+                        "detail": "No starting XI is asserted; lineup feed was not used by this limited baseline.",
+                    },
+                    "verified_sections": ["fixture", "recent_form", "team_statistics"],
+                    "prediction_scope": "limited_1x2_historical_baseline",
+                    "limitations": ["injuries_not_verified", "lineups_not_confirmed", "odds_not_included"],
+                    "provider_generated_at": fixture.get("provider_generated_at"),
+                },
+                notes="Verified fixture and same-league form only; no verified injuries, confirmed lineups, odds or detailed player data.",
+            ))
+            db.flush()
+            summary["baseline_snapshots_created"] += 1
+
+            try:
+                prediction = run_prediction(db, match)
+                summary["runs"].append({
+                    "match_id": match.id,
+                    "sport_event_id": fixture["sport_event_id"],
+                    "status": prediction.get("status", "blocked"),
+                    "run_id": prediction.get("run_id"),
+                    "model_version": prediction.get("model_version"),
+                })
+                if prediction.get("status") == "completed":
+                    summary["model_runs_completed"] += 1
+                else:
+                    summary["model_runs_blocked"] += 1
+            except Exception as exc:
+                db.rollback()
+                summary["model_runs_blocked"] += 1
+                summary["runs"].append({
+                    "sport_event_id": fixture["sport_event_id"],
+                    "status": "error",
+                    "error_type": type(exc).__name__,
+                })
+        db.commit()
+    return summary
+
 async def _run_league(league: str) -> bool:
     """Backfill verified completed matches; skip repeated entitlement probes."""
     client = SportradarClient()
@@ -222,6 +427,12 @@ async def _run_league(league: str) -> bool:
     if schedule is None:
         await _skip(league, "historical_summary_sample", "Schedule feed did not return a usable sample.")
         return True
+    try:
+        upcoming_result = _persist_upcoming_predictions(league, schedule)
+        _record(league, "upcoming_prediction", "accessible", upcoming_result)
+    except Exception as exc:
+        logger.exception("upcoming_fixture_prediction_failed league=%s", league)
+        _record(league, "upcoming_prediction", "failed", {"error_type": type(exc).__name__})
     returned_count = int(schedule.get("returned_match_count") or 0)
     completed_count = sum(
         1 for item in schedule.get("matches", [])
