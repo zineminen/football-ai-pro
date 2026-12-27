@@ -7,6 +7,8 @@ from app.config import settings
 from app.database import Base, engine, get_db
 from app.models import Match
 from app.models_history import HistoricalMatchRecord  # register history table before create_all
+from app.models_trained import LeagueModelArtifact  # register trained model artifacts
+from app.services.league_model import train_league_model, get_league_model_status
 from app.schemas import MatchCreate, MatchOut, PredictionRequest
 from app.leagues import LEAGUES
 from app.providers.sportradar import SportradarClient, SportradarAPIError
@@ -27,6 +29,8 @@ _last_sportradar_single_season_at = 0.0
 _last_sportradar_schedule_at = 0.0
 _last_sportradar_upcoming_at = 0.0
 SPORTRADAR_TEST_COOLDOWN_SECONDS = 60
+_last_model_train_at = 0.0
+MODEL_TRAIN_COOLDOWN_SECONDS = 300
 
 PREDICTION_PAGE = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -87,7 +91,7 @@ def system_status():
             "state": "not_tested",
             "note": "A one-request live catalog check is available; it does not validate every league feed.",
         },
-        "prediction_engine": {"ready": False, "note": "Validated league models are not registered."},
+        "prediction_engine": {"ready": False, "note": "Check /v1/models/status for per-league training readiness."},
         "prediction_allowed": False,
     }
 
@@ -446,6 +450,45 @@ async def sportradar_upcoming_schedule_check(league_key: str):
             "status": "failed", "league_key": key, "category": exc.category,
             "upstream_status": exc.status_code, "message": str(exc),
         }) from None
+
+
+@app.get("/v1/models/status")
+def model_status(db: Session = Depends(get_db)):
+    """Return readiness for each independently trained league model."""
+    statuses = {key: get_league_model_status(db, key) for key in LEAGUES}
+    ready = sum(1 for item in statuses.values() if item.get("model_ready"))
+    return {
+        "status": "model_status",
+        "ready_leagues": ready,
+        "total_leagues": len(LEAGUES),
+        "models": statuses,
+        "prediction_scope": "1X2 model readiness only; match-specific live-data quality gates still apply",
+    }
+
+
+@app.post("/v1/models/{league_key}/train")
+def train_model(league_key: str, db: Session = Depends(get_db)):
+    """Train one league model from accepted, evidence-verified completed history."""
+    global _last_model_train_at
+    key = league_key.upper()
+    if key not in LEAGUES:
+        raise HTTPException(status_code=400, detail={"status": "unsupported_league", "allowed_leagues": list(LEAGUES)})
+    now = time.monotonic()
+    remaining = MODEL_TRAIN_COOLDOWN_SECONDS - (now - _last_model_train_at)
+    if remaining > 0:
+        raise HTTPException(status_code=429, detail={
+            "status": "cooldown", "retry_after_seconds": int(remaining) + 1,
+            "message": "Model training is rate-limited to one league every five minutes.",
+        })
+    _last_model_train_at = now
+    try:
+        result = train_league_model(db, key)
+    except Exception:
+        db.rollback()
+        raise
+    if result.get("status") == "insufficient_verified_history":
+        return result
+    return result
 
 
 @app.get("/v1/leagues")
