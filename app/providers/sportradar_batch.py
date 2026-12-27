@@ -19,7 +19,7 @@ from sqlalchemy import select
 from app.config import settings
 from app.database import SessionLocal
 from app.models_history import HistoricalMatchRecord
-from app.models import Match, DataSnapshot
+from app.models import Match, DataSnapshot, ModelRun
 from app.models_trained import LeagueModelArtifact
 from app.providers.sportradar_normalizer import normalize_sportradar_summary
 from app.services.historical_repository import persist_historical_import
@@ -319,6 +319,27 @@ def _has_recent_baseline_snapshot(snapshots: list[DataSnapshot], event_id: str) 
     return False
 
 
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _prediction_needs_refresh(latest_run: ModelRun | None, artifact: LeagueModelArtifact | None) -> bool:
+    """Refresh a prediction when its saved run predates the currently trained artifact."""
+    if artifact is None or getattr(artifact, "status", None) != "ready":
+        return latest_run is None or latest_run.status != "completed"
+    if latest_run is None or latest_run.status != "completed":
+        return True
+    if latest_run.model_version != artifact.model_version:
+        return True
+    run_at = _as_utc(latest_run.started_at)
+    trained_at = _as_utc(artifact.trained_at)
+    return trained_at is not None and (run_at is None or run_at < trained_at)
+
+
 def _persist_upcoming_predictions(league: str, schedule: dict[str, Any]) -> dict[str, Any]:
     """Create verified limited-baseline snapshots and real model runs from the same schedule call."""
     candidates = _upcoming_fixture_candidates(schedule)
@@ -329,8 +350,10 @@ def _persist_upcoming_predictions(league: str, schedule: dict[str, Any]) -> dict
         "baseline_snapshots_created": 0,
         "model_runs_completed": 0,
         "model_runs_blocked": 0,
+        "model_runs_refreshed": 0,
         "fixtures_without_sufficient_form": 0,
         "fixtures_skipped_recent_snapshot": 0,
+        "fixtures_reused_recent_snapshot": 0,
         "runs": [],
         "prediction_scope": "limited_1x2_historical_baseline_only",
     }
@@ -393,7 +416,49 @@ def _persist_upcoming_predictions(league: str, schedule: dict[str, Any]) -> dict
                 ).order_by(DataSnapshot.captured_at.desc())
             ).all()
             if _has_recent_baseline_snapshot(recent_snapshots, fixture["sport_event_id"]):
-                summary["fixtures_skipped_recent_snapshot"] += 1
+                latest_run = db.scalars(
+                    select(ModelRun)
+                    .where(ModelRun.match_id == match.id)
+                    .order_by(ModelRun.started_at.desc(), ModelRun.id.desc())
+                    .limit(1)
+                ).first()
+                current_artifact = db.scalars(
+                    select(LeagueModelArtifact)
+                    .where(LeagueModelArtifact.league_key == league)
+                    .limit(1)
+                ).first()
+                if not _prediction_needs_refresh(latest_run, current_artifact):
+                    summary["fixtures_skipped_recent_snapshot"] += 1
+                    continue
+
+                # Keep the verified snapshot, but rerun inference against the
+                # newest trained artifact. No provider request or new snapshot
+                # is needed for a model-only refresh.
+                summary["fixtures_reused_recent_snapshot"] += 1
+                try:
+                    prediction = run_prediction(db, match)
+                    summary["runs"].append({
+                        "match_id": match.id,
+                        "sport_event_id": fixture["sport_event_id"],
+                        "status": prediction.get("status", "blocked"),
+                        "run_id": prediction.get("run_id"),
+                        "model_version": prediction.get("model_version"),
+                        "refreshed": True,
+                    })
+                    if prediction.get("status") == "completed":
+                        summary["model_runs_completed"] += 1
+                        summary["model_runs_refreshed"] += 1
+                    else:
+                        summary["model_runs_blocked"] += 1
+                except Exception as exc:
+                    db.rollback()
+                    summary["model_runs_blocked"] += 1
+                    summary["runs"].append({
+                        "sport_event_id": fixture["sport_event_id"],
+                        "status": "error",
+                        "error_type": type(exc).__name__,
+                        "refreshed": True,
+                    })
                 continue
 
             form_sections: dict[str, Any] = {}
