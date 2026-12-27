@@ -250,22 +250,40 @@ async def _run_league(league: str) -> bool:
     page_complete = True
     for index, sample in enumerate(pending):
         event_id = sample["sport_event_id"]
-        summary = await _invoke(
-            league,
-            "historical_summary_sample",
-            lambda event_id=event_id: client._get_json(f"sport_events/{event_id}/summary"),
-        )
-        if summary is None:
-            page_complete = False
-            _state["historical_results"].append({
-                "league_key": league, "event_id": event_id, "status": "fetch_failed",
-            })
-            if _state["last_error"] and _state["last_error"].get("category") == "authentication_or_entitlement":
-                return False
-            continue
+        if isinstance(sample.get("home_score"), int) and isinstance(sample.get("away_score"), int):
+            evidence_payload = {
+                "generated_at": schedule.get("generated_at"),
+                "sport_event": {
+                    "id": event_id,
+                    "start_time": sample.get("start_time"),
+                    "competitors": sample.get("competitors", []),
+                },
+                "sport_event_status": {
+                    "status": sample.get("status"),
+                    "home_score": sample.get("home_score"),
+                    "away_score": sample.get("away_score"),
+                },
+            }
+            evidence_source = "official_season_schedule_with_final_score"
+        else:
+            summary = await _invoke(
+                league,
+                "historical_summary_sample",
+                lambda event_id=event_id: client._get_json(f"sport_events/{event_id}/summary"),
+            )
+            if summary is None:
+                page_complete = False
+                _state["historical_results"].append({
+                    "league_key": league, "event_id": event_id, "status": "fetch_failed",
+                })
+                if _state["last_error"] and _state["last_error"].get("category") == "authentication_or_entitlement":
+                    return False
+                continue
+            evidence_payload = summary
+            evidence_source = "official_event_summary"
 
         try:
-            ingestion = _persist_and_train(league, event_id, summary)
+            ingestion = _persist_and_train(league, event_id, evidence_payload)
             history_status = ingestion["normalization_status"]
         except Exception as exc:
             page_complete = False
@@ -280,10 +298,10 @@ async def _run_league(league: str) -> bool:
             "schedule_status": sample.get("status"),
             "schedule_start": page_start,
             "schedule_returned": returned_count,
-            "generated_at": summary.get("generated_at"),
-            "top_level_fields": sorted(summary.keys()),
+            "generated_at": evidence_payload.get("generated_at"),
+            "evidence_source": evidence_source,
             "historical_ingestion": ingestion,
-            "validation_scope": "official completed-match summary normalized, audited in PostgreSQL, and model retraining attempted only when evidence and sample thresholds pass",
+            "validation_scope": "official completed fixture and score evidence normalized, audited in PostgreSQL, and model retraining attempted only when evidence and sample thresholds pass",
         }
     if page_complete and len(unimported) <= len(pending):
         _schedule_offsets[offset_key] = page_start + returned_count
