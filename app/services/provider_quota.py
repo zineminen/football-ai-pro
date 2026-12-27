@@ -1,0 +1,67 @@
+"""Durable rolling-window quota guard for Sportradar trial requests.
+
+Every outbound Soccer and Odds Comparison request reserves one ledger row
+before network I/O. The PostgreSQL advisory lock makes the count-and-reserve
+operation atomic across Render workers and GitHub-triggered requests.
+"""
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import func, select, text
+
+from app.database import Base, SessionLocal, engine
+from app.models import ProviderRequestUsage
+
+TRIAL_WINDOW_DAYS = 30
+TRIAL_REQUEST_LIMIT = 850  # reserve 150 calls below the nominal 1,000-call trial quota
+_LOCK_KEY = 731104280
+
+
+def reserve_provider_request(
+    endpoint: str,
+    *,
+    provider: str = "sportradar",
+    limit: int = TRIAL_REQUEST_LIMIT,
+    window_days: int = TRIAL_WINDOW_DAYS,
+) -> dict:
+    """Atomically reserve one upstream request, failing closed on DB errors."""
+    if limit < 1 or window_days < 1:
+        raise ValueError("Quota limit and window must be positive.")
+
+    # Also supports isolated provider-client tests that import no FastAPI app.
+    ProviderRequestUsage.__table__.create(bind=engine, checkfirst=True)
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=window_days)
+
+    with SessionLocal() as db:
+        with db.begin():
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text("SELECT pg_advisory_xact_lock(:lock_key)"), {"lock_key": _LOCK_KEY})
+            used = db.scalar(
+                select(func.count())
+                .select_from(ProviderRequestUsage)
+                .where(
+                    ProviderRequestUsage.provider == provider,
+                    ProviderRequestUsage.requested_at >= cutoff,
+                )
+            ) or 0
+            if used >= limit:
+                return {
+                    "allowed": False,
+                    "used": int(used),
+                    "limit": limit,
+                    "remaining": 0,
+                    "window_days": window_days,
+                }
+            db.add(ProviderRequestUsage(
+                provider=provider,
+                endpoint=endpoint[:240],
+                requested_at=now,
+            ))
+            db.flush()
+            return {
+                "allowed": True,
+                "used": int(used) + 1,
+                "limit": limit,
+                "remaining": max(0, limit - int(used) - 1),
+                "window_days": window_days,
+            }
