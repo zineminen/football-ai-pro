@@ -28,6 +28,12 @@ from app.providers.sportradar_batch import router as sportradar_batch_router
 logger = logging.getLogger(__name__)
 
 Base.metadata.create_all(bind=engine)
+# create_all creates new tables but does not add columns to an existing table.
+# Keep this additive migration safe for both PostgreSQL and SQLite deployments.
+with engine.begin() as connection:
+    season_catalog_columns = {column["name"] for column in inspect(connection).get_columns("sportradar_season_catalogs")} if "sportradar_season_catalogs" in inspect(connection).get_table_names() else set()
+    if "schedule_offsets" not in season_catalog_columns:
+        connection.execute(text("ALTER TABLE sportradar_season_catalogs ADD COLUMN schedule_offsets JSON"))
 app = FastAPI(title="Football AI Pro", version="3.10.0")
 app.include_router(sportradar_checks_router)
 app.include_router(sportradar_batch_router)
