@@ -6,7 +6,6 @@ on:
     paths:
       - "app/services/league_model.py"
       - "app/main.py"
-      - ".github/workflows/retrain-multimarket-models.yml"
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,7 +24,7 @@ jobs:
             code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
             echo "Retraining route HTTP: $code"
             cat readiness.json || true
-            if [ "$code" = "200" ] && grep -q "\"deployment_ready\": true" readiness.json; then exit 0; fi
+            if [ "$code" = "200" ] && grep -q "\"deployment_revision\": \"fapro-3.10-multimarket-r4\"" readiness.json; then exit 0; fi
             sleep 15
           done
           echo "Render API did not become healthy."
