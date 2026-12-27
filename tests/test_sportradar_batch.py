@@ -392,3 +392,29 @@ def test_backfill_half_time_rejects_final_score_mismatch(monkeypatch):
     monkeypatch.setattr(automatic, "_persist_history", lambda *args: (_ for _ in ()).throw(AssertionError("must not persist mismatch")))
     result = asyncio.run(automatic._backfill_half_time_history("EPL", object()))
     assert result["status"] == "summary_identity_or_result_mismatch"
+
+
+
+def test_backfill_skips_events_already_checked_without_period_coverage(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    import app.providers.sportradar_batch as automatic
+
+    checked = SimpleNamespace(
+        provider_match_id="sr:sport_event:1001",
+        home_team_id="sr:competitor:1",
+        away_team_id="sr:competitor:2",
+        home_score=2,
+        away_score=1,
+        raw_record={"half_time_backfill_checked_at": "2026-12-27T00:00:00Z"},
+    )
+    class FakeSession:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def scalars(self, statement): return [checked]
+    monkeypatch.setattr(automatic, "SessionLocal", lambda: FakeSession())
+    async def no_call(*args, **kwargs):
+        raise AssertionError("checked event must not trigger another provider request")
+    monkeypatch.setattr(automatic, "_invoke", no_call)
+    result = asyncio.run(automatic._backfill_half_time_history("EPL", object()))
+    assert result["status"] == "no_missing_half_time_candidate"
