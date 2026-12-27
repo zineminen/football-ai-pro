@@ -23,7 +23,7 @@ from app.providers.sportradar_checks import (
 router = APIRouter()
 AUTO_LEAGUES = list(TARGETS)
 AUTO_CHECKS = (("teams", teams_check), ("season_info", season_info_check))
-REQUEST_GAP_SECONDS = 65
+REQUEST_GAP_SECONDS = 61
 CYCLE_GAP_SECONDS = 24 * 60 * 60
 MISSING_KEY_RETRY_SECONDS = 5 * 60
 
