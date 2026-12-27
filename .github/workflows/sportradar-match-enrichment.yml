@@ -1,4 +1,5 @@
 name: sportradar-match-enrichment
+# Manual entitlement verification run after enabling Odds Comparison Prematch on the existing Development application.
 on:
   push:
     branches:
