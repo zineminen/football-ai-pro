@@ -174,7 +174,12 @@ def system_status(db: Session = Depends(get_db)):
             "note": "A one-request live catalog check is available; it does not validate every league feed.",
         },
         "prediction_engine": {"ready": ready_model_count > 0, "ready_leagues": ready_model_count, "total_leagues": len(LEAGUES), "note": "A trained model alone is insufficient; each match also needs a verified pre-match snapshot."},
-        "prediction_allowed": False,
+        "prediction_allowed": None,
+        "prediction_permission": {
+            "scope": "per_match",
+            "status": "requires_match_check",
+            "note": "Global status cannot authorize every fixture. Each match is checked independently by the verified fresh pre-match snapshot and league-model gates when /v1/predictions is called.",
+        },
     }
 
 @app.get("/v1/providers/sportradar/test-connection")
