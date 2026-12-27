@@ -391,10 +391,18 @@ async def _automatic_runner() -> None:
         })
 
         blocked = False
-        for league_index, league in enumerate(AUTO_LEAGUES):
-            can_continue = await _run_league(league)
-            if not can_continue:
-                blocked = True
+        # A-League's current season alone has fewer than the 100 verified
+        # matches required for training. Process the next two catalog seasons
+        # in this same rate-limited pass so the dataset can reach the gate
+        # without waiting for multiple daily cycles.
+        season_passes = {"A_LEAGUE_MEN": 3}
+        for league in AUTO_LEAGUES:
+            for _ in range(season_passes.get(league, 1)):
+                can_continue = await _run_league(league)
+                if not can_continue:
+                    blocked = True
+                    break
+            if blocked:
                 break
 
         _state.update({
