@@ -152,9 +152,11 @@ def test_preserves_player_passing_stats_and_match_context_without_inventing_miss
     record = result["record"]
     assert record["team_statistics"]["home"]["passes_successful"] == 510
     assert record["team_statistics"]["home"]["passes_total"] == 590
+    assert record["team_statistics"]["home"]["pass_accuracy_pct"] == 86.441
     assert record["player_statistics_status"] == "available"
     assert record["player_statistics"]["home"][0]["statistics"] == {
         "passes_successful": 75, "passes_total": 84,
+        "pass_accuracy_pct": 89.286,
         "chances_created": 3, "dribbles_completed": 2,
     }
     assert record["match_context"]["venue"]["name"] == "Example Stadium"
