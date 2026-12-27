@@ -44,35 +44,58 @@ jobs:
             echo "Missing GitHub Actions secret FAP_COLLECTION_TOKEN."
             exit 1
           fi
-          training_started_epoch=$(date -u +%s)
           for league in EPL LALIGA SERIE_A BUNDESLIGA LIGUE_1 J_LEAGUE A_LEAGUE_MEN; do
-            echo "Retraining league: $league"
-            code=$(curl -sS -o "league-$league.json" -w "%{http_code}" \
-              --connect-timeout 15 --max-time 180 \
-              -X POST \
-              -H "X-Collection-Token: $COLLECTION_TOKEN" \
-              "https://football-ai-pro-api.onrender.com/v1/models/retrain/$league" || true)
-            echo "League $league HTTP status: $code"
-            cat "league-$league.json" || true
-            if [ "$code" != "200" ] || ! python -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("status") == "trained" and d.get("model",{}).get("model_ready") is True else 1)' "league-$league.json"; then
+            echo "Checking model freshness for: $league"
+            status_code=$(curl -sS -o current-status.json -w "%{http_code}" --connect-timeout 10 --max-time 30 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+            if [ "$status_code" = "200" ] && python -c 'import json,sys; d=json.load(open("current-status.json")); m=(d.get("models") or {}).get(sys.argv[1],{}); sys.exit(0 if m.get("model_ready") is True and (m.get("metrics") or {}).get("training_epochs") == 350 else 1)' "$league"; then
+              echo "Skipping $league: already trained with the current 350-epoch configuration."
+              continue
+            fi
+
+            trained=0
+            for attempt in {1..4}; do
+              code=$(curl -sS -o "league-$league.json" -w "%{http_code}" \
+                --connect-timeout 15 --max-time 180 \
+                -X POST \
+                -H "X-Collection-Token: $COLLECTION_TOKEN" \
+                "https://football-ai-pro-api.onrender.com/v1/models/retrain/$league" || true)
+              echo "League $league attempt $attempt HTTP status: $code"
+              if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("status") == "trained" and d.get("model",{}).get("model_ready") is True and (d.get("model",{}).get("metrics") or {}).get("training_epochs") == 350 else 1)' "league-$league.json"; then
+                trained=1
+                break
+              fi
+              if [ "$code" = "409" ] || [ "$code" = "502" ] || [ "$code" = "503" ] || [ "$code" = "504" ] || [ "$code" = "000" ]; then
+                status_code=$(curl -sS -o current-status.json -w "%{http_code}" --connect-timeout 10 --max-time 30 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+                if [ "$status_code" = "200" ] && python -c 'import json,sys; d=json.load(open("current-status.json")); m=(d.get("models") or {}).get(sys.argv[1],{}); sys.exit(0 if m.get("model_ready") is True and (m.get("metrics") or {}).get("training_epochs") == 350 else 1)' "$league"; then
+                  echo "$league was committed despite a transient HTTP response."
+                  trained=1
+                  break
+                fi
+                sleep 15
+                continue
+              fi
+              cat "league-$league.json" || true
               echo "League $league training did not complete successfully."
+              exit 1
+            done
+            if [ "$trained" != "1" ]; then
+              echo "League $league did not finish after retries."
               exit 1
             fi
           done
+
           code=$(curl -sS -o status.json -w "%{http_code}" --connect-timeout 10 --max-time 30 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
           echo "Final model status HTTP: $code"
-          cat status.json || true
-          if [ "$code" != "200" ]; then exit 1; fi
-          if TRAINING_STARTED_EPOCH="$training_started_epoch" python - <<'PY'
-          import json, os, sys
-          from datetime import datetime
+          if [ "$code" != "200" ]; then cat status.json || true; exit 1; fi
+          if python - <<'PY'
+          import json, sys
           try:
               data = json.load(open("status.json"))
-              started = int(os.environ["TRAINING_STARTED_EPOCH"])
               models = data.get("models") or {}
-              updated = len(models) == data.get("total_leagues") and all(
-                  isinstance(item, dict) and item.get("trained_at")
-                  and datetime.fromisoformat(item["trained_at"].replace("Z", "+00:00")).timestamp() >= started
+              all_current = len(models) == data.get("total_leagues") and all(
+                  isinstance(item, dict)
+                  and item.get("model_ready") is True
+                  and (item.get("metrics") or {}).get("training_epochs") == 350
                   for item in models.values()
               )
               passed = (
@@ -81,16 +104,17 @@ jobs:
                   and data.get("quality_ready_leagues") == data.get("total_leagues")
                   and data.get("market_quality_ready_leagues") == data.get("total_leagues")
                   and not data.get("training_errors")
-                  and updated
+                  and all_current
               )
               sys.exit(0 if passed else 1)
           except Exception:
               sys.exit(1)
           PY
           then
-            echo "All seven league models were synchronously trained and persisted with fresh timestamps."
+            echo "All seven league artifacts are ready on the current 350-epoch training configuration."
             exit 0
           fi
-          echo "Training completed but at least one model artifact failed freshness or quality checks."
+          echo "Training completed but at least one model artifact is stale or failed quality checks."
+          exit 1
           exit 1
           exit 1
