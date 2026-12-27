@@ -642,7 +642,12 @@ def _retrain_all_models_background():
         with SessionLocal() as training_db:
             for key in LEAGUES:
                 try:
-                    train_league_model(training_db, key)
+                    result = train_league_model(training_db, key)
+                    if result.get("status") != "trained":
+                        _model_retrain_all_errors.append({
+                            "league_key": key,
+                            "error": f"Training did not complete: {result.get('status', 'unknown_status')}",
+                        })
                 except Exception as exc:
                     training_db.rollback()
                     error = {"league_key": key, "error": f"{type(exc).__name__}: {exc}"}
@@ -661,18 +666,29 @@ def retrain_all_models_status(db: Session = Depends(get_db)):
         if item.get("model_version") == "fapro-softmax-1.2-multimarket"
         and item.get("multi_market_ready") is True
     ]
+    quality_ready = [
+        key for key, item in statuses.items()
+        if item.get("multi_market_ready") is True
+        and item.get("quality_status") in {
+            "validated_better_than_prevalence_baseline",
+            "below_or_not_proven_better_than_prevalence_baseline",
+        }
+        and isinstance(item.get("metrics"), dict)
+        and item["metrics"].get("prevalence_baseline_brier_score") is not None
+    ]
     state = (
         "running" if _model_retrain_all_running
-        else "completed" if len(ready) == len(LEAGUES)
+        else "completed" if len(ready) == len(LEAGUES) and len(quality_ready) == len(LEAGUES) and not _model_retrain_all_errors
         else "partial" if ready
         else "not_started"
     )
     return {
         "deployment_ready": True,
-        "deployment_revision": "fapro-3.10-multimarket-r9",
+        "deployment_revision": "fapro-3.10-multimarket-r10",
         "status": state,
         "target_model_version": "fapro-softmax-1.2-multimarket",
         "multi_market_ready_leagues": len(ready),
+        "quality_ready_leagues": len(quality_ready),
         "total_leagues": len(LEAGUES),
         "ready_leagues": ready,
         "models": statuses,
