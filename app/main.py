@@ -45,7 +45,7 @@ body{margin:0;padding:24px;max-width:900px;margin-inline:auto;background:#0b1220
 .card{background:#131e31;border:1px solid #2a3a55;border-radius:14px;padding:18px;margin:14px 0}
 label{display:block;margin:12px 0 6px}input,select,button{box-sizing:border-box;width:100%;padding:12px;border-radius:9px;border:1px solid #435675;background:#0c1729;color:#eef4ff;font:inherit}
 button{background:#2563eb;border:0;font-weight:700;margin-top:16px}.status{padding:10px;background:#0c1729;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:600px){.grid{grid-template-columns:1fr}}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:600px){.grid{grid-template-columns:1fr}}.report h3{margin:4px 0 12px;color:#86efac}.report h4{margin:18px 0 8px}.report-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.metric{background:#0c1729;border:1px solid #344762;border-radius:9px;padding:10px}.metric b,.metric strong{display:block}.metric strong{font-size:20px;margin-top:5px}.notice{color:#fbbf24}.report pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}@media(max-width:600px){.report-grid{grid-template-columns:1fr 1fr}}
 small{color:#aebbd0}
 </style></head><body>
 <h1>Football AI Pro 3.10</h1><p>七大成年职业联赛 · 比赛输入与运行状态</p>
@@ -66,7 +66,28 @@ small{color:#aebbd0}
 const box=document.getElementById('status'),sel=document.getElementById('league'),out=document.getElementById('result'),btn=document.getElementById('submit'),srBtn=document.getElementById('srTest'),srOut=document.getElementById('srResult');
 const readySel=document.getElementById('readyMatch'),readyOut=document.getElementById('readyResult'),readyRun=document.getElementById('readyRun'),readyRefresh=document.getElementById('readyRefresh');
 async function loadReadyMatches(){readyOut.textContent='正在读取已核验比赛…';readyRefresh.disabled=true;try{const data=await fetchJson('/v1/matches/ready');readySel.innerHTML='';if(!data.matches||!data.matches.length){readySel.innerHTML='<option value="">当前没有通过数据质量门槛的未来比赛</option>';readyOut.textContent='已核验比赛：0。请稍后刷新；系统不会用缺失数据伪造预测。';return;}for(const m of data.matches){const o=document.createElement('option');o.value=m.match_id;o.textContent=m.league_key+'｜'+m.home_team+' vs '+m.away_team+'｜'+new Date(m.kickoff_utc).toLocaleString();readySel.appendChild(o);}readyOut.textContent='已加载 '+data.count+' 场可运行比赛。选择比赛后点击“运行在线模型”。';}catch(e){readyOut.textContent='读取失败：'+e.message;}finally{readyRefresh.disabled=false;}}
-async function runReadyPrediction(){const id=readySel.value;if(!id){readyOut.textContent='请先选择一场已核验比赛。';return;}readyRun.disabled=true;readyOut.textContent='正在调用在线模型并写入本次运行记录…';try{const response=await fetch('/v1/predictions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({match_id:Number(id)})});const data=await response.json();readyOut.textContent='HTTP '+response.status+'\\n'+JSON.stringify(data,null,2);if(!response.ok)throw new Error('模型拒绝运行，原因已显示在上方。');}catch(e){if(!readyOut.textContent.includes('HTTP '))readyOut.textContent='运行失败：'+e.message;}finally{readyRun.disabled=false;}}
+function esc(v){return String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function pct(v){return Number.isFinite(Number(v))?Number(v).toFixed(2)+'%':'未提供';}
+function renderPrediction(data,matchLabel){
+ const p=data.result||data.prediction||data;
+ const x=p.probabilities||p.probability||p;
+ const h=p.handicap||p.handicap_result||{};
+ const val=p.validation||p.validation_metrics||{};
+ const name=matchLabel||[p.home_team,p.away_team].filter(Boolean).join(' vs ')||'所选比赛';
+ const home=x.home_win??x.home??p.home_win, draw=x.draw??p.draw, away=x.away_win??x.away??p.away_win;
+ const hs=h.handicap_side||h.side||'home', line=h.home_handicap??h.handicap??1;
+ const hw=h.handicap_home_win??h.home_win, hd=h.handicap_draw??h.draw, hl=h.handicap_home_lose??h.home_lose;
+ const sample=p.training_sample_count??val.sample_count??'未提供';
+ const acc=val.validation_accuracy??val.accuracy;
+ const runId=data.run_id??p.run_id??'未提供';
+ const model=data.model_version??p.model_version??'未提供';
+ const items=[['主胜',pct(home)],['平局',pct(draw)],['客胜',pct(away)]];
+ const handicapItems=[['让胜',pct(hw)],['让平',pct(hd)],['让负',pct(hl)]];
+ const validation=acc==null?'未提供':(Number(acc)*100).toFixed(2)+'%';
+ const scope=p.prediction_scope||data.prediction_scope||'历史数据基线模型；未纳入本场实时伤停、首发、赔率及天气';
+ readyOut.innerHTML='<div class="report"><h3>模型运行完成</h3><p><b>比赛：</b>'+esc(name)+'</p><p><b>运行编号：</b>'+esc(runId)+'　<b>模型：</b>'+esc(model)+'</p><h4>一、胜平负概率</h4><div class="report-grid">'+items.map(a=>'<div class="metric"><b>'+a[0]+'</b><strong>'+a[1]+'</strong></div>').join('')+'</div><h4>二、让球胜平负（模型情景线，非博彩公司盘口）</h4><p>让球方向：'+(hs==='home'?'主队受让':'客队受让')+'，让球数：'+esc(line)+'</p><div class="report-grid">'+handicapItems.map(a=>'<div class="metric"><b>'+a[0]+'</b><strong>'+a[1]+'</strong></div>').join('')+'</div><h4>三、模型验证情况</h4><p>训练样本：'+esc(sample)+'场；历史验证准确率：'+esc(validation)+'</p><h4>四、数据范围与限制</h4><p>'+esc(scope)+'</p><p class="notice">注意：这是当前版本实际返回的模型范围，不代表已完成比分、半全场、大小球、角球或实时盘口预测。</p><details><summary>查看原始返回数据（JSON）</summary><pre>'+esc(JSON.stringify(data,null,2))+'</pre></details></div>';
+}
+async function runReadyPrediction(){const id=readySel.value;if(!id){readyOut.textContent='请先选择一场已核验比赛。';return;}const matchLabel=readySel.options[readySel.selectedIndex]?.textContent||'';readyRun.disabled=true;readyOut.textContent='正在调用在线模型并写入本次运行记录…';try{const response=await fetch('/v1/predictions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({match_id:Number(id)})});const data=await response.json();if(!response.ok){readyOut.innerHTML='<div class="report"><h3>本次未生成预测</h3><p>服务器返回 HTTP '+response.status+'。</p><p>'+esc(data.detail?.message||data.detail||data.message||'请查看原始返回信息。')+'</p><details open><summary>错误详情</summary><pre>'+esc(JSON.stringify(data,null,2))+'</pre></details></div>';return;}renderPrediction(data,matchLabel);}catch(e){readyOut.textContent='运行失败：'+e.message;}finally{readyRun.disabled=false;}}
 readyRefresh.addEventListener('click',loadReadyMatches);readyRun.addEventListener('click',runReadyPrediction);
 async function fetchJson(url,timeoutMs=12000){const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),timeoutMs);try{const r=await fetch(url,{signal:controller.signal,cache:'no-store'});const body=await r.json();if(!r.ok)throw new Error('HTTP '+r.status+'：'+JSON.stringify(body));return body}catch(e){if(e.name==='AbortError')throw new Error(url+' 请求超时（12秒）');throw e}finally{clearTimeout(timer)}}
 async function init(){box.textContent='正在连接后端…';try{const [s,l]=await Promise.all([fetchJson('/v1/system/status'),fetchJson('/v1/leagues')]);box.textContent=JSON.stringify(s,null,2);sel.innerHTML=Object.entries(l).map(([k,v])=>'<option value="'+k+'">'+v.name+'</option>').join('')}catch(e){box.textContent='系统状态加载失败：'+e.message+'。可刷新页面重试；连接测试与比赛登记暂不可用。'}}
