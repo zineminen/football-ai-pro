@@ -12,7 +12,7 @@ def test_automatic_validation_status_is_read_only():
     assert response.status_code == 200
     body = response.json()
     assert body["enabled"] is True
-    assert body["total"] == 35
+    assert body["total"] == 63  # 35 validation checks plus up to 28 history summary checks
     assert isinstance(body["results"], list)
 
 
