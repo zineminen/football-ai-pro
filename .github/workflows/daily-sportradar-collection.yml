@@ -27,7 +27,7 @@ jobs:
             echo "Missing GitHub Actions secret FAP_COLLECTION_TOKEN."
             exit 1
           fi
-          echo "Running quota-bounded collection with current deployed model services."
+          echo "Running daily collection, half-time backfill, and data-aware model refresh."
           code=$(curl -sS -o response.json -w "%{http_code}" \
             --connect-timeout 30 --max-time 1500 \
             -X POST \
