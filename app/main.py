@@ -690,7 +690,7 @@ def retrain_all_models_status(db: Session = Depends(get_db)):
     statuses = {key: get_league_model_status(db, key) for key in LEAGUES}
     ready = [
         key for key, item in statuses.items()
-        if item.get("model_version") == "fapro-softmax-1.2-multimarket"
+        if item.get("model_version") == "fapro-softmax-1.3-kickoff-grouped"
         and item.get("multi_market_ready") is True
     ]
     quality_ready = [
@@ -728,10 +728,10 @@ def retrain_all_models_status(db: Session = Depends(get_db)):
     )
     return {
         "deployment_ready": True,
-        "deployment_revision": "fapro-3.10-multimarket-r15",
+        "deployment_revision": "fapro-3.10-multimarket-r16",
         "deployment_commit": os.getenv("RENDER_GIT_COMMIT"),
         "status": state,
-        "target_model_version": "fapro-softmax-1.2-multimarket",
+        "target_model_version": "fapro-softmax-1.3-kickoff-grouped",
         "multi_market_ready_leagues": len(ready),
         "quality_ready_leagues": len(quality_ready),
         "market_quality_ready_leagues": len(market_quality_ready),

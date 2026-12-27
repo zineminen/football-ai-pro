@@ -22,7 +22,7 @@ jobs:
       - name: Wait for latest Render API deployment
         shell: bash
         run: |
-          expected_revision="fapro-3.10-multimarket-r15"
+          expected_revision="fapro-3.10-multimarket-r16"
           expected_commit="$GITHUB_SHA"
           for attempt in {1..32}; do
             code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
