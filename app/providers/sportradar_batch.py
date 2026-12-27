@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import time
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Header
 from fastapi.responses import HTMLResponse
 from sqlalchemy import select
 
@@ -458,3 +459,69 @@ async function refresh(){
 }
 refresh();setInterval(refresh,15000);
 </script></body></html>"""
+
+
+_collection_lock = asyncio.Lock()
+
+
+@router.post("/v1/providers/sportradar/auto-check/run")
+async def run_one_shot_collection(x_collection_token: str | None = Header(default=None)):
+    """Run one authenticated, bounded collection pass inside the existing web service."""
+    expected_token = settings.sportradar_test_token
+    if not expected_token:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured",
+            "message": "SPORTRADAR_TEST_TOKEN is not configured on the service.",
+        })
+    if not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
+        raise HTTPException(status_code=401, detail={"status": "unauthorized"})
+    if not settings.sportradar_api_key:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured",
+            "message": "SPORTRADAR_API_KEY is not configured on the service.",
+        })
+    if _collection_lock.locked():
+        raise HTTPException(status_code=409, detail={"status": "collection_already_running"})
+
+    async with _collection_lock:
+        _state.update({
+            "status": "running",
+            "enabled": True,
+            "completed": 0,
+            "total": len(AUTO_LEAGUES),
+            "current": None,
+            "results": [],
+            "historical_results": [],
+            "started_at": _now(),
+            "updated_at": _now(),
+            "next_run_at": None,
+            "last_error": None,
+        })
+        failures = []
+        for league in AUTO_LEAGUES:
+            try:
+                ok = await _run_league(league)
+                if not ok:
+                    failures.append({"league": league, "reason": "provider_entitlement_or_authentication"})
+                    break
+            except Exception as exc:
+                logging.exception("one_shot_collection_failed league=%s", league)
+                failures.append({"league": league, "reason": type(exc).__name__})
+                break
+        _state.update({
+            "status": "completed" if not failures else "partial_failure",
+            "current": None,
+            "updated_at": _now(),
+            "next_run_at": None,
+            "last_error": failures or None,
+        })
+        return {
+            "status": _state["status"],
+            "leagues_processed": len(AUTO_LEAGUES) - len(failures),
+            "leagues_total": len(AUTO_LEAGUES),
+            "historical_results_count": len(_state.get("historical_results", [])),
+            "failures": failures,
+            "started_at": _state.get("started_at"),
+            "completed_at": _state.get("updated_at"),
+            "note": "Collection and history training only; this does not create match snapshots or a prediction ModelRun.",
+        }
