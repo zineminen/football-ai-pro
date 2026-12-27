@@ -795,6 +795,79 @@ async def run_upcoming_refresh(x_collection_token: str | None = Header(default=N
         }
 
 
+def _persist_match_enrichment(match_id: int, source: str, payload: dict[str, Any]) -> int:
+    """Persist one provider feed as an auditable snapshot without mixing source sections."""
+    with SessionLocal() as db:
+        match = db.get(Match, match_id)
+        if match is None:
+            raise ValueError("Match not found while persisting enrichment.")
+        snapshot = DataSnapshot(
+            match_id=match_id,
+            source=source,
+            source_status="verified",
+            payload=payload,
+            notes="Provider feed fetched successfully; this snapshot is not automatically consumed by the historical baseline model.",
+        )
+        db.add(snapshot)
+        db.commit()
+        db.refresh(snapshot)
+        return snapshot.id
+
+
+@router.post("/v1/matches/{match_id}/data-enrichment/run")
+async def run_match_data_enrichment(match_id: int, x_collection_token: str | None = Header(default=None)):
+    """Fetch season availability, match lineups and prematch odds independently for one verified fixture."""
+    expected_token = settings.sportradar_test_token
+    if not expected_token:
+        raise HTTPException(status_code=503, detail={"status": "not_configured", "message": "SPORTRADAR_TEST_TOKEN is not configured."})
+    if not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
+        raise HTTPException(status_code=401, detail={"status": "unauthorized"})
+    if not settings.sportradar_api_key:
+        raise HTTPException(status_code=503, detail={"status": "not_configured", "message": "SPORTRADAR_API_KEY is not configured."})
+    if _collection_lock.locked():
+        raise HTTPException(status_code=409, detail={"status": "collection_already_running"})
+    with SessionLocal() as db:
+        match = db.get(Match, match_id)
+        if match is None:
+            raise HTTPException(status_code=404, detail={"status": "match_not_found"})
+        league = match.league_key
+        sport_event_id = match.provider_match_id
+    target = TARGETS.get(league)
+    if target is None or not sport_event_id or not sport_event_id.startswith("sr:sport_event:"):
+        raise HTTPException(status_code=422, detail={"status": "unverified_fixture", "message": "Fixture must have a Sportradar sport event ID and a supported league."})
+
+    client = SportradarClient()
+    results: dict[str, Any] = {}
+    snapshots: dict[str, int] = {}
+    async with _collection_lock:
+        for section, call in (
+            ("season_missing_players", lambda: client.fetch_season_missing_players(target["season_id"])),
+            ("event_lineups", lambda: client.fetch_event_lineups(sport_event_id)),
+            ("prematch_odds", lambda: client.fetch_prematch_odds(sport_event_id)),
+        ):
+            data = await _invoke(league, f"match_enrichment_{section}", call)
+            if isinstance(data, dict) and data.get("status") == "accessible":
+                try:
+                    snapshot_id = await asyncio.to_thread(_persist_match_enrichment, match_id, f"sportradar:{section}", data)
+                    snapshots[section] = snapshot_id
+                    results[section] = {"status": "accessible", "snapshot_id": snapshot_id, "record_count": data.get("record_count"), "market_count": data.get("market_count"), "lineups_confirmed": data.get("lineups_confirmed")}
+                except Exception as exc:
+                    logger.exception("match_enrichment_persist_failed match_id=%s section=%s", match_id, section)
+                    results[section] = {"status": "persist_failed", "reason": type(exc).__name__}
+            else:
+                last = _state.get("results", [])[-1] if _state.get("results") else {}
+                results[section] = {"status": last.get("status", "unavailable"), "detail": last.get("data")}
+    return {
+        "status": "completed" if len(snapshots) == 3 else "partial",
+        "match_id": match_id,
+        "sport_event_id": sport_event_id,
+        "league_key": league,
+        "sections": results,
+        "snapshots_created": len(snapshots),
+        "prediction_scope": "data enrichment is stored for audit; current baseline model does not consume these fields yet",
+    }
+
+
 _collection_lock = asyncio.Lock()
 
 
