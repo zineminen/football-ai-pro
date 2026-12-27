@@ -50,7 +50,12 @@ small{color:#aebbd0}
 </style></head><body>
 <h1>Football AI Pro 3.10</h1><p>七大成年职业联赛 · 比赛输入与运行状态</p>
 <section class="card"><h2>系统状态</h2><div id="status" class="status">新版页面已加载，正在连接后端…</div><small>后端从 Render 的 SPORTRADAR_API_KEY 环境变量读取密钥；密钥不会发送到浏览器。</small><button id="srTest" type="button">测试 Sportradar 连接</button><div id="srResult" class="status" style="margin-top:10px">点击后由服务器执行一次只读连接检查。</div></section>
-<section class="card"><h2>比赛输入</h2><form id="matchForm">
+<section class="card"><h2>直接运行已核验比赛</h2>
+<p><small>自动列出数据库中已有官方赛程和新鲜赛前快照的比赛。选择后直接运行当前在线模型，不必重新输入队名或重复请求 Sportradar。</small></p>
+<label>可预测比赛</label><select id="readyMatch"><option value="">正在读取已核验比赛…</option></select>
+<div class="grid"><button id="readyRefresh" type="button">刷新比赛列表</button><button id="readyRun" type="button">运行在线模型</button></div>
+<div id="readyResult" class="status" style="margin-top:12px">等待加载。</div></section>
+<section class="card"><h2>手动登记比赛（备用）</h2><form id="matchForm">
 <label>联赛</label><select id="league"></select>
 <div class="grid"><div><label>主队</label><input id="home" required maxlength="160" placeholder="主队名称"></div><div><label>客队</label><input id="away" required maxlength="160" placeholder="客队名称"></div></div>
 <label>开球时间（UTC，可选）</label><input id="kickoff" type="datetime-local">
@@ -59,6 +64,10 @@ small{color:#aebbd0}
 <p><small>安全规则：缺少已核验赛前数据或有效联赛模型时，系统会拒绝预测，不会展示模拟概率。</small></p>
 <script>
 const box=document.getElementById('status'),sel=document.getElementById('league'),out=document.getElementById('result'),btn=document.getElementById('submit'),srBtn=document.getElementById('srTest'),srOut=document.getElementById('srResult');
+const readySel=document.getElementById('readyMatch'),readyOut=document.getElementById('readyResult'),readyRun=document.getElementById('readyRun'),readyRefresh=document.getElementById('readyRefresh');
+async function loadReadyMatches(){readyOut.textContent='正在读取已核验比赛…';readyRefresh.disabled=true;try{const data=await fetchJson('/v1/matches/ready');readySel.innerHTML='';if(!data.matches||!data.matches.length){readySel.innerHTML='<option value="">当前没有通过数据质量门槛的未来比赛</option>';readyOut.textContent='已核验比赛：0。请稍后刷新；系统不会用缺失数据伪造预测。';return;}for(const m of data.matches){const o=document.createElement('option');o.value=m.match_id;o.textContent=m.league_key+'｜'+m.home_team+' vs '+m.away_team+'｜'+new Date(m.kickoff_utc).toLocaleString();readySel.appendChild(o);}readyOut.textContent='已加载 '+data.count+' 场可运行比赛。选择比赛后点击“运行在线模型”。';}catch(e){readyOut.textContent='读取失败：'+e.message;}finally{readyRefresh.disabled=false;}}
+async function runReadyPrediction(){const id=readySel.value;if(!id){readyOut.textContent='请先选择一场已核验比赛。';return;}readyRun.disabled=true;readyOut.textContent='正在调用在线模型并写入本次运行记录…';try{const response=await fetch('/v1/predictions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({match_id:Number(id)})});const data=await response.json();readyOut.textContent='HTTP '+response.status+'\n'+JSON.stringify(data,null,2);if(!response.ok)throw new Error('模型拒绝运行，原因已显示在上方。');}catch(e){if(!readyOut.textContent.includes('HTTP '))readyOut.textContent='运行失败：'+e.message;}finally{readyRun.disabled=false;}}
+readyRefresh.addEventListener('click',loadReadyMatches);readyRun.addEventListener('click',runReadyPrediction);
 async function fetchJson(url,timeoutMs=12000){const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),timeoutMs);try{const r=await fetch(url,{signal:controller.signal,cache:'no-store'});const body=await r.json();if(!r.ok)throw new Error('HTTP '+r.status+'：'+JSON.stringify(body));return body}catch(e){if(e.name==='AbortError')throw new Error(url+' 请求超时（12秒）');throw e}finally{clearTimeout(timer)}}
 async function init(){box.textContent='正在连接后端…';try{const [s,l]=await Promise.all([fetchJson('/v1/system/status'),fetchJson('/v1/leagues')]);box.textContent=JSON.stringify(s,null,2);sel.innerHTML=Object.entries(l).map(([k,v])=>'<option value="'+k+'">'+v.name+'</option>').join('')}catch(e){box.textContent='系统状态加载失败：'+e.message+'。可刷新页面重试；连接测试与比赛登记暂不可用。'}}
 document.getElementById('matchForm').addEventListener('submit',async e=>{e.preventDefault();btn.disabled=true;try{
@@ -70,7 +79,7 @@ const pr=await fetch('/v1/predictions',{method:'POST',headers:{'Content-Type':'a
 out.textContent='比赛记录：'+JSON.stringify(m,null,2)+'\n预测资格检查（HTTP '+pr.status+'）：\n'+JSON.stringify(r,null,2);
 }catch(err){out.textContent='操作失败：'+err.message}finally{btn.disabled=false}});
 srBtn.addEventListener('click',async()=>{srBtn.disabled=true;srOut.textContent='正在进行一次只读连接检查…';try{const r=await fetch('/v1/providers/sportradar/test-connection',{method:'POST'});const data=await r.json();srOut.textContent='HTTP '+r.status+'\\n'+JSON.stringify(data,null,2)}catch(e){srOut.textContent='连接检查请求失败：'+e.message}finally{srBtn.disabled=false}});
-init();
+init();loadReadyMatches();
 </script></body></html>"""
 
 @app.get("/", response_class=HTMLResponse)
@@ -567,6 +576,74 @@ def train_model(league_key: str, db: Session = Depends(get_db)):
 @app.get("/v1/leagues")
 def leagues():
     return LEAGUES
+
+
+@app.get("/v1/matches/ready")
+def ready_matches(db: Session = Depends(get_db)):
+    """List preloaded upcoming fixtures that pass the same freshness gate as prediction."""
+    now = datetime.now(timezone.utc)
+    candidates = (
+        db.query(Match)
+        .filter(
+            Match.is_adult_competition.is_(True),
+            Match.status.in_(["scheduled", "not_started"]),
+            Match.kickoff_utc.is_not(None),
+            Match.kickoff_utc > now,
+        )
+        .order_by(Match.kickoff_utc.asc())
+        .limit(100)
+        .all()
+    )
+    ready = []
+    required_sections = {"fixture", "recent_form", "team_statistics"}
+    for match in candidates:
+        snapshots = (
+            db.query(DataSnapshot)
+            .filter(
+                DataSnapshot.match_id == match.id,
+                DataSnapshot.source_status == "verified",
+            )
+            .order_by(DataSnapshot.captured_at.desc())
+            .limit(10)
+            .all()
+        )
+        selected = None
+        for snapshot in snapshots:
+            payload = snapshot.payload if isinstance(snapshot.payload, dict) else {}
+            if payload.get("snapshot_scope") != "pre_match_baseline":
+                continue
+            if payload.get("prediction_scope") != "limited_1x2_historical_baseline":
+                continue
+            if not required_sections.issubset(set(payload.get("verified_sections") or [])):
+                continue
+            if not isinstance(payload.get("squad_status"), dict) or not payload["squad_status"].get("status"):
+                continue
+            if not isinstance(payload.get("lineup_status"), dict) or not payload["lineup_status"].get("status"):
+                continue
+            try:
+                observed = datetime.fromisoformat(str(payload.get("observed_at")).replace("Z", "+00:00"))
+            except (TypeError, ValueError):
+                continue
+            if observed.tzinfo is None or observed.utcoffset() is None:
+                continue
+            age = (now - observed.astimezone(timezone.utc)).total_seconds()
+            if 0 <= age <= 6 * 60 * 60:
+                selected = snapshot
+                break
+        if selected is None:
+            continue
+        ready.append({
+            "match_id": match.id,
+            "league_key": match.league_key,
+            "home_team": match.home_team,
+            "away_team": match.away_team,
+            "kickoff_utc": match.kickoff_utc.isoformat(),
+            "provider_match_id": match.provider_match_id,
+            "snapshot_id": selected.id,
+            "snapshot_captured_at": selected.captured_at.isoformat(),
+            "prediction_scope": "limited_1x2_historical_baseline",
+        })
+    return {"status": "ok", "count": len(ready), "matches": ready}
 
 @app.post("/v1/matches/{match_id}/sync-fixture")
 async def sync_match_fixture(match_id: int, db: Session = Depends(get_db)):
