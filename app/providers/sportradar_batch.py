@@ -455,6 +455,75 @@ def _persist_upcoming_predictions(league: str, schedule: dict[str, Any]) -> dict
         db.commit()
     return summary
 
+
+def _has_verified_half_time(raw_record: Any) -> bool:
+    raw = raw_record if isinstance(raw_record, dict) else {}
+    home = raw.get("half_time_home_score")
+    away = raw.get("half_time_away_score")
+    return (
+        isinstance(home, int) and not isinstance(home, bool) and home >= 0
+        and isinstance(away, int) and not isinstance(away, bool) and away >= 0
+    )
+
+
+async def _backfill_half_time_history(league: str, client: SportradarClient) -> dict[str, Any]:
+    """Fetch one missing period-score summary per league pass; append an audit revision."""
+    with SessionLocal() as db:
+        records = list(db.scalars(
+            select(HistoricalMatchRecord)
+            .where(
+                HistoricalMatchRecord.league_key == league,
+                HistoricalMatchRecord.validation_status == "accepted",
+                HistoricalMatchRecord.evidence_status.in_(["official_confirmed", "user_screenshot_confirmed"]),
+                HistoricalMatchRecord.match_status.in_(["closed", "ended", "finished"]),
+                HistoricalMatchRecord.provider_match_id.is_not(None),
+            )
+            .order_by(HistoricalMatchRecord.kickoff_utc.asc(), HistoricalMatchRecord.id.asc())
+        ))
+    enriched_ids = {
+        row.provider_match_id for row in records
+        if _has_verified_half_time(row.raw_record)
+    }
+    candidate = next((
+        row for row in records
+        if row.provider_match_id and row.provider_match_id not in enriched_ids
+    ), None)
+    if candidate is None:
+        return {"status": "no_missing_half_time_candidate"}
+
+    event_id = candidate.provider_match_id
+    summary = await _invoke(
+        league,
+        "historical_half_time_backfill",
+        lambda: client._get_json(f"sport_events/{event_id}/summary"),
+    )
+    if not isinstance(summary, dict):
+        return {"status": "summary_fetch_failed", "event_id": event_id}
+
+    normalized = normalize_sportradar_summary(league, summary)
+    row = normalized.get("record") or {}
+    # Never attach period scores to a different event or a conflicting final result.
+    identity_matches = (
+        row.get("provider_match_id") == event_id
+        and row.get("home_team_id") == candidate.home_team_id
+        and row.get("away_team_id") == candidate.away_team_id
+        and row.get("home_score") == candidate.home_score
+        and row.get("away_score") == candidate.away_score
+    )
+    if normalized.get("status") != "accepted" or not identity_matches:
+        return {"status": "summary_identity_or_result_mismatch", "event_id": event_id}
+    if not _has_verified_half_time(row):
+        return {"status": "period_scores_unavailable", "event_id": event_id}
+
+    persistence = await asyncio.to_thread(_persist_history, league, event_id, summary)
+    return {
+        "status": "half_time_backfilled" if (persistence.get("persistence") or {}).get("inserted", 0) else "audit_revision_already_present",
+        "event_id": event_id,
+        "half_time_home_score": row.get("half_time_home_score"),
+        "half_time_away_score": row.get("half_time_away_score"),
+        "persistence": persistence.get("persistence", {}),
+    }
+
 async def _run_league(league: str) -> bool:
     """Backfill verified completed matches; skip repeated entitlement probes."""
     client = SportradarClient()
@@ -625,6 +694,21 @@ async def _run_league(league: str) -> bool:
             "historical_ingestion": ingestion,
             "validation_scope": "official completed fixture and score evidence normalized and audited in PostgreSQL; model fitting is deferred until the league batch ends",
         }
+    # Backfill period scores separately: schedule rows may have full-time scores but omit halves.
+    try:
+        half_time_backfill = await _backfill_half_time_history(league, client)
+        _state["historical_results"].append({
+            "league_key": league,
+            "status": half_time_backfill.get("status"),
+            "half_time_backfill": half_time_backfill,
+        })
+    except Exception as exc:
+        half_time_backfill = {"status": "backfill_failed", "error": type(exc).__name__}
+        _state["historical_results"].append({
+            "league_key": league, "status": "backfill_failed",
+            "half_time_backfill": half_time_backfill,
+        })
+
     # Always evaluate the league's existing verified dataset. A page may
     # contain only already-imported rows, but the model may never have been
     # trained after those rows were first persisted.
