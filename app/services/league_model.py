@@ -612,6 +612,24 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
     if artifact_row is None:
         return {"status": "blocked", "reason": "No trained, validated model exists for this league."}
     artifact = artifact_row.artifact or {}
+    # A trained artifact is not automatically a trustworthy predictor. Refuse
+    # to emit a completed forecast unless chronological walk-forward validation
+    # proves the 1X2 model beats the prevalence baseline.
+    model_metrics = artifact_row.metrics or {}
+    model_quality = model_metrics.get("quality_status", "not_evaluated")
+    if model_quality != "validated_better_than_prevalence_baseline":
+        return {
+            "status": "blocked",
+            "reason": (
+                "该联赛 1X2 模型尚未通过时间顺序滚动回测，不能证明优于简单基准；"
+                "为避免把未经验证的概率当作可靠预测，已停止输出正式预测。"
+            ),
+            "league_key": key,
+            "model_version": artifact_row.model_version,
+            "model_quality": model_quality,
+            "validation_metrics": model_metrics,
+            "recommendation_eligible": False,
+        }
     ratings = artifact.get("team_ratings", {})
     form_data = artifact.get("team_form", {})
     form = {team_id: [(int(item[0]), int(item[1])) for item in rows] for team_id, rows in form_data.items()}
