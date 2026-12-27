@@ -289,11 +289,29 @@ def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
     artifact = db.scalar(select(LeagueModelArtifact).where(LeagueModelArtifact.league_key == key))
     if artifact is None:
         return {"status": "not_trained", "league_key": key, "model_ready": False}
+    artifact_data = artifact.artifact or {}
+    multi_market_ready = (
+        len(artifact_data.get("home_goal_weights", [])) == 5
+        and len(artifact_data.get("away_goal_weights", [])) == 5
+        and len(artifact_data.get("total_goal_weights", [])) == 7
+    )
     return {
         "status": artifact.status,
         "league_key": key,
         "model_version": artifact.model_version,
         "model_ready": artifact.status == "ready",
+        "multi_market_ready": artifact.status == "ready" and multi_market_ready,
+        "modules": {
+            "one_x_two": "trained" if artifact.status == "ready" else "unavailable",
+            "handicap_1x2": "trained" if artifact.status == "ready" and len(artifact_data.get("goal_margin_weights", [])) == len(MARGIN_CLASS_NAMES) else "unavailable",
+            "exact_score": "trained" if multi_market_ready else "needs_retraining",
+            "goal_totals": "trained" if multi_market_ready else "needs_retraining",
+            "half_time_full_time": "unavailable_no_verified_half_time_history",
+            "corners": "unavailable_no_verified_corner_history",
+            "set_pieces": "unavailable_no_verified_set_piece_history",
+            "live_odds": "audit_only_not_model_input",
+            "lineups_injuries": "not_in_model_inputs",
+        },
         "sample_count": artifact.sample_count,
         "team_count": artifact.team_count,
         "metrics": artifact.metrics,
