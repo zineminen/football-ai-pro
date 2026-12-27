@@ -632,6 +632,17 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
             },
             "scoreline_total_probability": round(sum(cell["probability"] for cell in score_cells), 2),
         }
+        totals_quality_status = (
+            ((artifact_row.metrics or {}).get("total_goal_validation") or {}).get(
+                "quality_status", "not_evaluated"
+            )
+        )
+        consistency_difference = abs(sum(total_goal_probs[3:]) - scoreline_implied_over_25)
+        consistency_status = "close" if consistency_difference <= 0.05 else "review_required"
+        totals_recommendation_eligible = (
+            totals_quality_status == "validated_better_than_prevalence_baseline"
+            and consistency_status == "close"
+        )
         totals_prediction = {
             "status": "completed",
             "method": "league_local_multiclass_total_goals",
@@ -639,13 +650,14 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
             "under_2_5": round(sum(total_goal_probs[:3]) * 100, 2),
             "over_2_5": round(sum(total_goal_probs[3:]) * 100, 2),
             "over_2_5_line_source": "trained_historical_total_goal_classifier",
+            "validation_quality": totals_quality_status,
+            "consistency_status": consistency_status,
+            "consistency_difference_percentage_points": round(consistency_difference * 100, 2),
             "scoreline_implied_over_2_5": round(scoreline_implied_over_25 * 100, 2),
-            "consistency_difference_percentage_points": round(
-                abs(sum(total_goal_probs[3:]) * 100 - scoreline_implied_over_25 * 100), 2
-            ),
-            "consistency_status": (
-                "close" if abs(sum(total_goal_probs[3:]) - scoreline_implied_over_25) <= 0.05
-                else "review_required"
+            "recommendation_eligible": totals_recommendation_eligible,
+            "quality_warning": (
+                None if totals_recommendation_eligible else
+                "大小球模型未同时通过独立历史验证和比分分布一致性检查；概率仅供研究，不作为可靠推荐。"
             ),
         }
 
@@ -680,7 +692,11 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
                 else "unavailable"
             ),
             "exact_score": score_prediction.get("status"),
-            "goal_totals": totals_prediction.get("status"),
+            "goal_totals": (
+                "trained_quality_pass" if totals_prediction.get("recommendation_eligible") is True
+                else "trained_quality_warning" if totals_prediction.get("status") == "completed"
+                else totals_prediction.get("status")
+            ),
             "half_time_full_time": "trained" if len(htft_weights) == 9 else "unavailable_no_verified_half_time_history",
             "corners": "unavailable_no_verified_corner_history",
             "set_pieces": "unavailable_no_verified_set_piece_history",
