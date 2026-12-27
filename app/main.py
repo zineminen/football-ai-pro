@@ -54,7 +54,7 @@ small{color:#aebbd0}
 <p><small>自动列出数据库中已有官方赛程和新鲜赛前快照的比赛。选择后直接运行当前在线模型，不必重新输入队名或重复请求 Sportradar。</small></p>
 <label>可预测比赛</label><select id="readyMatch"><option value="">正在读取已核验比赛…</option></select>
 <div class="grid"><button id="readyRefresh" type="button">刷新比赛列表</button><button id="readyRun" type="button">运行在线模型</button></div>
-<div id="readyResult" class="status" style="margin-top:12px">等待加载。</div></section>
+<div id="readyResult" class="status" style="margin-top:12px">等待加载。</div><div id="enrichmentResult" class="status" style="margin-top:12px">选择比赛后自动读取伤停、首发和盘口数据状态。</div></section>
 <section class="card"><h2>手动登记比赛（备用）</h2><form id="matchForm">
 <label>联赛</label><select id="league"></select>
 <div class="grid"><div><label>主队</label><input id="home" required maxlength="160" placeholder="主队名称"></div><div><label>客队</label><input id="away" required maxlength="160" placeholder="客队名称"></div></div>
@@ -64,11 +64,31 @@ small{color:#aebbd0}
 <p><small>安全规则：缺少已核验赛前数据或有效联赛模型时，系统会拒绝预测，不会展示模拟概率。</small></p>
 <script>
 const box=document.getElementById('status'),sel=document.getElementById('league'),out=document.getElementById('result'),btn=document.getElementById('submit'),srBtn=document.getElementById('srTest'),srOut=document.getElementById('srResult');
-const readySel=document.getElementById('readyMatch'),readyOut=document.getElementById('readyResult'),readyRun=document.getElementById('readyRun'),readyRefresh=document.getElementById('readyRefresh');
+const readySel=document.getElementById('readyMatch'),readyOut=document.getElementById('readyResult'),readyRun=document.getElementById('readyRun'),readyRefresh=document.getElementById('readyRefresh'),enrichmentOut=document.getElementById('enrichmentResult');
 async function loadReadyMatches(){readyOut.textContent='正在从数据库读取已核验赛程…';readyRefresh.disabled=true;try{const data=await fetchJson('/v1/matches/ready');readySel.innerHTML='';if(!data.matches||!data.matches.length){readySel.innerHTML='<option value="">暂无符合条件的比赛</option>';readyOut.innerHTML='<b>赛程检查结果：暂时没有可运行比赛。</b><p>系统尚未找到同时满足成年赛事、官方赛程核验、近期赛前数据快照和模型门槛的比赛。请稍后刷新。</p>';return;}for(const m of data.matches){const o=document.createElement('option');o.value=m.match_id;o.textContent=m.league_key+'｜'+m.home_team+' vs '+m.away_team+'｜'+new Date(m.kickoff_utc).toLocaleString();readySel.appendChild(o);}readyOut.innerHTML='<b>赛程检查成功：找到 '+esc(data.count)+' 场符合当前数据门槛的比赛。</b><p>请在上方列表选择比赛。列表显示联赛、主客队和开球时间；选中后会在这里显示所选场次。</p>';showSelectedMatch();}catch(e){readyOut.innerHTML='<b>读取比赛列表失败。</b><p>'+esc(e.message)+'</p><p>可稍后点击“刷新比赛列表”重试。</p>';}finally{readyRefresh.disabled=false;}}
-function showSelectedMatch(){const o=readySel.options[readySel.selectedIndex];if(o&&o.value){const existing=readyOut.innerHTML;readyOut.innerHTML=existing+'<p><b>当前选择：</b>'+esc(o.textContent)+'</p>';}}
+function showSelectedMatch(){const o=readySel.options[readySel.selectedIndex];if(o&&o.value){const existing=readyOut.innerHTML;readyOut.innerHTML=existing+'<p><b>当前选择：</b>'+esc(o.textContent)+'</p>';loadEnrichment(o.value);}}
 function esc(v){return String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function pct(v){return Number.isFinite(Number(v))?Number(v).toFixed(2)+'%':'未提供';}
+
+async function loadEnrichment(matchId){
+ enrichmentOut.textContent='正在读取已采集的伤停、首发和盘口快照…';
+ try{
+  const data=await fetchJson('/v1/matches/'+encodeURIComponent(matchId)+'/data-enrichment');
+  const feeds=data.feeds||{};
+  const injury=feeds['sportradar:season_missing_players'];
+  const lineup=feeds['sportradar:event_lineups'];
+  const odds=feeds['sportradar:prematch_odds'];
+  const injuryPayload=injury?.payload||{};
+  const lineupPayload=lineup?.payload||{};
+  const injuryText=injury?('已获取 '+esc(injuryPayload.record_count??'—')+' 条赛季缺阵记录'):'尚无成功快照';
+  const lineupConfirmed=lineupPayload.lineups_confirmed===true?'上游标记为已确认':lineupPayload.lineups_confirmed===false?'上游尚未确认':'确认状态未提供';
+  const lineupText=lineup?('已取得比赛名单响应；'+lineupConfirmed):'尚无成功快照';
+  const oddsText=odds?'已取得盘口快照':'未取得：本次 Odds Comparison 返回 HTTP 403（产品授权未通过）';
+  const stamp=x=>x?.captured_at?new Date(x.captured_at).toLocaleString():'—';
+  enrichmentOut.innerHTML='<b>比赛数据采集状态</b><p>伤停：'+injuryText+'；采集时间：'+stamp(injury)+'</p><p>首发：'+lineupText+'；采集时间：'+stamp(lineup)+'</p><p>盘口赔率：'+oddsText+'</p><small>接口可访问不等于官方首发确认；当前基线模型尚未使用这些新增快照。</small><details><summary>查看本场数据快照</summary><pre>'+esc(JSON.stringify(feeds,null,2))+'</pre></details>';
+ }catch(e){enrichmentOut.textContent='数据快照读取失败：'+e.message;}
+}
+
 function renderPrediction(data,matchLabel){
  const p=data.result||data.prediction||data;
  const x=p.probabilities||p.probability||p;
@@ -89,7 +109,7 @@ function renderPrediction(data,matchLabel){
  readyOut.innerHTML='<div class="report"><h3>模型运行完成</h3><p><b>比赛：</b>'+esc(name)+'</p><p><b>运行编号：</b>'+esc(runId)+'　<b>模型：</b>'+esc(model)+'</p><h4>一、胜平负概率</h4><div class="report-grid">'+items.map(a=>'<div class="metric"><b>'+a[0]+'</b><strong>'+a[1]+'</strong></div>').join('')+'</div><h4>二、让球胜平负（模型情景线，非博彩公司盘口）</h4><p>让球方向：'+(hs==='home'?(Number(line)>0?'主队受让':'主队让'):'客队让')+'，让球数：'+esc(line)+'</p><div class="report-grid">'+handicapItems.map(a=>'<div class="metric"><b>'+a[0]+'</b><strong>'+a[1]+'</strong></div>').join('')+'</div><h4>三、模型验证情况</h4><p>训练样本：'+esc(sample)+'场；历史验证准确率：'+esc(validation)+'</p><h4>四、数据范围与限制</h4><p>'+esc(scope)+'</p><p class="notice">注意：这是当前版本实际返回的模型范围，不代表已完成比分、半全场、大小球、角球或实时盘口预测。</p><details><summary>查看原始返回数据（JSON）</summary><pre>'+esc(JSON.stringify(data,null,2))+'</pre></details></div>';
 }
 async function runReadyPrediction(){const id=readySel.value;if(!id){readyOut.textContent='请先选择一场已核验比赛。';return;}const matchLabel=readySel.options[readySel.selectedIndex]?.textContent||'';readyRun.disabled=true;readyOut.textContent='正在调用在线模型并写入本次运行记录…';try{const response=await fetch('/v1/predictions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({match_id:Number(id)})});const data=await response.json();if(!response.ok){readyOut.innerHTML='<div class="report"><h3>本次未生成预测</h3><p>服务器返回 HTTP '+response.status+'。</p><p>'+esc(data.detail?.message||data.detail||data.message||'请查看原始返回信息。')+'</p><details open><summary>错误详情</summary><pre>'+esc(JSON.stringify(data,null,2))+'</pre></details></div>';return;}renderPrediction(data,matchLabel);}catch(e){readyOut.textContent='运行失败：'+e.message;}finally{readyRun.disabled=false;}}
-readyRefresh.addEventListener('click',loadReadyMatches);readyRun.addEventListener('click',runReadyPrediction);readySel.addEventListener('change',()=>{const o=readySel.options[readySel.selectedIndex];if(o&&o.value){readyOut.innerHTML='<b>已选择比赛：</b><p>'+esc(o.textContent)+'</p><p>点击“运行在线模型”开始本场计算。</p>';}});
+readyRefresh.addEventListener('click',loadReadyMatches);readyRun.addEventListener('click',runReadyPrediction);readySel.addEventListener('change',()=>{const o=readySel.options[readySel.selectedIndex];if(o&&o.value){readyOut.innerHTML='<b>已选择比赛：</b><p>'+esc(o.textContent)+'</p><p>点击“运行在线模型”开始本场计算。</p>';loadEnrichment(o.value);}});
 async function fetchJson(url,timeoutMs=12000){const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),timeoutMs);try{const r=await fetch(url,{signal:controller.signal,cache:'no-store'});const body=await r.json();if(!r.ok)throw new Error('HTTP '+r.status+'：'+JSON.stringify(body));return body}catch(e){if(e.name==='AbortError')throw new Error(url+' 请求超时（12秒）');throw e}finally{clearTimeout(timer)}}
 async function init(){box.textContent='正在检查服务器、数据库和模型状态…';try{const [s,l]=await Promise.all([fetchJson('/v1/system/status'),fetchJson('/v1/leagues')]);const sr=s.providers?.sportradar||{},af=s.providers?.api_football||{},pm=s.prediction_engine||{};box.innerHTML='<b>系统连接正常</b><p>运行版本：'+esc(s.version)+'；环境：'+esc(s.environment)+'</p><p>数据库：'+(s.database_configured?'已配置':'未配置')+'</p><p>Sportradar：'+(sr.configured?'已配置密钥，尚需执行连接测试':'未配置密钥')+'</p><p>备用数据源 API-Football：'+(af.configured?'已配置':'未配置')+'</p><p>联赛模型：'+esc(pm.ready_leagues??0)+' / '+esc(pm.total_leagues??7)+' 个模型已就绪。注意：模型就绪不代表每场比赛均有预测资格，仍须逐场通过数据质量检查。</p><details><summary>查看系统原始状态</summary><pre>'+esc(JSON.stringify(s,null,2))+'</pre></details>';sel.innerHTML=Object.entries(l).map(([k,v])=>'<option value="'+k+'">'+v.name+'</option>').join('')}catch(e){box.innerHTML='<b>系统状态读取失败</b><p>'+esc(e.message)+'。可刷新页面重试；当前无法确认服务状态。</p>';}}
 document.getElementById('matchForm').addEventListener('submit',async e=>{e.preventDefault();btn.disabled=true;try{
