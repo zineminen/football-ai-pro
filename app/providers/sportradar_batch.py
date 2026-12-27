@@ -420,6 +420,16 @@ async def _automatic_runner() -> None:
 @router.on_event("startup")
 async def start_automatic_validation() -> None:
     global _runner_task
+    if not settings.sportradar_auto_collection_enabled:
+        _state.update({
+            "status": "paused_by_configuration",
+            "enabled": False,
+            "current": None,
+            "updated_at": _now(),
+            "last_error": "Automatic in-process collection is disabled by default to protect web request responsiveness. Enable SPORTRADAR_AUTO_COLLECTION_ENABLED only when a dedicated worker or sufficient service capacity is available.",
+        })
+        logger.warning("automatic_collection disabled_by_configuration")
+        return
     if _runner_task is None or _runner_task.done():
         _runner_task = asyncio.create_task(_automatic_runner())
 
