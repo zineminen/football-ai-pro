@@ -83,9 +83,16 @@ async function loadEnrichment(matchId){
   const injuryText=injury?('已获取 '+esc(injuryPayload.record_count??'—')+' 条赛季缺阵记录'):'尚无成功快照';
   const lineupConfirmed=lineupPayload.lineups_confirmed===true?'上游标记为已确认':lineupPayload.lineups_confirmed===false?'上游尚未确认':'确认状态未提供';
   const lineupText=lineup?('已取得比赛名单响应；'+lineupConfirmed):'尚无成功快照';
-  const oddsText=odds?'已取得盘口快照':'未取得：本次 Odds Comparison 返回 HTTP 403（产品授权未通过）';
+  const oddsPayload=odds?.payload||{};
+  const markets=Array.isArray(oddsPayload.markets)?oddsPayload.markets:[];
+  const marketNames=[...new Set(markets.map(m=>m.name).filter(Boolean))];
+  const bookNames=[...new Set(markets.flatMap(m=>(m.books||[]).map(b=>b.name)).filter(Boolean))];
+  const sampleBook=markets.flatMap(m=>(m.books||[]).map(b=>({market:m.name,book:b.name,outcomes:b.outcomes||[]}))).find(x=>x.outcomes.length);
+  const sampleOdds=sampleBook?sampleBook.outcomes.map(o=>esc(o.type)+': '+esc(o.odds_decimal??'—')).join('；'):'';
+  const oddsText=odds?('已取得真实赔率快照；'+markets.length+' 个市场，'+bookNames.length+' 家博彩公司'):'暂无成功赔率快照（不代表权限被拒绝；需结合本次接口返回详情判断）';
+  const oddsDetails=odds?('<p>市场：'+esc(marketNames.join('、')||'返回未命名市场')+'</p><p>示例报价：'+esc(sampleBook?.book||'—')+'（'+esc(sampleBook?.market||'—')+'）：'+sampleOdds+'</p>'):'';
   const stamp=x=>x?.captured_at?new Date(x.captured_at).toLocaleString():'—';
-  enrichmentOut.innerHTML='<b>比赛数据采集状态</b><p>伤停：'+injuryText+'；采集时间：'+stamp(injury)+'</p><p>首发：'+lineupText+'；采集时间：'+stamp(lineup)+'</p><p>盘口赔率：'+oddsText+'</p><small>接口可访问不等于官方首发确认；当前基线模型尚未使用这些新增快照。</small><details><summary>查看本场数据快照</summary><pre>'+esc(JSON.stringify(feeds,null,2))+'</pre></details>';
+  enrichmentOut.innerHTML='<b>比赛数据采集状态</b><p>伤停：'+injuryText+'；采集时间：'+stamp(injury)+'</p><p>首发：'+lineupText+'；采集时间：'+stamp(lineup)+'</p><p>盘口赔率：'+oddsText+'；采集时间：'+stamp(odds)+'</p>'+oddsDetails+'<small>赔率快照为上游原始市场数据；接口可访问不等于首发已确认。当前历史基线模型尚未将这些赔率作为预测特征。</small><details><summary>查看本场数据快照</summary><pre>'+esc(JSON.stringify(feeds,null,2))+'</pre></details>';
  }catch(e){enrichmentOut.textContent='数据快照读取失败：'+e.message;}
 }
 
