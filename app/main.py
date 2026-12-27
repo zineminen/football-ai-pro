@@ -49,7 +49,7 @@ button{background:#2563eb;border:0;font-weight:700;margin-top:16px}.status{paddi
 small{color:#aebbd0}
 </style></head><body>
 <h1>Football AI Pro 3.10</h1><p>七大成年职业联赛 · 比赛输入与运行状态</p>
-<section class="card"><h2>系统状态</h2><div id="status" class="status">正在检查…</div><small>后端从 Render 的 SPORTRADAR_API_KEY 环境变量读取密钥；密钥不会发送到浏览器。</small><button id="srTest" type="button">测试 Sportradar 连接</button><div id="srResult" class="status" style="margin-top:10px">点击后由服务器执行一次只读连接检查。</div></section>
+<section class="card"><h2>系统状态</h2><div id="status" class="status">新版页面已加载，正在连接后端…</div><small>后端从 Render 的 SPORTRADAR_API_KEY 环境变量读取密钥；密钥不会发送到浏览器。</small><button id="srTest" type="button">测试 Sportradar 连接</button><div id="srResult" class="status" style="margin-top:10px">点击后由服务器执行一次只读连接检查。</div></section>
 <section class="card"><h2>比赛输入</h2><form id="matchForm">
 <label>联赛</label><select id="league"></select>
 <div class="grid"><div><label>主队</label><input id="home" required maxlength="160" placeholder="主队名称"></div><div><label>客队</label><input id="away" required maxlength="160" placeholder="客队名称"></div></div>
@@ -75,7 +75,11 @@ init();
 
 @app.get("/", response_class=HTMLResponse)
 def prediction_page():
-    return PREDICTION_PAGE
+    response = HTMLResponse(content=PREDICTION_PAGE)
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
+    return response
 
 @app.get("/health")
 def health():
