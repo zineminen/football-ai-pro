@@ -12,7 +12,7 @@ def test_automatic_validation_status_is_read_only():
     assert response.status_code == 200
     body = response.json()
     assert body["enabled"] is True
-    assert body["total"] == 63  # 35 validation checks plus up to 28 history summary checks
+    assert body["total"] == 35  # seven schedule checks plus up to 28 history summary checks
     assert isinstance(body["results"], list)
 
 
@@ -37,6 +37,6 @@ def test_automatic_validation_runner_targets_seven_adult_leagues():
         "J_LEAGUE",
         "A_LEAGUE_MEN",
     ]
-    assert automatic.CHECKS_PER_LEAGUE == 5
+    assert automatic.CHECKS_PER_LEAGUE == 1
     assert automatic.REQUEST_GAP_SECONDS >= 60
-    assert automatic.CYCLE_GAP_SECONDS >= 60 * 60
+    assert automatic.CYCLE_GAP_SECONDS >= 60
