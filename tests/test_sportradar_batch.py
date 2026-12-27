@@ -300,3 +300,95 @@ def test_scheduled_enrichment_collects_three_feeds_for_one_verified_fixture(monk
     assert len(saved) == 3
     assert body["results"][0]["sections"]["event_lineups"]["lineups_confirmed"] is False
     assert "audit-only" in body["prediction_scope"]
+
+
+
+def test_backfill_half_time_appends_only_matching_official_summary(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    import app.providers.sportradar_batch as automatic
+
+    candidate = SimpleNamespace(
+        provider_match_id="sr:sport_event:1001",
+        home_team_id="sr:competitor:1",
+        away_team_id="sr:competitor:2",
+        home_score=2,
+        away_score=1,
+        raw_record={},
+    )
+    class FakeSession:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def scalars(self, statement): return [candidate]
+    monkeypatch.setattr(automatic, "SessionLocal", lambda: FakeSession())
+    payload = {
+        "sport_event": {
+            "id": "sr:sport_event:1001",
+            "start_time": "2026-12-20T16:30:00Z",
+            "sport_event_context": {"competition": {"id": "sr:competition:17"}},
+            "competitors": [
+                {"id": "sr:competitor:1", "name": "Home FC", "qualifier": "home"},
+                {"id": "sr:competitor:2", "name": "Away FC", "qualifier": "away"},
+            ],
+        },
+        "sport_event_status": {
+            "status": "closed", "home_score": 2, "away_score": 1,
+            "period_scores": [
+                {"number": 1, "home_score": 1, "away_score": 0},
+                {"number": 2, "home_score": 1, "away_score": 1},
+            ],
+        },
+    }
+    async def invoke(league, check_name, fn):
+        assert check_name == "historical_half_time_backfill"
+        return payload
+    monkeypatch.setattr(automatic, "_invoke", invoke)
+    saved = []
+    monkeypatch.setattr(automatic, "_persist_history", lambda league, event, data: saved.append(event) or {
+        "persistence": {"inserted": 1}
+    })
+    result = asyncio.run(automatic._backfill_half_time_history("EPL", object()))
+    assert result["status"] == "half_time_backfilled"
+    assert result["half_time_home_score"] == 1
+    assert result["half_time_away_score"] == 0
+    assert saved == ["sr:sport_event:1001"]
+
+
+def test_backfill_half_time_rejects_final_score_mismatch(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    import app.providers.sportradar_batch as automatic
+
+    candidate = SimpleNamespace(
+        provider_match_id="sr:sport_event:1001",
+        home_team_id="sr:competitor:1",
+        away_team_id="sr:competitor:2",
+        home_score=2,
+        away_score=1,
+        raw_record={},
+    )
+    class FakeSession:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def scalars(self, statement): return [candidate]
+    monkeypatch.setattr(automatic, "SessionLocal", lambda: FakeSession())
+    payload = {
+        "sport_event": {
+            "id": "sr:sport_event:1001",
+            "start_time": "2026-12-20T16:30:00Z",
+            "sport_event_context": {"competition": {"id": "sr:competition:17"}},
+            "competitors": [
+                {"id": "sr:competitor:1", "name": "Home FC", "qualifier": "home"},
+                {"id": "sr:competitor:2", "name": "Away FC", "qualifier": "away"},
+            ],
+        },
+        "sport_event_status": {
+            "status": "closed", "home_score": 3, "away_score": 1,
+            "period_scores": [{"number": 1, "home_score": 1, "away_score": 0}],
+        },
+    }
+    async def invoke(league, check_name, fn): return payload
+    monkeypatch.setattr(automatic, "_invoke", invoke)
+    monkeypatch.setattr(automatic, "_persist_history", lambda *args: (_ for _ in ()).throw(AssertionError("must not persist mismatch")))
+    result = asyncio.run(automatic._backfill_half_time_history("EPL", object()))
+    assert result["status"] == "summary_identity_or_result_mismatch"
