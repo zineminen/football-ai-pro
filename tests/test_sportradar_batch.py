@@ -3,6 +3,7 @@
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.config import settings
 
 client = TestClient(app)
 
@@ -42,3 +43,15 @@ def test_automatic_validation_runner_targets_seven_adult_leagues():
     assert automatic.MAX_HISTORY_PER_LEAGUE == 1000
     assert automatic.MAX_SUMMARY_FALLBACK_PER_LEAGUE == 2
     assert automatic.CYCLE_GAP_SECONDS >= 24 * 60 * 60
+
+
+
+def test_one_shot_collection_endpoint_rejects_invalid_token(monkeypatch):
+    monkeypatch.setattr(settings, "sportradar_test_token", "expected-secret")
+    monkeypatch.setattr(settings, "sportradar_api_key", "configured-provider-key")
+    response = client.post(
+        "/v1/providers/sportradar/auto-check/run",
+        headers={"X-Collection-Token": "incorrect-secret"},
+    )
+    assert response.status_code == 401
+    assert response.json()["detail"]["status"] == "unauthorized"
