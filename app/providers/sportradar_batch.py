@@ -76,7 +76,9 @@ def _season_rotation_index(season_count: int, observed_at: datetime | None = Non
     if season_count <= 1:
         return 0
     day_number = (observed_at or datetime.now(timezone.utc)).astimezone(timezone.utc).date().toordinal()
-    return day_number % season_count
+    # The catalog is sorted newest-first. Start at its oldest entry, then walk
+    # toward current seasons on successive UTC days so backfill begins immediately.
+    return (season_count - 1 - (day_number % season_count)) % season_count
 
 
 def _record(league: str, check_name: str, status: str, data: Any = None) -> None:
