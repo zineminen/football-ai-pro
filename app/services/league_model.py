@@ -416,6 +416,21 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
             [cell for cell in score_cells if isinstance(cell["home_goals"], int) and isinstance(cell["away_goals"], int)],
             key=lambda cell: cell["probability"], reverse=True
         )
+        # The 4+ tail is represented as four only for this explicitly approximate
+        # scoreline-implied 1X2 cross-check; it is never labelled an exact score.
+        implied_home = implied_draw = implied_away = 0.0
+        scoreline_implied_over_25 = 0.0
+        for h, hp in enumerate(home_goal_probs):
+            for a, ap in enumerate(away_goal_probs):
+                joint = hp * ap
+                if h > a:
+                    implied_home += joint
+                elif h == a:
+                    implied_draw += joint
+                else:
+                    implied_away += joint
+                if h + a >= 3:
+                    scoreline_implied_over_25 += joint
         score_prediction = {
             "status": "completed",
             "method": "league_local_multiclass_goal_models",
@@ -424,6 +439,13 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
             "scoreline_distribution": score_cells,
             "home_goal_bands": {str(i) if i < 4 else "4+": round(p * 100, 2) for i, p in enumerate(home_goal_probs)},
             "away_goal_bands": {str(i) if i < 4 else "4+": round(p * 100, 2) for i, p in enumerate(away_goal_probs)},
+            "scoreline_implied_1x2_approx": {
+                "home_win": round(implied_home * 100, 2),
+                "draw": round(implied_draw * 100, 2),
+                "away_win": round(implied_away * 100, 2),
+                "tail_assumption": "4+ goals are represented as exactly 4 for comparison only",
+            },
+            "scoreline_total_probability": round(sum(cell["probability"] for cell in score_cells), 2),
         }
         totals_prediction = {
             "status": "completed",
@@ -432,6 +454,14 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
             "under_2_5": round(sum(total_goal_probs[:3]) * 100, 2),
             "over_2_5": round(sum(total_goal_probs[3:]) * 100, 2),
             "over_2_5_line_source": "trained_historical_total_goal_classifier",
+            "scoreline_implied_over_2_5": round(scoreline_implied_over_25 * 100, 2),
+            "consistency_difference_percentage_points": round(
+                abs(sum(total_goal_probs[3:]) * 100 - scoreline_implied_over_25 * 100), 2
+            ),
+            "consistency_status": (
+                "close" if abs(sum(total_goal_probs[3:]) - scoreline_implied_over_25) <= 0.05
+                else "review_required"
+            ),
         }
 
     htft_prediction = {"status": "unavailable", "reason": "No sufficient verified half-time score history; this league requires at least 100 verified HT/FT records."}
