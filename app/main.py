@@ -102,7 +102,9 @@ async function loadEnrichment(matchId){
   const sampleBook=markets.flatMap(m=>(m.books||[]).map(b=>({market:m.name,book:b.name,outcomes:b.outcomes||[]}))).find(x=>x.outcomes.length);
   const sampleOdds=sampleBook?sampleBook.outcomes.map(o=>esc(o.type)+': '+esc(o.odds_decimal??'—')).join('；'):'';
   const oddsText=odds?(oddsPayload.market_status==='no_markets_field'?'接口HTTP成功，但本场响应未提供可识别的市场列表；不能视为已取得赔率':('已取得真实赔率快照；'+markets.length+' 个市场，'+bookNames.length+' 家博彩公司')):'暂无成功赔率快照（不代表权限被拒绝；需结合本次接口返回详情判断）';
-  const oddsDetails=odds?('<p>市场：'+esc(marketNames.join('、')||(oddsPayload.market_status==='no_markets_field'?'未返回市场字段':'返回未命名市场'))+'</p><p>示例报价：'+esc(sampleBook?.book||'—')+'（'+esc(sampleBook?.market||'—')+'）：'+sampleOdds+'</p><p>响应结构：'+esc((oddsPayload.response_keys||[]).join('、')||'未记录')+'</p>'):'';
+  const consensus=oddsPayload.odds_consensus_1x2||{};
+  const consensusText=consensus.status==='calculated'?('<p>1X2去水市场均值（'+consensus.bookmaker_count+'家博彩公司，非模型预测）：主胜 '+consensus.home+'%｜平局 '+consensus.draw+'%｜客胜 '+consensus.away+'%</p>'):'';
+  const oddsDetails=odds?('<p>市场：'+esc(marketNames.join('、')||(oddsPayload.market_status==='no_markets_field'?'未返回市场字段':'返回未命名市场'))+'</p>'+consensusText+'<p>示例报价：'+esc(sampleBook?.book||'—')+'（'+esc(sampleBook?.market||'—')+'）：'+sampleOdds+'</p><p>响应结构：'+esc((oddsPayload.response_keys||[]).join('、')||'未记录')+'</p>'):'';
   const stamp=x=>x?.captured_at?new Date(x.captured_at).toLocaleString():'—';
   enrichmentOut.innerHTML='<b>比赛数据采集状态</b><p>伤停：'+injuryText+'；采集时间：'+stamp(injury)+'</p><p>首发：'+lineupText+'；采集时间：'+stamp(lineup)+'</p><p>盘口赔率：'+oddsText+'；采集时间：'+stamp(odds)+'</p>'+oddsDetails+'<small>赔率快照为上游原始市场数据；接口可访问不等于首发已确认。当前历史基线模型尚未将这些赔率作为预测特征。</small><details><summary>查看本场数据快照</summary><pre>'+esc(JSON.stringify(feeds,null,2))+'</pre></details>';
  }catch(e){enrichmentOut.textContent='数据快照读取失败：'+e.message;}
