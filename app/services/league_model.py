@@ -19,7 +19,7 @@ from app.models_trained import LeagueModelArtifact
 
 MIN_TRAINING_MATCHES = 100
 MIN_TEAMS = 8
-MODEL_VERSION = "fapro-softmax-1.1-handicap"
+MODEL_VERSION = "fapro-softmax-1.2-multimarket"
 FEATURE_COUNT = 4
 CLASS_NAMES = ["home_win", "draw", "away_win"]
 MARGIN_CLASS_NAMES = ["away_3plus", "away_2", "away_1", "level", "home_1", "home_2", "home_3plus"]
@@ -190,6 +190,10 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         (features, _goal_margin_class(int(record.home_score), int(record.away_score)))
         for (features, _), record in zip(rows, valid_records)
     ]
+    # Additional league-local targets trained only from verified full-time scores.
+    home_goal_rows = [(features, min(4, int(record.home_score))) for (features, _), record in zip(rows, valid_records)]
+    away_goal_rows = [(features, min(4, int(record.away_score))) for (features, _), record in zip(rows, valid_records)]
+    total_goal_rows = [(features, min(6, int(record.home_score) + int(record.away_score))) for (features, _), record in zip(rows, valid_records)]
     if len(rows) < MIN_TRAINING_MATCHES or len(teams) < MIN_TEAMS:
         return {
             "status": "insufficient_verified_history",
@@ -209,6 +213,9 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     margin_train_rows = margin_rows[:split]
     margin_validation_rows = margin_rows[split:]
     margin_weights = _fit_multiclass(margin_train_rows, len(MARGIN_CLASS_NAMES))
+    home_goal_weights = _fit_multiclass(home_goal_rows[:split], 5)
+    away_goal_weights = _fit_multiclass(away_goal_rows[:split], 5)
+    total_goal_weights = _fit_multiclass(total_goal_rows[:split], 7)
     margin_correct = 0
     margin_brier_sum = 0.0
     for features, label in margin_validation_rows:
@@ -241,6 +248,11 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         "classes": CLASS_NAMES,
         "goal_margin_classes": MARGIN_CLASS_NAMES,
         "goal_margin_weights": margin_weights,
+        "home_goal_weights": home_goal_weights,
+        "away_goal_weights": away_goal_weights,
+        "total_goal_weights": total_goal_weights,
+        "goal_class_names": ["0", "1", "2", "3", "4+"],
+        "total_goal_class_names": ["0", "1", "2", "3", "4", "5", "6+"],
         "feature_order": ["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"],
         "weights": weights,
         "team_ratings": ratings,
@@ -337,9 +349,68 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
                 for name, value in zip(MARGIN_CLASS_NAMES, margin_probs)
             },
         }
+    def class_probabilities(class_weights: list[list[float]]) -> list[float]:
+        return _softmax([
+            sum(float(w) * x for w, x in zip(class_weights, features))
+            for class_weights in class_weights
+        ])
+
+    home_goal_weights = artifact.get("home_goal_weights", [])
+    away_goal_weights = artifact.get("away_goal_weights", [])
+    total_goal_weights = artifact.get("total_goal_weights", [])
+    score_prediction = {"status": "unavailable", "reason": "The league artifact must be retrained with the multi-market model."}
+    totals_prediction = {"status": "unavailable", "reason": "The league artifact must be retrained with the multi-market model."}
+    if len(home_goal_weights) == 5 and len(away_goal_weights) == 5 and len(total_goal_weights) == 7:
+        home_goal_probs = class_probabilities(home_goal_weights)
+        away_goal_probs = class_probabilities(away_goal_weights)
+        total_goal_probs = class_probabilities(total_goal_weights)
+        score_cells = []
+        for h, hp in enumerate(home_goal_probs):
+            for a, ap in enumerate(away_goal_probs):
+                score_cells.append({
+                    "home_goals": "4+" if h == 4 else h,
+                    "away_goals": "4+" if a == 4 else a,
+                    "probability": round(hp * ap * 100, 3),
+                    "joint_method": "independent_home_away_goal_marginals",
+                })
+        exact_scores = sorted(
+            [cell for cell in score_cells if isinstance(cell["home_goals"], int) and isinstance(cell["away_goals"], int)],
+            key=lambda cell: cell["probability"], reverse=True
+        )
+        score_prediction = {
+            "status": "completed",
+            "method": "league_local_multiclass_goal_models",
+            "joint_distribution_assumption": "home_away_goal_marginals_independent",
+            "top_scorelines": exact_scores[:5],
+            "scoreline_distribution": score_cells,
+            "home_goal_bands": {str(i) if i < 4 else "4+": round(p * 100, 2) for i, p in enumerate(home_goal_probs)},
+            "away_goal_bands": {str(i) if i < 4 else "4+": round(p * 100, 2) for i, p in enumerate(away_goal_probs)},
+        }
+        totals_prediction = {
+            "status": "completed",
+            "method": "league_local_multiclass_total_goals",
+            "distribution": {str(i) if i < 6 else "6+": round(p * 100, 2) for i, p in enumerate(total_goal_probs)},
+            "under_2_5": round(sum(total_goal_probs[:3]) * 100, 2),
+            "over_2_5": round(sum(total_goal_probs[3:]) * 100, 2),
+            "over_2_5_line_source": "trained_historical_total_goal_classifier",
+        }
+
     return {
         "status": "completed",
         "handicap_prediction": handicap_prediction,
+        "score_prediction": score_prediction,
+        "totals_prediction": totals_prediction,
+        "market_module_status": {
+            "one_x_two": "trained",
+            "handicap_1x2": "trained" if handicap_prediction.get("status") == "completed" else "unavailable",
+            "exact_score": score_prediction.get("status"),
+            "goal_totals": totals_prediction.get("status"),
+            "half_time_full_time": "unavailable_no_verified_half_time_history",
+            "corners": "unavailable_no_verified_corner_history",
+            "set_pieces": "unavailable_no_verified_set_piece_history",
+            "live_odds": "audit_only_not_model_input",
+            "lineups_injuries": "not_in_model_inputs",
+        },
         "model_version": artifact_row.model_version,
         "league_key": key,
         "home_team_id": home_team_id,
