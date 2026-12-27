@@ -198,3 +198,28 @@ def test_half_time_full_time_model_trains_only_when_verified_period_scores_exist
     assert len(htft["distribution"]) == 9
     assert abs(sum(htft["distribution"].values()) - 100) < 0.1
     db.close()
+
+
+def test_scoreline_consistency_flags_large_divergence():
+    from app.services.league_model import _scoreline_consistency
+
+    primary = {"home_win": 40.0, "draw": 30.0, "away_win": 30.0}
+    close = {"home_win": 36.0, "draw": 33.0, "away_win": 31.0}
+    result = _scoreline_consistency(primary, close)
+    assert result["status"] == "close"
+    assert result["max_gap_percentage_points"] == 4.0
+
+    inconsistent = {"home_win": 31.0, "draw": 38.0, "away_win": 31.0}
+    result = _scoreline_consistency(primary, inconsistent)
+    assert result["status"] == "review_required"
+    assert result["max_gap_percentage_points"] == 9.0
+
+
+def test_scoreline_consistency_is_independent_of_probability_order():
+    from app.services.league_model import _scoreline_consistency
+
+    primary = {"home_win": 55.0, "draw": 25.0, "away_win": 20.0}
+    implied = {"home_win": 20.0, "draw": 25.0, "away_win": 55.0}
+    result = _scoreline_consistency(primary, implied)
+    assert result["status"] == "review_required"
+    assert result["gaps_percentage_points"] == {"home_win": 35.0, "draw": 0.0, "away_win": 35.0}
