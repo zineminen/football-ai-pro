@@ -1304,6 +1304,56 @@ def _upcoming_enrichment_matches(hours: int = 48) -> list[dict[str, Any]]:
         return []
 
 
+def _enrichment_refresh_interval(section: str, kickoff_utc: datetime, now: datetime | None = None) -> timedelta:
+    """Use staged refresh intervals without repeatedly spending trial API calls."""
+    observed = now or datetime.now(timezone.utc)
+    kickoff = kickoff_utc
+    if kickoff.tzinfo is None:
+        kickoff = kickoff.replace(tzinfo=timezone.utc)
+    hours_to_kickoff = max(0.0, (kickoff.astimezone(timezone.utc) - observed.astimezone(timezone.utc)).total_seconds() / 3600.0)
+    if section == "season_missing_players":
+        return timedelta(hours=6)
+    if section == "event_lineups":
+        if hours_to_kickoff <= 1:
+            return timedelta(minutes=30)
+        if hours_to_kickoff <= 6:
+            return timedelta(hours=1)
+        return timedelta(hours=6)
+    if section == "prematch_odds":
+        if hours_to_kickoff <= 1:
+            return timedelta(minutes=30)
+        if hours_to_kickoff <= 6:
+            return timedelta(hours=1)
+        if hours_to_kickoff <= 24:
+            return timedelta(hours=6)
+        return timedelta(hours=24)
+    raise ValueError(f"Unsupported enrichment section: {section}")
+
+
+def _latest_enrichment_snapshot_at(match_id: int, section: str) -> datetime | None:
+    source = f"sportradar:{section}"
+    with SessionLocal() as db:
+        row = db.scalar(
+            select(DataSnapshot)
+            .where(DataSnapshot.match_id == match_id, DataSnapshot.source == source)
+            .order_by(DataSnapshot.captured_at.desc())
+            .limit(1)
+        )
+        return row.captured_at if row is not None else None
+
+
+def _enrichment_refresh_due(match_id: int, section: str, kickoff_utc: datetime, now: datetime | None = None) -> tuple[bool, datetime | None, timedelta]:
+    observed = now or datetime.now(timezone.utc)
+    interval = _enrichment_refresh_interval(section, kickoff_utc, observed)
+    last_capture = _latest_enrichment_snapshot_at(match_id, section)
+    if last_capture is None:
+        return True, None, interval
+    if last_capture.tzinfo is None:
+        last_capture = last_capture.replace(tzinfo=timezone.utc)
+    age = observed.astimezone(timezone.utc) - last_capture.astimezone(timezone.utc)
+    return age >= interval, last_capture, interval
+
+
 @router.post("/v1/providers/sportradar/enrichment/run")
 async def run_upcoming_match_enrichment(x_collection_token: str | None = Header(default=None)):
     """Quota-bounded enrichment: one rotating league fixture per daily run, within 48 hours."""
@@ -1350,6 +1400,16 @@ async def run_upcoming_match_enrichment(x_collection_token: str | None = Header(
                 ("event_lineups", lambda event_id=sport_event_id: client.fetch_event_lineups(event_id)),
                 ("prematch_odds", lambda event_id=sport_event_id: client.fetch_prematch_odds(event_id)),
             ):
+                due, last_capture, interval = await asyncio.to_thread(
+                    _enrichment_refresh_due, match_id, section, datetime.fromisoformat(fixture["kickoff_utc"].replace("Z", "+00:00"))
+                )
+                if not due:
+                    sections[section] = {
+                        "status": "skipped_fresh",
+                        "last_snapshot_at": last_capture.isoformat() if last_capture else None,
+                        "next_refresh_after_seconds": max(0, int(interval.total_seconds())),
+                    }
+                    continue
                 data = await _invoke(league, f"scheduled_enrichment_{section}", call)
                 if isinstance(data, dict) and data.get("status") == "accessible":
                     try:
