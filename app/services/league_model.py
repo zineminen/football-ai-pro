@@ -459,7 +459,7 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
             "handicap_1x2": "trained" if handicap_prediction.get("status") == "completed" else "unavailable",
             "exact_score": score_prediction.get("status"),
             "goal_totals": totals_prediction.get("status"),
-            "half_time_full_time": "unavailable_no_verified_half_time_history",
+            "half_time_full_time": "trained" if len(artifact_data.get("half_time_full_time_weights", [])) == 9 else "unavailable_no_verified_half_time_history",
             "corners": "unavailable_no_verified_corner_history",
             "set_pieces": "unavailable_no_verified_set_piece_history",
             "live_odds": "audit_only_not_model_input",
