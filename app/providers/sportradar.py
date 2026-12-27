@@ -317,16 +317,28 @@ class SportradarClient:
             payload = response.json()
         except ValueError:
             raise SportradarAPIError("invalid_json", "Odds Comparison returned invalid JSON.", status) from None
-        if not isinstance(payload, dict) or not isinstance(payload.get("markets"), list):
-            raise SportradarAPIError("schema", "Odds Comparison response did not contain a markets list.", status)
+        if not isinstance(payload, dict):
+            raise SportradarAPIError("schema", "Odds Comparison response was not a JSON object.", status)
+        # Providers may return a successful event response without market coverage,
+        # or place market arrays under a different envelope. Preserve the complete
+        # response so a no-market event is not misreported as an auth/schema failure.
+        markets = payload.get("markets")
+        if not isinstance(markets, list):
+            markets = payload.get("sport_event_markets")
+        if not isinstance(markets, list) and isinstance(payload.get("data"), dict):
+            markets = payload["data"].get("markets")
+        market_list = markets if isinstance(markets, list) else []
         return {
             "status": "accessible",
             "provider": "sportradar_odds_comparison",
             "sport_event_id": sport_event_id,
             "generated_at": payload.get("generated_at"),
-            "market_count": len(payload["markets"]),
-            "markets": payload["markets"],
+            "market_status": "available" if isinstance(markets, list) else "no_markets_field",
+            "market_count": len(market_list),
+            "markets": market_list,
             "sport_event": payload.get("sport_event"),
+            "response_keys": sorted(payload.keys()),
+            "raw_response": payload,
         }
 
     async def fetch_match_data(self, sport_event_id: str) -> dict[str, Any]:
