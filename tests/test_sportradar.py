@@ -104,3 +104,38 @@ def test_season_schedule_uses_requested_pagination_offset():
     assert result["start"] == 25
     assert result["limit"] == 100
     assert result["returned_match_count"] == 0
+
+
+def test_season_schedule_preserves_official_final_scores():
+    def handler(request):
+        return httpx.Response(
+            200,
+            json={
+                "generated_at": "2026-12-27T00:00:00Z",
+                "schedules": [{
+                    "sport_event": {
+                        "id": "sr:sport_event:123",
+                        "start_time": "2026-01-01T12:00:00Z",
+                        "competitors": [
+                            {"id": "sr:competitor:1", "name": "Home", "qualifier": "home"},
+                            {"id": "sr:competitor:2", "name": "Away", "qualifier": "away"},
+                        ],
+                    },
+                    "sport_event_status": {
+                        "status": "closed", "home_score": 2, "away_score": 1,
+                    },
+                }],
+            },
+            headers={"content-type": "application/json"},
+        )
+
+    client = SportradarClient(
+        api_key="test-secret",
+        access_level="trial",
+        transport=httpx.MockTransport(handler),
+    )
+    result = asyncio.run(client.fetch_season_schedule("sr:season:140756", limit=100, start=0))
+    match = result["matches"][0]
+    assert match["status"] == "closed"
+    assert match["home_score"] == 2
+    assert match["away_score"] == 1
