@@ -323,6 +323,53 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         if improves_baseline and len(validation_rows) >= 20
         else "below_or_not_proven_better_than_prevalence_baseline"
     )
+
+    def add_prevalence_baseline(
+        metric: dict[str, Any],
+        training_rows: list[tuple[list[float], int]],
+        holdout_rows: list[tuple[list[float], int]],
+        class_count: int,
+        prefix: str,
+    ) -> None:
+        class_rates = [
+            sum(1 for _, label in training_rows if label == class_index) / len(training_rows)
+            for class_index in range(class_count)
+        ] if training_rows else []
+        baseline = (
+            sum(
+                sum(
+                    (class_rates[index] - (1.0 if label == index else 0.0)) ** 2
+                    for index in range(class_count)
+                )
+                for _, label in holdout_rows
+            ) / len(holdout_rows)
+            if holdout_rows and class_rates else None
+        )
+        model_score = metric.get("validation_brier_score")
+        beats = model_score is not None and baseline is not None and model_score < baseline
+        metric["prevalence_baseline_brier_score"] = baseline
+        metric["improves_prevalence_baseline"] = beats
+        metric["quality_status"] = (
+            "validated_better_than_prevalence_baseline"
+            if beats and len(holdout_rows) >= 20
+            else "below_or_not_proven_better_than_prevalence_baseline"
+        )
+
+    margin_metrics = _multiclass_metrics(margin_weights, margin_validation_rows)
+    metrics["goal_margin_validation"] = margin_metrics
+    add_prevalence_baseline(
+        margin_metrics, margin_train_rows, margin_validation_rows,
+        len(MARGIN_CLASS_NAMES), "goal_margin",
+    )
+    add_prevalence_baseline(
+        home_goal_metrics, home_goal_rows[:split], home_goal_rows[split:], 5, "home_goal",
+    )
+    add_prevalence_baseline(
+        away_goal_metrics, away_goal_rows[:split], away_goal_rows[split:], 5, "away_goal",
+    )
+    add_prevalence_baseline(
+        total_goal_metrics, total_goal_rows[:split], total_goal_rows[split:], 7, "total_goal",
+    )
     artifact = {
         "classes": CLASS_NAMES,
         "goal_margin_classes": MARGIN_CLASS_NAMES,
@@ -384,6 +431,13 @@ def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
         "model_ready": artifact.status == "ready",
         "multi_market_ready": artifact.status == "ready" and multi_market_ready,
         "quality_status": (artifact.metrics or {}).get("quality_status", "not_evaluated"),
+        "market_quality": {
+            "one_x_two": (artifact.metrics or {}).get("quality_status", "not_evaluated"),
+            "handicap_1x2": ((artifact.metrics or {}).get("goal_margin_validation") or {}).get("quality_status", "not_evaluated"),
+            "home_goal_bands": ((artifact.metrics or {}).get("home_goal_validation") or {}).get("quality_status", "not_evaluated"),
+            "away_goal_bands": ((artifact.metrics or {}).get("away_goal_validation") or {}).get("quality_status", "not_evaluated"),
+            "goal_totals": ((artifact.metrics or {}).get("total_goal_validation") or {}).get("quality_status", "not_evaluated"),
+        },
         "modules": {
             "one_x_two": (
                 "trained_quality_pass"
@@ -570,6 +624,13 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
         "training_sample_count": artifact_row.sample_count,
         "validation_metrics": artifact_row.metrics,
         "model_quality": (artifact_row.metrics or {}).get("quality_status", "not_evaluated"),
+        "market_quality": {
+            "one_x_two": (artifact_row.metrics or {}).get("quality_status", "not_evaluated"),
+            "handicap_1x2": ((artifact_row.metrics or {}).get("goal_margin_validation") or {}).get("quality_status", "not_evaluated"),
+            "home_goal_bands": ((artifact_row.metrics or {}).get("home_goal_validation") or {}).get("quality_status", "not_evaluated"),
+            "away_goal_bands": ((artifact_row.metrics or {}).get("away_goal_validation") or {}).get("quality_status", "not_evaluated"),
+            "goal_totals": ((artifact_row.metrics or {}).get("total_goal_validation") or {}).get("quality_status", "not_evaluated"),
+        },
         "trained_through": artifact.get("trained_through"),
         "feature_values": dict(zip(["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"], features)),
         "prediction_scope": "league-isolated historical multi-market baseline: 1X2, goal-margin handicap, exact-score bands and totals; exact score joint distribution assumes independent home/away goal marginals; HT/FT only when at least 100 verified period-score records exist; current injuries, official lineups, market odds, weather, corners and set-piece events are not model inputs",
