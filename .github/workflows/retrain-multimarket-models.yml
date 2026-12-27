@@ -86,4 +86,3 @@ jobs:
           fi
           echo "Training completed but at least one model artifact failed freshness or quality checks."
           exit 1
-          exit 1
