@@ -215,7 +215,7 @@ async def _run_league(league: str) -> bool:
     ][:MAX_HISTORY_PER_LEAGUE]
 
     if not pending:
-        _schedule_offsets[league] = page_start + returned_count
+        _schedule_offsets[offset_key] = page_start + returned_count
         await _skip(league, "historical_summary_sample", "All completed matches on this schedule page are audited; advancing pagination offset.")
         return True
 
@@ -259,7 +259,7 @@ async def _run_league(league: str) -> bool:
             "validation_scope": "official completed-match summary normalized, audited in PostgreSQL, and model retraining attempted only when evidence and sample thresholds pass",
         }
     if page_complete:
-        _schedule_offsets[league] = page_start + returned_count
+        _schedule_offsets[offset_key] = page_start + returned_count
     return True
 
 async def _automatic_runner() -> None:
