@@ -13,7 +13,7 @@ def test_automatic_validation_status_is_read_only():
     assert response.status_code == 200
     body = response.json()
     assert body["enabled"] is True
-    assert body["total"] == 28  # seven catalogs + seven schedules + up to 14 history summaries
+    assert body["total"] == 14  # seven current-season schedules + seven half-time summary backfills
     assert isinstance(body["results"], list)
 
 
@@ -418,3 +418,31 @@ def test_backfill_skips_events_already_checked_without_period_coverage(monkeypat
     monkeypatch.setattr(automatic, "_invoke", no_call)
     result = asyncio.run(automatic._backfill_half_time_history("EPL", object()))
     assert result["status"] == "no_missing_half_time_candidate"
+
+
+
+def test_scheduled_enrichment_selects_at_most_one_fixture_globally(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    import app.providers.sportradar_batch as automatic
+
+    now = datetime.now(timezone.utc)
+    rows = [
+        SimpleNamespace(
+            id=index + 1,
+            league_key=league,
+            kickoff_utc=now + timedelta(hours=index + 1),
+            provider_match_id=f"sr:sport_event:{1000 + index}",
+            home_team=f"Home {league}",
+            away_team=f"Away {league}",
+        )
+        for index, league in enumerate(automatic.AUTO_LEAGUES)
+    ]
+    class FakeSession:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def scalars(self, statement): return rows
+    monkeypatch.setattr(automatic, "SessionLocal", lambda: FakeSession())
+    selected = automatic._upcoming_enrichment_matches()
+    assert len(selected) == 1
+    assert selected[0]["league_key"] in automatic.AUTO_LEAGUES

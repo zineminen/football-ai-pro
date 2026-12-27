@@ -36,7 +36,8 @@ CYCLE_GAP_SECONDS = 24 * 60 * 60  # Budget the default 1,000-call rolling 30-day
 MISSING_KEY_RETRY_SECONDS = 5 * 60
 CHECKS_PER_LEAGUE = 1  # one schedule request; historical summaries are counted separately
 MAX_HISTORY_PER_LEAGUE = 1000  # Import every completed fixture with a score in the schedule response.
-MAX_SUMMARY_FALLBACK_PER_LEAGUE = 2  # Cap extra per-event summary requests per league and daily pass.
+MAX_SUMMARY_FALLBACK_PER_LEAGUE = 0  # Skip incomplete schedule scores and retry on the next daily pass.
+MAX_HALFTIME_BACKFILL_PER_LEAGUE = 1  # One summary request per league per daily pass, bounded by the trial quota.
 MAX_UPCOMING_PREDICTIONS_PER_LEAGUE = 3  # Bound daily model runs without extra provider requests.
 _last_upstream_request_at = 0.0
 _season_catalogs: dict[str, list[str]] = {}
@@ -47,7 +48,7 @@ _state: dict[str, Any] = {
     "status": "starting",
     "enabled": True,
     "completed": 0,
-    "total": len(AUTO_LEAGUES) * (2 + MAX_SUMMARY_FALLBACK_PER_LEAGUE),
+    "total": len(AUTO_LEAGUES) * 2,
     "current": None,
     "results": [],
     "historical_results": [],
@@ -543,46 +544,31 @@ async def _backfill_half_time_history(league: str, client: SportradarClient) -> 
     }
 
 async def _run_league(league: str) -> bool:
-    """Backfill verified completed matches; skip repeated entitlement probes."""
+    """Refresh the current season and independently backfill one audited half-time sample."""
     client = SportradarClient()
-    if league not in _season_catalogs:
-        catalog = await _invoke(
-            league,
-            "season_catalog",
-            lambda: client.fetch_competition_seasons(TARGETS[league]["competition_id"]),
-        )
-        discovered = []
-        if isinstance(catalog, dict):
-            seasons = catalog.get("seasons") or []
-            seasons = sorted(
-                (item for item in seasons if isinstance(item, dict) and isinstance(item.get("id"), str)
-                 and item["id"].startswith("sr:season:")),
-                key=lambda item: str(item.get("start_date") or ""), reverse=True,
-            )
-            discovered = [item["id"] for item in seasons]
-        current_id = TARGETS[league]["season_id"]
-        if current_id not in discovered:
-            discovered.insert(0, current_id)
-        _season_catalogs[league] = discovered or [current_id]
+    try:
+        half_time_backfill = await _backfill_half_time_history(league, client)
         print(
-            f"historical_season_catalog league={league} "
-            f"seasons={len(_season_catalogs[league])} "
-            f"ids={','.join(_season_catalogs[league])}",
+            f"historical_half_time_backfill league={league} status={half_time_backfill.get('status')} "
+            f"event_id={half_time_backfill.get('event_id')}",
             flush=True,
         )
-    season_ids = _season_catalogs[league]
-    pinned_season = _pinned_seasons.get(league)
-    if pinned_season in season_ids:
-        season_id = pinned_season
-    else:
-        # Combine a restart-safe UTC daily slot with the in-process cursor.
-        # Daily GitHub Actions runs therefore advance through catalog seasons,
-        # while multi-pass in-process collection can still visit consecutive seasons.
-        daily_slot = _season_rotation_index(len(season_ids))
-        season_index = (daily_slot + _season_cursors[league]) % len(season_ids)
-        season_id = season_ids[season_index]
-        _season_cursors[league] = (_season_cursors[league] + 1) % len(season_ids)
-    _pinned_seasons[league] = season_id
+        _state["historical_results"].append({
+            "league_key": league,
+            "status": half_time_backfill.get("status"),
+            "half_time_backfill": half_time_backfill,
+        })
+    except Exception as exc:
+        logger.exception("historical_half_time_backfill_failed league=%s", league)
+        half_time_backfill = {"status": "backfill_failed", "error": type(exc).__name__}
+        _state["historical_results"].append({
+            "league_key": league, "status": "backfill_failed",
+            "half_time_backfill": half_time_backfill,
+        })
+
+    # Older verified seasons remain in the audited dataset. New collection focuses
+    # on the active season to reserve trial API calls for period-score backfill.
+    season_id = TARGETS[league]["season_id"]
     offset_key = (league, season_id)
     page_start = _schedule_offsets.get(offset_key, 0)
     schedule = await _invoke(
@@ -670,25 +656,13 @@ async def _run_league(league: str) -> bool:
             }
             evidence_source = "official_season_schedule_with_final_score"
         else:
-            if summary_fallback_count >= MAX_SUMMARY_FALLBACK_PER_LEAGUE:
-                page_complete = False
-                break
-            summary_fallback_count += 1
-            summary = await _invoke(
-                league,
-                "historical_summary_sample",
-                lambda event_id=event_id: client._get_json(f"sport_events/{event_id}/summary"),
-            )
-            if summary is None:
-                page_complete = False
-                _state["historical_results"].append({
-                    "league_key": league, "event_id": event_id, "status": "fetch_failed",
-                })
-                if _state["last_error"] and _state["last_error"].get("category") == "authentication_or_entitlement":
-                    return False
-                continue
-            evidence_payload = summary
-            evidence_source = "official_event_summary"
+            # Do not spend an extra Summary call when the schedule omits the final score.
+            # The next daily schedule pass can pick up the official score once available.
+            _state["historical_results"].append({
+                "league_key": league, "event_id": event_id,
+                "status": "skipped_missing_final_score",
+            })
+            continue
 
         try:
             ingestion = await asyncio.to_thread(_persist_history, league, event_id, evidence_payload)
@@ -712,21 +686,6 @@ async def _run_league(league: str) -> bool:
             "historical_ingestion": ingestion,
             "validation_scope": "official completed fixture and score evidence normalized and audited in PostgreSQL; model fitting is deferred until the league batch ends",
         }
-    # Backfill period scores separately: schedule rows may have full-time scores but omit halves.
-    try:
-        half_time_backfill = await _backfill_half_time_history(league, client)
-        _state["historical_results"].append({
-            "league_key": league,
-            "status": half_time_backfill.get("status"),
-            "half_time_backfill": half_time_backfill,
-        })
-    except Exception as exc:
-        half_time_backfill = {"status": "backfill_failed", "error": type(exc).__name__}
-        _state["historical_results"].append({
-            "league_key": league, "status": "backfill_failed",
-            "half_time_backfill": half_time_backfill,
-        })
-
     # Always evaluate the league's existing verified dataset. A page may
     # contain only already-imported rows, but the model may never have been
     # trained after those rows were first persisted.
@@ -1001,7 +960,7 @@ async def run_match_data_enrichment(match_id: int, x_collection_token: str | Non
 
 
 def _upcoming_enrichment_matches(hours: int = 48) -> list[dict[str, Any]]:
-    """Choose at most one nearest verified adult fixture per league in the next 48h."""
+    """Choose one verified adult fixture globally, rotating the league each UTC day."""
     now = datetime.now(timezone.utc)
     until = now + timedelta(hours=hours)
     with SessionLocal() as db:
@@ -1029,12 +988,19 @@ def _upcoming_enrichment_matches(hours: int = 48) -> list[dict[str, Any]]:
                 "away_team": row.away_team,
                 "kickoff_utc": row.kickoff_utc.isoformat(),
             }
-        return list(chosen.values())
+        if not chosen:
+            return []
+        rotation_start = datetime.now(timezone.utc).date().toordinal() % len(AUTO_LEAGUES)
+        rotation = AUTO_LEAGUES[rotation_start:] + AUTO_LEAGUES[:rotation_start]
+        for league in rotation:
+            if league in chosen:
+                return [chosen[league]]
+        return []
 
 
 @router.post("/v1/providers/sportradar/enrichment/run")
 async def run_upcoming_match_enrichment(x_collection_token: str | None = Header(default=None)):
-    """Quota-bounded enrichment: nearest upcoming fixture per league, only within 48 hours."""
+    """Quota-bounded enrichment: one rotating league fixture per daily run, within 48 hours."""
     expected_token = settings.sportradar_test_token
     if not expected_token:
         raise HTTPException(status_code=503, detail={"status": "not_configured", "message": "SPORTRADAR_TEST_TOKEN is not configured."})
@@ -1109,7 +1075,7 @@ async def run_upcoming_match_enrichment(x_collection_token: str | None = Header(
         "fixtures_enriched": fixtures_enriched,
         "snapshots_created": snapshots_created,
         "results": results,
-        "provider_request_budget": "At most 3 requests per selected league fixture; only leagues with a verified adult fixture in the next 48 hours are queried.",
+        "provider_request_budget": "At most 3 provider requests per run; one rotating league fixture is selected per daily run.",
         "prediction_scope": "Enrichment snapshots are audit-only until a separate validation gate and model feature integration are implemented.",
     }
 
