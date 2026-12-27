@@ -39,5 +39,6 @@ def test_automatic_validation_runner_targets_seven_adult_leagues():
     ]
     assert automatic.CHECKS_PER_LEAGUE == 1
     assert 1.0 <= automatic.REQUEST_GAP_SECONDS < 2.0  # Sportradar trial default is 1 QPS
-    assert automatic.MAX_HISTORY_PER_LEAGUE == 2
+    assert automatic.MAX_HISTORY_PER_LEAGUE == 1000
+    assert automatic.MAX_SUMMARY_FALLBACK_PER_LEAGUE == 2
     assert automatic.CYCLE_GAP_SECONDS >= 24 * 60 * 60
