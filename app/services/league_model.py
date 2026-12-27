@@ -504,7 +504,7 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
         "validation_metrics": artifact_row.metrics,
         "trained_through": artifact.get("trained_through"),
         "feature_values": dict(zip(["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"], features)),
-        "prediction_scope": "trained historical 1X2 baseline only; current injuries, lineups, odds, weather and match-specific live inputs are not incorporated",
+        "prediction_scope": "league-isolated historical multi-market baseline: 1X2, goal-margin handicap, exact-score bands and totals; exact score joint distribution assumes independent home/away goal marginals; HT/FT only when at least 100 verified period-score records exist; current injuries, official lineups, market odds, weather, corners and set-piece events are not model inputs",
     }
 
 
