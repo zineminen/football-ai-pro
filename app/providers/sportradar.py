@@ -203,13 +203,15 @@ class SportradarClient:
             })
         return {"competition_id": competition_id, "season_count": len(safe_seasons), "seasons": safe_seasons}
 
-    async def fetch_season_schedule(self, season_id: str, limit: int = 10) -> dict[str, Any]:
+    async def fetch_season_schedule(self, season_id: str, limit: int = 10, start: int = 0) -> dict[str, Any]:
         """Read a bounded sample of one season's schedule; never fetch an unbounded feed."""
         if not season_id.startswith("sr:season:") or not season_id.removeprefix("sr:season:").isdigit():
             raise ValueError("Invalid Sportradar season ID.")
         if not 1 <= limit <= 1000:
             raise ValueError("Schedule limit must be between 1 and 1000.")
-        payload = await self._get_json(f"seasons/{season_id}/schedules", params={"limit": limit, "start": 0})
+        if start < 0:
+            raise ValueError("Schedule start offset cannot be negative.")
+        payload = await self._get_json(f"seasons/{season_id}/schedules", params={"limit": limit, "start": start})
         schedules = payload.get("schedules")
         if not isinstance(schedules, list) or any(not isinstance(item, dict) for item in schedules):
             raise SportradarAPIError("schema", "Sportradar season schedule response was malformed.", 200)
@@ -238,6 +240,8 @@ class SportradarClient:
             })
         return {
             "season_id": season_id,
+            "start": start,
+            "limit": limit,
             "generated_at": payload.get("generated_at"),
             "returned_match_count": len(safe_matches),
             "matches": safe_matches,
