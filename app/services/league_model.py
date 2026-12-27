@@ -191,6 +191,15 @@ def _build_rows(records: list[HistoricalMatchRecord]) -> tuple[list[tuple[list[f
     return rows, ratings, {key: [[p, gd] for p, gd in values[-5:]] for key, values in form.items()}, teams
 
 
+def _has_half_time_record(record: HistoricalMatchRecord) -> bool:
+    raw = record.raw_record if isinstance(record.raw_record, dict) else {}
+    home, away = raw.get("half_time_home_score"), raw.get("half_time_away_score")
+    return (
+        isinstance(home, int) and not isinstance(home, bool) and home >= 0
+        and isinstance(away, int) and not isinstance(away, bool) and away >= 0
+    )
+
+
 def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     key = league_key.upper()
     league = get_league(key)
@@ -207,6 +216,27 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         )
         .order_by(HistoricalMatchRecord.kickoff_utc.asc(), HistoricalMatchRecord.id.asc())
     ))
+
+    # Keep the append-only audit trail, but use one training row per provider event.
+    # Prefer the richest verified revision (with period scores); otherwise keep latest revision.
+    deduplicated: dict[str, HistoricalMatchRecord] = {}
+    for record in records:
+        event_key = record.provider_match_id or f"row:{record.id}"
+        previous = deduplicated.get(event_key)
+        if previous is None:
+            deduplicated[event_key] = record
+            continue
+        current_rich = int(_has_half_time_record(record))
+        previous_rich = int(_has_half_time_record(previous))
+        current_time = record.imported_at or record.observed_at
+        previous_time = previous.imported_at or previous.observed_at
+        if current_rich > previous_rich or (current_rich == previous_rich and current_time > previous_time):
+            deduplicated[event_key] = record
+    records = sorted(
+        deduplicated.values(),
+        key=lambda item: (item.kickoff_utc or datetime.min.replace(tzinfo=timezone.utc), item.id),
+    )
+
     rows, ratings, form, teams = _build_rows(records)
     valid_records = [
         record for record in records
