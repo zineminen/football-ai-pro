@@ -249,6 +249,86 @@ class SportradarClient:
             "matches": safe_matches,
         }
 
+    async def fetch_season_missing_players(self, season_id: str) -> dict[str, Any]:
+        """Retrieve season-level unavailable players; absence is not inferred from errors."""
+        if not season_id.startswith("sr:season:") or not season_id.removeprefix("sr:season:").isdigit():
+            raise ValueError("Invalid Sportradar season ID.")
+        payload = await self._get_json(f"seasons/{season_id}/missing_players")
+        rows = payload.get("missing_players")
+        if rows is None:
+            rows = payload.get("competitors")
+        if not isinstance(rows, list):
+            raise SportradarAPIError("schema", "Missing players response did not contain a recognized list.", 200)
+        return {
+            "status": "accessible",
+            "provider": "sportradar",
+            "season_id": season_id,
+            "generated_at": payload.get("generated_at"),
+            "missing_players": rows,
+            "record_count": len(rows),
+        }
+
+    async def fetch_event_lineups(self, sport_event_id: str) -> dict[str, Any]:
+        """Retrieve event lineup data without assuming that an accessible feed is confirmed."""
+        if not isinstance(sport_event_id, str) or not sport_event_id.startswith("sr:sport_event:") or not sport_event_id.removeprefix("sr:sport_event:").isdigit():
+            raise ValueError("Invalid Sportradar sport event ID.")
+        payload = await self._get_json(f"sport_events/{sport_event_id}/lineups")
+        return {
+            "status": "accessible",
+            "provider": "sportradar",
+            "sport_event_id": sport_event_id,
+            "generated_at": payload.get("generated_at"),
+            "lineups": payload.get("lineups", payload),
+            "lineups_confirmed": payload.get("confirmed", payload.get("lineups_confirmed")),
+            "data": payload,
+        }
+
+    async def fetch_prematch_odds(self, sport_event_id: str) -> dict[str, Any]:
+        """Read Odds Comparison Prematch v2; this product may be unlicensed on a Soccer key."""
+        if not isinstance(sport_event_id, str) or not sport_event_id.startswith("sr:sport_event:") or not sport_event_id.removeprefix("sr:sport_event:").isdigit():
+            raise ValueError("Invalid Sportradar sport event ID.")
+        api_key = getattr(settings, "sportradar_odds_api_key", None) or self._api_key
+        if not api_key or not api_key.strip():
+            raise ProviderNotConfigured("SPORTRADAR_ODDS_API_KEY or SPORTRADAR_API_KEY is not configured.")
+        url = f"https://api.sportradar.com/oddscomparison-prematch/{self.access_level}/v2/en/sport_events/{sport_event_id}/sport_event_markets.json"
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(self.timeout_seconds, connect=min(5.0, self.timeout_seconds)),
+                transport=self._transport,
+                follow_redirects=False,
+            ) as client:
+                response = await client.get(url, headers={"accept": "application/json", "x-api-key": api_key.strip()})
+        except httpx.TimeoutException:
+            raise SportradarAPIError("timeout", "Sportradar Odds Comparison request timed out.") from None
+        except httpx.RequestError:
+            raise SportradarAPIError("network", "Could not reach Sportradar Odds Comparison API.") from None
+        status = response.status_code
+        if status in {401, 403}:
+            raise SportradarAPIError("authentication_or_entitlement", "Odds Comparison rejected the key or this product is not enabled.", status)
+        if status == 404:
+            raise SportradarAPIError("endpoint", "Odds Comparison event markets endpoint was not found.", status)
+        if status == 429:
+            raise SportradarAPIError("rate_limit", "Odds Comparison request quota/rate limit reached.", status)
+        if status >= 500:
+            raise SportradarAPIError("upstream", "Odds Comparison service returned a server error.", status)
+        if status < 200 or status >= 300:
+            raise SportradarAPIError("http", f"Odds Comparison returned HTTP {status}.", status)
+        try:
+            payload = response.json()
+        except ValueError:
+            raise SportradarAPIError("invalid_json", "Odds Comparison returned invalid JSON.", status) from None
+        if not isinstance(payload, dict) or not isinstance(payload.get("markets"), list):
+            raise SportradarAPIError("schema", "Odds Comparison response did not contain a markets list.", status)
+        return {
+            "status": "accessible",
+            "provider": "sportradar_odds_comparison",
+            "sport_event_id": sport_event_id,
+            "generated_at": payload.get("generated_at"),
+            "market_count": len(payload["markets"]),
+            "markets": payload["markets"],
+            "sport_event": payload.get("sport_event"),
+        }
+
     async def fetch_match_data(self, sport_event_id: str) -> dict[str, Any]:
         """Fetch event summary and lineup feeds independently.
 
