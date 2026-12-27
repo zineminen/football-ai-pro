@@ -21,7 +21,7 @@ jobs:
       - name: Wait for latest Render API deployment
         shell: bash
         run: |
-          expected_revision="fapro-3.10-multimarket-r9"
+          expected_revision="fapro-3.10-multimarket-r10"
           for attempt in {1..32}; do
             code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
             echo "Retraining route HTTP: $code"
@@ -55,7 +55,7 @@ jobs:
             status_code=$(curl -sS -o status.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
             echo "Training status HTTP: $status_code"
             cat status.json || true
-            if [ "$status_code" = "200" ] && python -c 'import json,sys; d=json.load(open("status.json")); sys.exit(0 if d.get("status") == "completed" and d.get("multi_market_ready_leagues") == d.get("total_leagues") else 1)'; then exit 0; fi
+            if [ "$status_code" = "200" ] && python -c 'import json,sys; d=json.load(open("status.json")); sys.exit(0 if d.get("status") == "completed" and d.get("multi_market_ready_leagues") == d.get("total_leagues") and d.get("quality_ready_leagues") == d.get("total_leagues") and not d.get("training_errors") else 1)'; then exit 0; fi
             if [ "$status_code" = "200" ] && python -c 'import json,sys; d=json.load(open("status.json")); sys.exit(0 if d.get("status") == "partial" else 1)'; then
               echo "At least one league model could not be trained."
               exit 1
