@@ -15,19 +15,23 @@ concurrency:
 jobs:
   retrain:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Wait for latest Render API deployment
         shell: bash
         run: |
-          for attempt in {1..24}; do
+          expected_revision="fapro-3.10-multimarket-r5"
+          for attempt in {1..32}; do
             code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
             echo "Retraining route HTTP: $code"
             cat readiness.json || true
-            if [ "$code" = "200" ] && grep -q "\"deployment_revision\": \"fapro-3.10-multimarket-r4\"" readiness.json; then exit 0; fi
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("deployment_revision") == sys.argv[1] else 1)' "$expected_revision"; then
+              echo "Verified deployed revision: $expected_revision"
+              exit 0
+            fi
             sleep 15
           done
-          echo "Render API did not become healthy."
+          echo "Render API did not expose the expected deployment revision: $expected_revision"
           exit 1
       - name: Retrain all league models without provider API calls
         env:
@@ -46,16 +50,16 @@ jobs:
           echo "Start HTTP status: $code"
           cat response.json || true
           if [ "$code" != "202" ]; then exit 1; fi
-          for attempt in {1..48}; do
+          for attempt in {1..64}; do
             status_code=$(curl -sS -o status.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
             echo "Training status HTTP: $status_code"
             cat status.json || true
-            if [ "$status_code" = "200" ] && grep -q "\"status\": \"completed\"" status.json; then exit 0; fi
-            if [ "$status_code" = "200" ] && grep -q "\"status\": \"partial\"" status.json; then
+            if [ "$status_code" = "200" ] && python -c 'import json,sys; d=json.load(open("status.json")); sys.exit(0 if d.get("status") == "completed" and d.get("multi_market_ready_leagues") == d.get("total_leagues") else 1)'; then exit 0; fi
+            if [ "$status_code" = "200" ] && python -c 'import json,sys; d=json.load(open("status.json")); sys.exit(0 if d.get("status") == "partial" else 1)'; then
               echo "At least one league model could not be trained."
               exit 1
             fi
             sleep 15
           done
-          echo "Multi-market retraining did not complete within 12 minutes."
+          echo "Multi-market retraining did not complete within 16 minutes."
           exit 1
