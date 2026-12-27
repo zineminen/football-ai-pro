@@ -13,9 +13,14 @@ from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from fastapi import APIRouter, Depends
+
+from app.database import get_db
 
 from app.models import DataSnapshot, Match, ModelRun
 from app.models_history import HistoricalMatchRecord
+
+router = APIRouter()
 
 OUTCOMES = ("home_win", "draw", "away_win")
 MARKET_KEYS = ("home", "draw", "away")
@@ -312,3 +317,9 @@ def collect_paired_observations(db: Session) -> dict[str, Any]:
             "production_effect": "none; feature remains disabled",
         },
     }
+
+
+@router.get("/v1/research/odds-fusion/report")
+def odds_fusion_research_report(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Read-only report; does not mutate artifacts or production prediction behavior."""
+    return collect_paired_observations(db)
