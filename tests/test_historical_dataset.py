@@ -66,9 +66,11 @@ def test_quarantines_conflicting_duplicate_match_records():
     )
 
 
-def test_keeps_identical_duplicate_records_out_of_conflict_quarantine():
+def test_quarantines_identical_duplicate_records_to_prevent_double_counting():
     results = validate_historical_batch([valid_record(), valid_record()])
-    assert all(item["status"] == "accepted" for item in results)
+    assert results[0]["status"] == "accepted"
+    assert results[1]["status"] == "quarantined"
+    assert "duplicate_match_record" in results[1]["reasons"]
 
 
 def test_keeps_seven_league_datasets_separate():
