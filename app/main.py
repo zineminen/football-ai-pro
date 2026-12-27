@@ -130,7 +130,8 @@ function renderPrediction(data,matchLabel){
  const scope=p.prediction_scope||data.prediction_scope||'历史数据基线模型；未纳入本场实时伤停、首发、赔率及天气';
  const score=p.score_prediction||{},totals=p.totals_prediction||{},modules=p.market_module_status||{};
  const moduleLabel={trained:'已训练',completed:'本次已计算',needs_retraining:'等待该联赛重新训练',unavailable:'暂不可用',unavailable_no_verified_half_time_history:'缺少经核验半场比分历史',unavailable_no_verified_corner_history:'缺少经核验角球历史',unavailable_no_verified_set_piece_history:'缺少经核验定位球历史',audit_only_not_model_input:'仅记录，不作为模型输入',not_in_model_inputs:'尚未纳入模型输入'};
- const moduleRows=Object.entries(modules).map(([k,v])=>'<div class="metric"><b>'+esc(k)+'</b><strong>'+esc(moduleLabel[v]||v)+'</strong></div>').join('');
+ const moduleName={one_x_two:'胜平负',handicap_1x2:'让球胜平负',exact_score:'比分',goal_totals:'大小球',half_time_full_time:'半全场',corners:'角球',set_pieces:'定位球',live_odds:'实时赔率',lineups_injuries:'首发与伤停'};
+ const moduleRows=Object.entries(modules).map(([k,v])=>'<div class="metric"><b>'+esc(moduleName[k]||k)+'</b><strong>'+esc(moduleLabel[v]||v)+'</strong></div>').join('');
  const scoreRows=(score.top_scorelines||[]).map(s=>'<div class="metric"><b>'+esc(s.home_goals)+':'+esc(s.away_goals)+'</b><strong>'+pct(s.probability)+'</strong></div>').join('');
  const totalDist=totals.distribution||{};
  const totalRows=Object.entries(totalDist).map(([k,v])=>'<div class="metric"><b>总进球 '+esc(k)+'</b><strong>'+pct(v)+'</strong></div>').join('');
