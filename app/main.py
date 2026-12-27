@@ -642,6 +642,85 @@ async def sync_match_fixture(match_id: int, db: Session = Depends(get_db)):
         # Persist event feeds separately as partial, unverified evidence.
         # Feed access alone must never satisfy the prediction quality gate.
         match_feeds = await client.fetch_match_data(fixture["sport_event_id"])
+
+        # Build a usable, explicitly limited 1X2 baseline snapshot from
+        # verified same-league results and exact provider team IDs.
+        history_rows = (
+            db.query(HistoricalMatchRecord)
+            .filter(
+                HistoricalMatchRecord.league_key == match.league_key,
+                HistoricalMatchRecord.validation_status == "accepted",
+                HistoricalMatchRecord.evidence_status.in_(["official_confirmed", "user_screenshot_confirmed"]),
+                HistoricalMatchRecord.match_status.in_(["closed", "ended", "finished"]),
+            )
+            .order_by(HistoricalMatchRecord.kickoff_utc.desc(), HistoricalMatchRecord.id.desc())
+            .limit(1500)
+            .all()
+        )
+        form_sections = {}
+        team_statistics = {}
+        for team_id in (fixture["home_team_id"], fixture["away_team_id"]):
+            team_rows = []
+            for row in history_rows:
+                if row.home_team_id == team_id:
+                    team_rows.append({
+                        "points": 3 if row.home_score > row.away_score else 1 if row.home_score == row.away_score else 0,
+                        "goals_for": row.home_score, "goals_against": row.away_score,
+                    })
+                elif row.away_team_id == team_id:
+                    team_rows.append({
+                        "points": 3 if row.away_score > row.home_score else 1 if row.home_score == row.away_score else 0,
+                        "goals_for": row.away_score, "goals_against": row.home_score,
+                    })
+                if len(team_rows) == 5:
+                    break
+            if len(team_rows) < 3:
+                form_sections = {}
+                break
+            form_sections[team_id] = {
+                "matches": len(team_rows),
+                "points": sum(x["points"] for x in team_rows),
+                "goals_for": sum(x["goals_for"] for x in team_rows),
+                "goals_against": sum(x["goals_against"] for x in team_rows),
+                "source": "verified_same_league_historical_match_records",
+            }
+            team_statistics[team_id] = {
+                "last_matches": len(team_rows),
+                "average_goals_for": round(sum(x["goals_for"] for x in team_rows) / len(team_rows), 3),
+                "average_goals_against": round(sum(x["goals_against"] for x in team_rows) / len(team_rows), 3),
+                "source": "verified_same_league_historical_match_records",
+            }
+
+        if len(form_sections) == 2:
+            baseline_snapshot = DataSnapshot(
+                match_id=match.id,
+                source="Sportradar fixture plus verified same-league historical results",
+                source_status="verified",
+                captured_at=datetime.now(timezone.utc),
+                payload={
+                    "snapshot_scope": "pre_match_baseline",
+                    "observed_at": datetime.now(timezone.utc).isoformat(),
+                    "sport_event_id": fixture["sport_event_id"],
+                    "fixture": fixture,
+                    "recent_form": form_sections,
+                    "team_statistics": team_statistics,
+                    "squad_status": {
+                        "status": "not_covered",
+                        "detail": "Configured provider feed does not supply verified injury/suspension status in this workflow.",
+                    },
+                    "lineup_status": {
+                        "status": "not_yet_confirmed_or_unavailable",
+                        "feed_status": match_feeds.get("feeds", {}).get("lineups", {}).get("status"),
+                        "detail": "No confirmed starting XI is asserted by this baseline.",
+                    },
+                    "verified_sections": ["fixture", "recent_form", "team_statistics"],
+                    "prediction_scope": "limited_1x2_historical_baseline",
+                    "limitations": ["injuries_not_verified", "lineups_not_confirmed", "odds_not_included"],
+                },
+                notes="Limited 1X2 baseline only. Explicitly excludes unverified squad and lineup information.",
+            )
+            db.add(baseline_snapshot)
+
         detail_snapshot = DataSnapshot(
             match_id=match.id,
             source="Sportradar Soccer v4 event summary and lineups",
