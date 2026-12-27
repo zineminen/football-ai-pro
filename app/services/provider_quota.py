@@ -12,7 +12,7 @@ from app.database import Base, SessionLocal, engine
 from app.models import ProviderRequestUsage
 
 TRIAL_WINDOW_DAYS = 30
-TRIAL_REQUEST_LIMIT = 850  # reserve 150 calls below the nominal 1,000-call trial quota
+TRIAL_REQUEST_LIMIT = 900  # reserve 100 calls below the nominal 1,000-call trial quota
 _LOCK_KEY = 731104280
 
 
