@@ -473,6 +473,10 @@ def test_backfill_half_time_appends_only_matching_official_summary(monkeypatch):
                 {"number": 2, "home_score": 1, "away_score": 1},
             ],
         },
+        "statistics": {"totals": {"competitors": [
+            {"id": "sr:competitor:1", "qualifier": "home", "statistics": {"shots_total": 12, "corner_kicks": 5}},
+            {"id": "sr:competitor:2", "qualifier": "away", "statistics": {"shots_total": 7, "corner_kicks": 2}},
+        ]}},
     }
     async def invoke(league, check_name, fn):
         assert check_name == "historical_half_time_backfill"
@@ -487,7 +491,9 @@ def test_backfill_half_time_appends_only_matching_official_summary(monkeypatch):
     assert result["status"] == "half_time_backfilled"
     assert result["half_time_home_score"] == 1
     assert result["half_time_away_score"] == 0
-    assert saved[0]["record"]["team_statistics_backfill_checked_at"]
+    assert saved[0]["record"]["team_statistics_status"] == "available"
+    assert saved[0]["record"]["team_statistics"]["home"]["shots_total"] == 12
+    assert saved[0]["record"]["team_statistics"]["away"]["corner_kicks"] == 2
     assert saved[0]["record"]["half_time_home_score"] == 1
 
 
