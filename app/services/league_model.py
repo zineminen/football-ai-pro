@@ -243,3 +243,22 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
         "feature_values": dict(zip(["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference", "home_advantage"], features)),
         "prediction_scope": "trained historical 1X2 baseline only; current injuries, lineups, odds, weather and match-specific live inputs are not incorporated",
     }
+
+
+def resolve_team_ids(db: Session, league_key: str, home_name: str, away_name: str) -> tuple[str | None, str | None]:
+    """Resolve exact team names to one provider ID each; refuse ambiguous aliases."""
+    key = league_key.upper()
+    rows = list(db.scalars(select(HistoricalMatchRecord).where(
+        HistoricalMatchRecord.league_key == key,
+        HistoricalMatchRecord.validation_status == "accepted",
+    )))
+    def resolve(name: str) -> str | None:
+        needle = " ".join(name.casefold().split())
+        matches = set()
+        for row in rows:
+            if row.home_team and " ".join(row.home_team.casefold().split()) == needle and row.home_team_id:
+                matches.add(row.home_team_id)
+            if row.away_team and " ".join(row.away_team.casefold().split()) == needle and row.away_team_id:
+                matches.add(row.away_team_id)
+        return next(iter(matches)) if len(matches) == 1 else None
+    return resolve(home_name), resolve(away_name)
