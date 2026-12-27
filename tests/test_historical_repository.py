@@ -1,0 +1,70 @@
+from sqlalchemy import create_engine, select, func
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.database import Base
+from app.models_history import HistoricalMatchRecord
+from app.services.historical_repository import persist_historical_import
+
+
+def make_result(home_score=2, away_score=1, status="accepted", reasons=None):
+    return {
+        "status": status,
+        "reasons": reasons or [],
+        "record": {
+            "league_key": "EPL",
+            "dataset_key": "epl",
+            "provider_match_id": "sr:sport_event:987",
+            "kickoff_utc": "2026-12-20T16:30:00+00:00",
+            "home_team_id": "sr:competitor:1",
+            "home_team": "Home FC",
+            "away_team_id": "sr:competitor:2",
+            "away_team": "Away FC",
+            "home_score": home_score,
+            "away_score": away_score,
+            "match_status": "closed",
+            "source": "Sportradar Soccer v4",
+            "evidence_status": "official_confirmed",
+            "observed_at": "2026-12-27T00:00:00+00:00",
+        },
+    }
+
+
+def make_session():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    return sessionmaker(bind=engine)()
+
+
+def test_historical_import_is_idempotent_and_preserves_audit_status():
+    db = make_session()
+    result = make_result()
+    first = persist_historical_import(db, [result])
+    second = persist_historical_import(db, [result])
+    count = db.scalar(select(func.count()).select_from(HistoricalMatchRecord))
+    row = db.scalar(select(HistoricalMatchRecord))
+    assert first == {"inserted": 1, "already_present": 0}
+    assert second == {"inserted": 0, "already_present": 1}
+    assert count == 1
+    assert row.validation_status == "accepted"
+    assert row.dataset_key == "epl"
+    db.close()
+
+
+def test_historical_import_keeps_changed_score_as_separate_audit_version():
+    db = make_session()
+    first = make_result()
+    corrected = make_result(home_score=0, away_score=0, status="quarantined",
+                             reasons=["conflicting_source_result"])
+    outcome = persist_historical_import(db, [first, corrected])
+    rows = list(db.scalars(select(HistoricalMatchRecord).order_by(HistoricalMatchRecord.id)))
+    assert outcome["inserted"] == 2
+    assert len(rows) == 2
+    assert rows[0].validation_status == "accepted"
+    assert rows[1].validation_status == "quarantined"
+    assert rows[1].quarantine_reasons == ["conflicting_source_result"]
+    db.close()
