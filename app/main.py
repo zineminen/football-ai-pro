@@ -75,9 +75,11 @@ def health():
     return {"status": "ok", "service": "football-ai-pro", "version": "3.10.0"}
 
 @app.get("/v1/system/status")
-def system_status():
+def system_status(db: Session = Depends(get_db)):
     sr = SportradarClient().status()
     af = ApiFootballClient().status()
+    model_states = {key: get_league_model_status(db, key) for key in LEAGUES}
+    ready_model_count = sum(1 for item in model_states.values() if item.get("model_ready"))
     return {
         "version": "3.10.0",
         "environment": settings.app_env,
@@ -91,7 +93,7 @@ def system_status():
             "state": "not_tested",
             "note": "A one-request live catalog check is available; it does not validate every league feed.",
         },
-        "prediction_engine": {"ready": False, "note": "Check /v1/models/status for per-league training readiness."},
+        "prediction_engine": {"ready": ready_model_count > 0, "ready_leagues": ready_model_count, "total_leagues": len(LEAGUES), "note": "A trained model alone is insufficient; each match also needs a verified pre-match snapshot."},
         "prediction_allowed": False,
     }
 
