@@ -20,7 +20,7 @@ from app.models_trained import LeagueModelArtifact
 MIN_TRAINING_MATCHES = 100
 MIN_TEAMS = 8
 MODEL_VERSION = "fapro-softmax-1.0"
-FEATURE_COUNT = 5
+FEATURE_COUNT = 4
 CLASS_NAMES = ["home_win", "draw", "away_win"]
 
 
@@ -43,7 +43,7 @@ def _features(home_id: str, away_id: str, ratings: dict[str, float], form: dict[
 
     hp, hg = summary(home_form)
     ap, ag = summary(away_form)
-    return [1.0, (home_rating - away_rating) / 400.0, (hp - ap) / 3.0, (hg - ag) / 3.0, 1.0]
+    return [1.0, (home_rating - away_rating) / 400.0, (hp - ap) / 3.0, (hg - ag) / 3.0]
 
 
 def _softmax(scores: list[float]) -> list[float]:
@@ -166,7 +166,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     }
     artifact = {
         "classes": CLASS_NAMES,
-        "feature_order": ["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference", "home_advantage"],
+        "feature_order": ["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"],
         "weights": weights,
         "team_ratings": ratings,
         "team_form": form,
@@ -240,7 +240,7 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
         "training_sample_count": artifact_row.sample_count,
         "validation_metrics": artifact_row.metrics,
         "trained_through": artifact.get("trained_through"),
-        "feature_values": dict(zip(["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference", "home_advantage"], features)),
+        "feature_values": dict(zip(["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"], features)),
         "prediction_scope": "trained historical 1X2 baseline only; current injuries, lineups, odds, weather and match-specific live inputs are not incorporated",
     }
 
