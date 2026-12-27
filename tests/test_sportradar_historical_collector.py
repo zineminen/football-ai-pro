@@ -1,4 +1,4 @@
-import pytest
+import asyncio
 
 from app.services.sportradar_historical_collector import collect_completed_match_samples
 
@@ -42,8 +42,7 @@ class FakeClient:
         return self.summaries[event_id]
 
 
-@pytest.mark.asyncio
-async def test_collector_reads_completed_matches_and_never_persists():
+def test_collector_reads_completed_matches_and_never_persists():
     ids = ["sr:sport_event:1", "sr:sport_event:2"]
     events = [
         {"sport_event_id": ids[0], "status": "closed", "start_time": "2026-12-20T16:30:00Z"},
@@ -57,10 +56,10 @@ async def test_collector_reads_completed_matches_and_never_persists():
     async def fake_sleep(seconds):
         delays.append(seconds)
 
-    result = await collect_completed_match_samples(
+    result = asyncio.run(collect_completed_match_samples(
         client, "EPL", "sr:season:140756", max_matches=2,
         request_gap_seconds=61, sleep=fake_sleep,
-    )
+    ))
     assert result["accepted_records"] == 2
     assert result["summaries_requested"] == 2
     assert result["persisted"] is False
@@ -71,30 +70,28 @@ async def test_collector_reads_completed_matches_and_never_persists():
     assert delays == [61]
 
 
-@pytest.mark.asyncio
-async def test_collector_quarantines_summary_event_id_mismatch():
+def test_collector_quarantines_summary_event_id_mismatch():
     event_id = "sr:sport_event:10"
     client = FakeClient(
         [{"sport_event_id": event_id, "status": "closed"}],
         {event_id: summary("sr:sport_event:11")},
     )
-    result = await collect_completed_match_samples(
+    result = asyncio.run(collect_completed_match_samples(
         client, "EPL", "sr:season:140756", request_gap_seconds=0,
-    )
+    ))
     item = result["samples"][0]["normalization"]
     assert item["status"] == "quarantined"
     assert "summary_event_id_mismatch" in item["reasons"]
 
 
-@pytest.mark.asyncio
-async def test_collector_returns_empty_when_no_completed_events():
+def test_collector_returns_empty_when_no_completed_events():
     client = FakeClient(
         [{"sport_event_id": "sr:sport_event:12", "status": "not_started"}],
         {},
     )
-    result = await collect_completed_match_samples(
+    result = asyncio.run(collect_completed_match_samples(
         client, "EPL", "sr:season:140756",
-    )
+    ))
     assert result["status"] == "no_completed_matches_in_schedule_window"
     assert result["summaries_requested"] == 0
     assert result["persisted"] is False
