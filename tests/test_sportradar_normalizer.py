@@ -165,3 +165,34 @@ def test_preserves_player_passing_stats_and_match_context_without_inventing_miss
     }
     assert record["match_context"]["referees"][0]["id"] == "sr:referee:20"
     assert "unrelated" not in record["match_context"]["venue"]
+
+
+def test_extended_statistics_merge_requires_exact_event_team_and_score_identity():
+    from app.providers.sportradar_normalizer import merge_verified_extended_summary
+
+    base = normalize_sportradar_summary("EPL", summary_payload())["record"]
+    extended = summary_payload()
+    extended["statistics"] = {"totals": {"competitors": [
+        {
+            "id": "sr:competitor:1", "qualifier": "home",
+            "statistics": {"passes_successful": 510, "passes_total": 590},
+            "players": [{
+                "id": "sr:player:11", "name": "Midfielder", "starter": True,
+                "statistics": {"passes_successful": 75, "passes_total": 84},
+            }],
+        },
+        {
+            "id": "sr:competitor:2", "qualifier": "away",
+            "statistics": {"passes_successful": 290, "passes_total": 370},
+        },
+    ]}}
+    status = merge_verified_extended_summary(base, extended)
+    assert status == "available"
+    assert base["team_statistics"]["home"]["pass_accuracy_pct"] == 86.441
+    assert base["player_statistics"]["home"][0]["statistics"]["pass_accuracy_pct"] == 89.286
+
+    conflicting = summary_payload()
+    conflicting["sport_event"]["id"] = "sr:sport_event:999"
+    before = dict(base["team_statistics"]["home"])
+    assert merge_verified_extended_summary(base, conflicting) == "identity_conflict"
+    assert base["team_statistics"]["home"] == before
