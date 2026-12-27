@@ -41,7 +41,7 @@ def test_automatic_validation_runner_targets_seven_adult_leagues():
     assert automatic.CHECKS_PER_LEAGUE == 1
     assert 1.0 <= automatic.REQUEST_GAP_SECONDS < 2.0  # Sportradar trial default is 1 QPS
     assert automatic.MAX_HISTORY_PER_LEAGUE == 1000
-    assert automatic.MAX_SUMMARY_FALLBACK_PER_LEAGUE == 2
+    assert automatic.MAX_SUMMARY_FALLBACK_PER_LEAGUE == 0
     assert automatic.CYCLE_GAP_SECONDS >= 24 * 60 * 60
 
 
@@ -441,7 +441,8 @@ def test_scheduled_enrichment_selects_at_most_one_fixture_globally(monkeypatch):
     class FakeSession:
         def __enter__(self): return self
         def __exit__(self, *args): return False
-        def scalars(self, statement): return rows
+        def scalars(self, statement):
+            return type("Rows", (), {"all": lambda self: rows})()
     monkeypatch.setattr(automatic, "SessionLocal", lambda: FakeSession())
     selected = automatic._upcoming_enrichment_matches()
     assert len(selected) == 1
