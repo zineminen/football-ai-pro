@@ -65,6 +65,20 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _season_rotation_index(season_count: int, observed_at: datetime | None = None) -> int:
+    """Choose a stable daily season slot so scheduled one-shot runs advance across history.
+
+    The previous cursor lived only in process memory. GitHub Actions invokes the
+    one-shot endpoint in a fresh process, so it repeatedly selected the newest
+    season and never backfilled older seasons. UTC day rotation survives restarts
+    without another provider request or a database migration.
+    """
+    if season_count <= 1:
+        return 0
+    day_number = (observed_at or datetime.now(timezone.utc)).astimezone(timezone.utc).date().toordinal()
+    return day_number % season_count
+
+
 def _record(league: str, check_name: str, status: str, data: Any = None) -> None:
     _state["results"].append({
         "league_key": league,
@@ -464,7 +478,11 @@ async def _run_league(league: str) -> bool:
     if pinned_season in season_ids:
         season_id = pinned_season
     else:
-        season_index = _season_cursors[league] % len(season_ids)
+        # Combine a restart-safe UTC daily slot with the in-process cursor.
+        # Daily GitHub Actions runs therefore advance through catalog seasons,
+        # while multi-pass in-process collection can still visit consecutive seasons.
+        daily_slot = _season_rotation_index(len(season_ids))
+        season_index = (daily_slot + _season_cursors[league]) % len(season_ids)
         season_id = season_ids[season_index]
         _season_cursors[league] = (_season_cursors[league] + 1) % len(season_ids)
     _pinned_seasons[league] = season_id
