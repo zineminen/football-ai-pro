@@ -52,8 +52,14 @@ def test_league_model_trains_and_returns_probabilities_from_verified_history():
     assert result["metrics"]["validation_matches"] == 24
     status = get_league_model_status(db, "EPL")
     assert status["model_ready"] is True
+    assert status["quality_status"] in {
+        "validated_better_than_prevalence_baseline",
+        "below_or_not_proven_better_than_prevalence_baseline",
+    }
+    assert "prevalence_baseline_brier_score" in status["metrics"]
     prediction = predict_from_league_model(db, "EPL", "team-1", "team-2")
     assert prediction["status"] == "completed"
+    assert prediction["model_quality"] == status["quality_status"]
     probs = prediction["probabilities"]
     assert set(probs) == {"home_win", "draw", "away_win"}
     assert abs(sum(probs.values()) - 100) < 0.1
