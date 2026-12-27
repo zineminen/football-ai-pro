@@ -58,3 +58,18 @@ def test_quarantines_unconfigured_competition():
     assert result["status"] == "quarantined"
     assert "unsupported_league" in result["reasons"]
     assert "not_confirmed_adult_competition" in result["reasons"]
+
+
+def test_normalizes_verified_first_period_scores_for_half_time_training():
+    payload = summary_payload()
+    payload["sport_event_status"]["period_scores"] = [
+        {"period_number": 1, "home_score": 1, "away_score": 0},
+        {"period_number": 2, "home_score": 1, "away_score": 1},
+    ]
+    result = normalize_sportradar_summary(
+        "EPL", payload,
+        observed_at=datetime(2026, 12, 27, tzinfo=timezone.utc),
+    )
+    assert result["status"] == "accepted"
+    assert result["record"]["half_time_home_score"] == 1
+    assert result["record"]["half_time_away_score"] == 0
