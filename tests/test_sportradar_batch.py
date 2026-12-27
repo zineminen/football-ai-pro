@@ -637,3 +637,57 @@ def test_existing_history_retrains_when_verified_sample_count_grows(monkeypatch)
     result = automatic._train_existing_league_history("EPL", "new_verified_sample")
     assert result["status"] == "trained"
     assert trained == ["EPL"]
+
+
+def test_saved_prediction_refreshes_when_model_version_changes():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from app.providers.sportradar_batch import _prediction_needs_refresh
+
+    latest_run = SimpleNamespace(
+        status="completed",
+        model_version="fapro-softmax-1.1-handicap",
+        started_at=datetime(2026, 12, 27, 9, 0, tzinfo=timezone.utc),
+    )
+    artifact = SimpleNamespace(
+        status="ready",
+        model_version="fapro-softmax-1.2-multimarket",
+        trained_at=datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc),
+    )
+    assert _prediction_needs_refresh(latest_run, artifact) is True
+
+
+def test_saved_prediction_refreshes_when_same_version_was_retrained_later():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from app.providers.sportradar_batch import _prediction_needs_refresh
+
+    latest_run = SimpleNamespace(
+        status="completed",
+        model_version="fapro-softmax-1.2-multimarket",
+        started_at=datetime(2026, 12, 27, 9, 0, tzinfo=timezone.utc),
+    )
+    artifact = SimpleNamespace(
+        status="ready",
+        model_version="fapro-softmax-1.2-multimarket",
+        trained_at=datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc),
+    )
+    assert _prediction_needs_refresh(latest_run, artifact) is True
+
+
+def test_saved_prediction_is_not_repeated_when_current_artifact_was_used():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from app.providers.sportradar_batch import _prediction_needs_refresh
+
+    latest_run = SimpleNamespace(
+        status="completed",
+        model_version="fapro-softmax-1.2-multimarket",
+        started_at=datetime(2026, 12, 27, 11, 0, tzinfo=timezone.utc),
+    )
+    artifact = SimpleNamespace(
+        status="ready",
+        model_version="fapro-softmax-1.2-multimarket",
+        trained_at=datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc),
+    )
+    assert _prediction_needs_refresh(latest_run, artifact) is False
