@@ -188,6 +188,7 @@ async def _run_league(league: str) -> bool:
         return True
 
     _state["current"] = {"league_key": league, "check": "historical_summary_sample", "schedule_start": page_start, "schedule_returned": returned_count}
+    page_complete = True
     for index, sample in enumerate(pending):
         event_id = sample["sport_event_id"]
         if index:
@@ -198,6 +199,7 @@ async def _run_league(league: str) -> bool:
             lambda event_id=event_id: client._get_json(f"sport_events/{event_id}/summary"),
         )
         if summary is None:
+            page_complete = False
             _state["historical_results"].append({
                 "league_key": league, "event_id": event_id, "status": "fetch_failed",
             })
@@ -209,6 +211,7 @@ async def _run_league(league: str) -> bool:
             ingestion = _persist_and_train(league, event_id, summary)
             history_status = ingestion["normalization_status"]
         except Exception as exc:
+            page_complete = False
             ingestion = {"event_id": event_id, "error": type(exc).__name__}
             history_status = "persistence_failed"
         _state["historical_results"].append({
@@ -225,6 +228,8 @@ async def _run_league(league: str) -> bool:
             "historical_ingestion": ingestion,
             "validation_scope": "official completed-match summary normalized, audited in PostgreSQL, and model retraining attempted only when evidence and sample thresholds pass",
         }
+    if page_complete:
+        _schedule_offsets[league] = page_start + returned_count
     return True
 
 async def _automatic_runner() -> None:
