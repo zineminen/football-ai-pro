@@ -152,3 +152,33 @@ def test_recent_baseline_snapshot_prevents_duplicate_model_runs():
         [SimpleNamespace(payload={"snapshot_scope": "partial_match_feeds"})],
         "sr:sport_event:1001",
     ) is False
+
+
+def test_collection_reuses_ready_model_when_history_is_unchanged(monkeypatch):
+    import app.providers.sportradar_batch as automatic
+
+    class ExistingArtifact:
+        model_version = "fapro-softmax-1.1-handicap"
+        sample_count = 167
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def scalar(self, statement):
+            return ExistingArtifact()
+
+    monkeypatch.setattr(automatic, "SessionLocal", lambda: FakeSession())
+
+    def unexpected_training(league):
+        raise AssertionError("unchanged verified history must not trigger model retraining")
+
+    monkeypatch.setattr(automatic, "_train_league_model_sync", unexpected_training)
+    result = automatic._train_existing_league_history("EPL", "page_already_audited")
+
+    assert result["status"] == "already_ready"
+    assert result["model_version"] == "fapro-softmax-1.1-handicap"
+    assert result["sample_count"] == 167
