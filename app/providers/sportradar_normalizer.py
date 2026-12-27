@@ -184,6 +184,76 @@ def _verified_team_statistics(payload: dict[str, Any], home_id: Any, away_id: An
             result[qualifier] = clean
     return result
 
+def merge_verified_extended_summary(
+    base_record: dict[str, Any], extended_payload: dict[str, Any]
+) -> str:
+    """Merge extended stats only when event, teams, and final score match exactly."""
+    league_key = str(base_record.get("league_key") or "")
+    normalized = normalize_sportradar_summary(league_key, extended_payload)
+    extended = normalized.get("record") or {}
+    identity_fields = (
+        "provider_match_id", "home_team_id", "away_team_id", "home_score", "away_score"
+    )
+    if normalized.get("status") != "accepted" or any(
+        extended.get(field) != base_record.get(field) for field in identity_fields
+    ):
+        return "identity_conflict"
+
+    for side, values in (extended.get("team_statistics") or {}).items():
+        if side not in {"home", "away"} or not isinstance(values, dict):
+            continue
+        base_record.setdefault("team_statistics", {}).setdefault(side, {}).update(values)
+
+    for side, players in (extended.get("player_statistics") or {}).items():
+        if side not in {"home", "away"} or not isinstance(players, list):
+            continue
+        existing = {
+            player.get("player_id"): player
+            for player in base_record.setdefault("player_statistics", {}).setdefault(side, [])
+            if isinstance(player, dict) and player.get("player_id")
+        }
+        for player in players:
+            if not isinstance(player, dict) or not player.get("player_id"):
+                continue
+            current = existing.get(player["player_id"])
+            if current is None:
+                base_record["player_statistics"][side].append(player)
+                existing[player["player_id"]] = player
+            else:
+                current.setdefault("statistics", {}).update(player.get("statistics") or {})
+                for field in ("name", "starter", "position", "preferred_foot"):
+                    if current.get(field) is None and player.get(field) is not None:
+                        current[field] = player[field]
+
+    for side, values in (base_record.get("team_statistics") or {}).items():
+        if values.get("passes_total", 0) > 0 and "passes_successful" in values:
+            values["pass_accuracy_pct"] = round(
+                min(100.0, values["passes_successful"] / values["passes_total"] * 100.0), 3
+            )
+    for players in (base_record.get("player_statistics") or {}).values():
+        for player in players:
+            values = player.get("statistics") or {}
+            if values.get("passes_total", 0) > 0 and "passes_successful" in values:
+                values["pass_accuracy_pct"] = round(
+                    min(100.0, values["passes_successful"] / values["passes_total"] * 100.0), 3
+                )
+
+    context = extended.get("match_context") or {}
+    if context:
+        base_context = base_record.setdefault("match_context", {})
+        for section, value in context.items():
+            if value and not base_context.get(section):
+                base_context[section] = value
+
+    has_extended_data = bool(
+        extended.get("team_statistics") or extended.get("player_statistics")
+    )
+    base_record["extended_statistics_status"] = (
+        "available" if has_extended_data else "no_extended_statistics_returned"
+    )
+    return base_record["extended_statistics_status"]
+
+
 # These flags are grounded in the previously checked Sportradar competition
 # catalog (gender=men for each configured competition), not inferred from clubs.
 VERIFIED_COMPETITION_METADATA = {
