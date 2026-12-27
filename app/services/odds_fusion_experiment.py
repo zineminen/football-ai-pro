@@ -216,7 +216,17 @@ def collect_paired_observations(db: Session) -> dict[str, Any]:
         if match.provider_match_id
     }
 
+    if not match_by_id:
+        return {
+            "league_reports": {league: evaluate_league([]) for league in sorted(ALLOWED_LEAGUES)},
+            "paired_observations_by_league": {league: 0 for league in sorted(ALLOWED_LEAGUES)},
+            "total_paired_observations": 0,
+            "excluded": {},
+            "methodology": {"production_effect": "none; feature remains disabled"},
+        }
+    match_ids = list(match_by_id)
     history_rows = list(db.scalars(select(HistoricalMatchRecord).where(
+        HistoricalMatchRecord.league_key.in_(ALLOWED_LEAGUES),
         HistoricalMatchRecord.validation_status == "accepted",
         HistoricalMatchRecord.evidence_status.in_(["official_confirmed", "user_screenshot_confirmed"]),
         HistoricalMatchRecord.match_status.in_(["closed", "ended", "finished"]),
@@ -233,19 +243,22 @@ def collect_paired_observations(db: Session) -> dict[str, Any]:
             outcomes[key] = record
 
     runs_by_match: dict[int, list[ModelRun]] = defaultdict(list)
-    for run in db.scalars(select(ModelRun).where(ModelRun.status == "completed")):
+    for run in db.scalars(select(ModelRun).where(
+        ModelRun.match_id.in_(match_ids), ModelRun.status == "completed"
+    )):
         if run.match_id in match_by_id:
             runs_by_match[run.match_id].append(run)
 
     odds_by_match: dict[int, list[DataSnapshot]] = defaultdict(list)
     for snapshot in db.scalars(select(DataSnapshot).where(
+        DataSnapshot.match_id.in_(match_ids),
         DataSnapshot.source == "sportradar:prematch_odds",
         DataSnapshot.source_status.in_(["accessible", "verified"]),
     )):
         if snapshot.match_id in match_by_id:
             odds_by_match[snapshot.match_id].append(snapshot)
 
-    observations: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    observations: dict[str, list[dict[str, Any]]] = defaultdict(list, {league: [] for league in ALLOWED_LEAGUES})
     exclusions = defaultdict(int)
     for match_id, match in match_by_id.items():
         if not match.provider_match_id or match.provider_match_id not in outcomes:
