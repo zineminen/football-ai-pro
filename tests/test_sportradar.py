@@ -247,3 +247,46 @@ def test_prematch_odds_accepts_nested_market_envelope():
     assert result["market_status"] == "available"
     assert result["market_count"] == 1
     assert result["markets"][0]["name"] == "1x2"
+
+
+def test_prematch_odds_calculates_per_book_no_vig_1x2_average():
+    from app.providers.sportradar import _summarize_prematch_1x2
+
+    result = _summarize_prematch_1x2([{
+        "name": "1x2",
+        "books": [
+            {"name": "Book A", "outcomes": [
+                {"type": "home", "odds_decimal": "2.0"},
+                {"type": "draw", "odds_decimal": "3.0"},
+                {"type": "away", "odds_decimal": "4.0"},
+            ]},
+            {"name": "Book B", "outcomes": [
+                {"type": "home", "odds_decimal": "2.2"},
+                {"type": "draw", "odds_decimal": "3.1"},
+                {"type": "away", "odds_decimal": "3.8"},
+            ]},
+            {"name": "consensus", "outcomes": [
+                {"type": "home", "odds_decimal": "2.0"},
+                {"type": "draw", "odds_decimal": "3.0"},
+                {"type": "away", "odds_decimal": "4.0"},
+            ]},
+        ],
+    }])
+    assert result["status"] == "calculated"
+    assert result["bookmaker_count"] == 2
+    assert result["model_input"] is False
+    assert round(result["home"] + result["draw"] + result["away"], 2) == 100.0
+
+
+def test_prematch_odds_no_vig_requires_complete_three_way_quote():
+    from app.providers.sportradar import _summarize_prematch_1x2
+
+    result = _summarize_prematch_1x2([{
+        "name": "1x2",
+        "books": [{"name": "Book A", "outcomes": [
+            {"type": "home", "odds_decimal": "2.0"},
+            {"type": "draw", "odds_decimal": "3.0"},
+        ]}],
+    }])
+    assert result["status"] == "unavailable"
+    assert result["bookmaker_count"] == 0
