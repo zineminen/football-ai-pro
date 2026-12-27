@@ -81,3 +81,26 @@ def test_production_access_level_builds_production_path():
     client = SportradarClient(api_key="test-secret", access_level="production",
                               transport=httpx.MockTransport(handler))
     assert client.access_level == "production"
+
+
+
+def test_season_schedule_uses_requested_pagination_offset():
+    def handler(request):
+        assert request.url.path == "/soccer/trial/v4/en/seasons/sr:season:140756/schedules.json"
+        assert request.url.params.get("limit") == "100"
+        assert request.url.params.get("start") == "25"
+        return httpx.Response(
+            200,
+            json={"generated_at": "2026-12-27T00:00:00Z", "schedules": []},
+            headers={"content-type": "application/json"},
+        )
+
+    client = SportradarClient(
+        api_key="test-secret",
+        access_level="trial",
+        transport=httpx.MockTransport(handler),
+    )
+    result = asyncio.run(client.fetch_season_schedule("sr:season:140756", limit=100, start=25))
+    assert result["start"] == 25
+    assert result["limit"] == 100
+    assert result["returned_match_count"] == 0
