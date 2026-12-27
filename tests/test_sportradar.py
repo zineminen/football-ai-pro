@@ -275,6 +275,9 @@ def test_prematch_odds_calculates_per_book_no_vig_1x2_average():
     assert result["status"] == "calculated"
     assert result["bookmaker_count"] == 2
     assert result["model_input"] is False
+    assert set(result["robust_median"]) == {"home", "draw", "away"}
+    assert round(sum(result["robust_median"].values()), 2) == 100.0
+    assert result["dispersion"]["home"]["range_pp"] >= 0
     assert round(result["home"] + result["draw"] + result["away"], 2) == 100.0
 
 
