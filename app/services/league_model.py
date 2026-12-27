@@ -19,9 +19,10 @@ from app.models_trained import LeagueModelArtifact
 
 MIN_TRAINING_MATCHES = 100
 MIN_TEAMS = 8
-MODEL_VERSION = "fapro-softmax-1.0"
+MODEL_VERSION = "fapro-softmax-1.1-handicap"
 FEATURE_COUNT = 4
 CLASS_NAMES = ["home_win", "draw", "away_win"]
+MARGIN_CLASS_NAMES = ["away_3plus", "away_2", "away_1", "level", "home_1", "home_2", "home_3plus"]
 
 
 def _sigmoid_expected(diff: float) -> float:
@@ -88,6 +89,52 @@ def _fit(rows: list[tuple[list[float], int]], epochs: int = 700) -> list[list[fl
     return weights
 
 
+
+def _fit_multiclass(rows: list[tuple[list[float], int]], class_count: int, epochs: int = 700) -> list[list[float]]:
+    """Fit a league-local softmax classifier for an arbitrary discrete target."""
+    weights = [[0.0] * FEATURE_COUNT for _ in range(class_count)]
+    if not rows:
+        return weights
+    learning_rate = 0.06
+    regularization = 0.002
+    for epoch in range(epochs):
+        gradients = [[0.0] * FEATURE_COUNT for _ in range(class_count)]
+        for features, label in rows:
+            probabilities = _softmax([
+                sum(w * x for w, x in zip(class_weights, features))
+                for class_weights in weights
+            ])
+            for class_index in range(class_count):
+                error = probabilities[class_index] - (1.0 if class_index == label else 0.0)
+                for j, value in enumerate(features):
+                    gradients[class_index][j] += error * value
+        rate = learning_rate / (1.0 + epoch / 250.0)
+        scale = 1.0 / len(rows)
+        for class_index in range(class_count):
+            for j in range(FEATURE_COUNT):
+                gradient = gradients[class_index][j] * scale
+                if j:
+                    gradient += regularization * weights[class_index][j]
+                weights[class_index][j] -= rate * gradient
+    return weights
+
+
+def _goal_margin_class(home_score: int, away_score: int) -> int:
+    margin = home_score - away_score
+    if margin <= -3:
+        return 0
+    if margin == -2:
+        return 1
+    if margin == -1:
+        return 2
+    if margin == 0:
+        return 3
+    if margin == 1:
+        return 4
+    if margin == 2:
+        return 5
+    return 6
+
 def _build_rows(records: list[HistoricalMatchRecord]) -> tuple[list[tuple[list[float], int]], dict[str, float], dict[str, list[list[float]]], set[str]]:
     ratings: dict[str, float] = {}
     form: dict[str, list[tuple[int, int]]] = {}
@@ -134,6 +181,15 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         .order_by(HistoricalMatchRecord.kickoff_utc.asc(), HistoricalMatchRecord.id.asc())
     ))
     rows, ratings, form, teams = _build_rows(records)
+    valid_records = [
+        record for record in records
+        if record.home_team_id and record.away_team_id
+        and record.home_score is not None and record.away_score is not None
+    ]
+    margin_rows = [
+        (features, _goal_margin_class(int(record.home_score), int(record.away_score)))
+        for (features, _), record in zip(rows, valid_records)
+    ]
     if len(rows) < MIN_TRAINING_MATCHES or len(teams) < MIN_TEAMS:
         return {
             "status": "insufficient_verified_history",
@@ -150,6 +206,21 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     split = max(1, int(len(rows) * 0.8))
     train_rows, validation_rows = rows[:split], rows[split:]
     weights = _fit(train_rows)
+    margin_train_rows = margin_rows[:split]
+    margin_validation_rows = margin_rows[split:]
+    margin_weights = _fit_multiclass(margin_train_rows, len(MARGIN_CLASS_NAMES))
+    margin_correct = 0
+    margin_brier_sum = 0.0
+    for features, label in margin_validation_rows:
+        margin_probs = _softmax([
+            sum(w * x for w, x in zip(class_weights, features))
+            for class_weights in margin_weights
+        ])
+        margin_correct += int(max(range(len(margin_probs)), key=lambda i: margin_probs[i]) == label)
+        margin_brier_sum += sum(
+            (margin_probs[i] - (1.0 if i == label else 0.0)) ** 2
+            for i in range(len(margin_probs))
+        )
     correct = 0
     brier_sum = 0.0
     for features, label in validation_rows:
@@ -162,10 +233,14 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         "validation_accuracy": correct / len(validation_rows) if validation_rows else None,
         "validation_log_loss": _log_loss(weights, validation_rows),
         "validation_brier_score": brier_sum / len(validation_rows) if validation_rows else None,
+        "goal_margin_validation_accuracy": margin_correct / len(margin_validation_rows) if margin_validation_rows else None,
+        "goal_margin_validation_brier_score": margin_brier_sum / len(margin_validation_rows) if margin_validation_rows else None,
         "temporal_split": "first 80% train, final 20% validation",
     }
     artifact = {
         "classes": CLASS_NAMES,
+        "goal_margin_classes": MARGIN_CLASS_NAMES,
+        "goal_margin_weights": margin_weights,
         "feature_order": ["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"],
         "weights": weights,
         "team_ratings": ratings,
@@ -230,8 +305,41 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
     if len(weights) != 3:
         return {"status": "blocked", "reason": "Stored model artifact is malformed."}
     probabilities = _softmax([sum(float(w) * x for w, x in zip(class_weights, features)) for class_weights in weights])
+    margin_weights = artifact.get("goal_margin_weights", [])
+    handicap_prediction = {"status": "unavailable", "reason": "The stored artifact has no trained goal-margin model."}
+    if len(margin_weights) == len(MARGIN_CLASS_NAMES):
+        margin_probs = _softmax([
+            sum(float(w) * x for w, x in zip(class_weights, features))
+            for class_weights in margin_weights
+        ])
+        # This is a model-generated scenario line, not a bookmaker handicap.
+        home_handicap = -1 if probabilities[0] >= probabilities[2] else 1
+        if home_handicap == -1:
+            home_win = sum(margin_probs[5:])
+            draw = margin_probs[4]
+            home_lose = sum(margin_probs[:4])
+        else:
+            home_win = sum(margin_probs[3:])
+            draw = margin_probs[2]
+            home_lose = sum(margin_probs[:2])
+        handicap_prediction = {
+            "status": "completed",
+            "handicap_side": "home",
+            "home_handicap": home_handicap,
+            "line_source": "model_scenario_not_market_odds",
+            "probabilities": {
+                "handicap_home_win": round(home_win * 100, 2),
+                "handicap_draw": round(draw * 100, 2),
+                "handicap_home_lose": round(home_lose * 100, 2),
+            },
+            "goal_margin_distribution": {
+                name: round(value * 100, 2)
+                for name, value in zip(MARGIN_CLASS_NAMES, margin_probs)
+            },
+        }
     return {
         "status": "completed",
+        "handicap_prediction": handicap_prediction,
         "model_version": artifact_row.model_version,
         "league_key": key,
         "home_team_id": home_team_id,
