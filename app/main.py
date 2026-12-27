@@ -654,6 +654,8 @@ async def sync_match_fixture(match_id: int, db: Session = Depends(get_db)):
                 HistoricalMatchRecord.match_status.in_(["closed", "ended", "finished"]),
                 HistoricalMatchRecord.home_score.is_not(None),
                 HistoricalMatchRecord.away_score.is_not(None),
+                HistoricalMatchRecord.kickoff_utc.is_not(None),
+                HistoricalMatchRecord.kickoff_utc < datetime.fromisoformat(fixture["kickoff_utc"].replace("Z", "+00:00")),
             )
             .order_by(HistoricalMatchRecord.kickoff_utc.desc(), HistoricalMatchRecord.id.desc())
             .limit(1500)
