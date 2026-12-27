@@ -519,22 +519,29 @@ async def _backfill_half_time_history(league: str, client: SportradarClient) -> 
             )
             .order_by(HistoricalMatchRecord.kickoff_utc.desc(), HistoricalMatchRecord.id.desc())
         ))
-    enriched_ids = {
-        row.provider_match_id for row in records
-        if _has_verified_half_time(row.raw_record)
-    }
-    checked_ids = {
-        row.provider_match_id for row in records
-        if isinstance(row.raw_record, dict) and row.raw_record.get("half_time_backfill_checked_at")
-    }
+    def raw(row: HistoricalMatchRecord) -> dict[str, Any]:
+        return row.raw_record if isinstance(row.raw_record, dict) else {}
+
+    # Reuse the same bounded summary request for both halftime and team-stat
+    # backfills. Existing halftime-complete records must remain eligible for
+    # statistics enrichment; otherwise the new normalizer would never reach
+    # most of the already-imported history.
     candidate = next((
         row for row in records
         if row.provider_match_id
-        and row.provider_match_id not in enriched_ids
-        and row.provider_match_id not in checked_ids
+        and (
+            (
+                not _has_verified_half_time(raw(row))
+                and not raw(row).get("half_time_backfill_checked_at")
+            )
+            or (
+                raw(row).get("team_statistics_status") not in {"available", "partial"}
+                and not raw(row).get("team_statistics_backfill_checked_at")
+            )
+        )
     ), None)
     if candidate is None:
-        return {"status": "no_missing_half_time_candidate"}
+        return {"status": "no_missing_history_enrichment_candidate"}
 
     event_id = candidate.provider_match_id
     summary = await _invoke(
@@ -557,28 +564,44 @@ async def _backfill_half_time_history(league: str, client: SportradarClient) -> 
     )
     if normalized.get("status") != "accepted" or not identity_matches:
         return {"status": "summary_identity_or_result_mismatch", "event_id": event_id}
-    if not _has_verified_half_time(row):
-        # Record a checked marker as a new audit revision so uncovered matches
-        # are not requested repeatedly on every daily collection pass.
+    has_half_time = _has_verified_half_time(row)
+    stats_status = row.get("team_statistics_status")
+    has_team_statistics = stats_status in {"available", "partial"}
+    if not has_half_time:
+        # Do not repeatedly request matches whose provider coverage lacks period scores.
         normalized["record"]["half_time_backfill_checked_at"] = _now()
         normalized["record"]["half_time_backfill_status"] = "period_scores_unavailable"
-        def persist_checked_revision():
-            with SessionLocal() as db:
-                return persist_historical_import(db, [normalized])
-        persistence = await asyncio.to_thread(persist_checked_revision)
-        return {
-            "status": "period_scores_unavailable",
-            "event_id": event_id,
-            "persistence": persistence,
-        }
+    if not has_team_statistics:
+        # A missing statistics block is not a zero-valued statistics record.
+        # Keep an audit marker so unsupported competitions are not polled forever.
+        normalized["record"]["team_statistics_backfill_checked_at"] = _now()
 
-    persistence = await asyncio.to_thread(_persist_history, league, event_id, summary)
+    def persist_enrichment_revision():
+        with SessionLocal() as db:
+            return persist_historical_import(db, [normalized])
+    persistence = await asyncio.to_thread(persist_enrichment_revision)
+    inserted = persistence.get("inserted", 0)
+    if has_half_time and inserted:
+        result_status = "half_time_backfilled"
+    elif has_team_statistics and inserted:
+        result_status = "team_statistics_backfilled"
+    elif not has_half_time and not has_team_statistics:
+        result_status = "period_scores_unavailable"
+    elif not has_team_statistics:
+        result_status = "team_statistics_unavailable"
+    else:
+        result_status = "audit_revision_already_present"
     return {
-        "status": "half_time_backfilled" if (persistence.get("persistence") or {}).get("inserted", 0) else "audit_revision_already_present",
+        "status": result_status,
         "event_id": event_id,
         "half_time_home_score": row.get("half_time_home_score"),
         "half_time_away_score": row.get("half_time_away_score"),
-        "persistence": persistence.get("persistence", {}),
+        "team_statistics_status": stats_status,
+        "team_statistics_fields": {
+            side: sorted(values.keys())
+            for side, values in (row.get("team_statistics") or {}).items()
+        },
+        "persistence": persistence,
     }
 
 async def _backfill_half_time_history_batch(
@@ -591,6 +614,8 @@ async def _backfill_half_time_history_batch(
     reusable_statuses = {
         "half_time_backfilled",
         "period_scores_unavailable",
+        "team_statistics_backfilled",
+        "team_statistics_unavailable",
         "audit_revision_already_present",
     }
     for _ in range(max(0, limit)):
