@@ -46,6 +46,18 @@ def test_automatic_validation_runner_targets_seven_adult_leagues():
 
 
 
+def test_historical_season_rotation_is_restart_safe_and_daily():
+    from datetime import datetime, timezone
+    import app.providers.sportradar_batch as automatic
+
+    day_one = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
+    day_two = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
+    first = automatic._season_rotation_index(3, day_one)
+    assert automatic._season_rotation_index(3, day_one) == first
+    assert automatic._season_rotation_index(3, day_two) == (first + 1) % 3
+    assert automatic._season_rotation_index(1, day_one) == 0
+
+
 def test_one_shot_collection_endpoint_rejects_invalid_token(monkeypatch):
     monkeypatch.setattr(settings, "sportradar_test_token", "expected-secret")
     monkeypatch.setattr(settings, "sportradar_api_key", "configured-provider-key")
