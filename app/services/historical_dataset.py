@@ -89,6 +89,7 @@ def validate_historical_record(record: dict[str, Any]) -> dict[str, Any]:
         "away_team": away_name,
         "home_score": home_goals,
         "away_score": away_goals,
+        "match_status": status or None,
         "source": source.strip() if isinstance(source, str) else None,
         "evidence_status": evidence or None,
         "observed_at": observed.isoformat() if observed else None,
