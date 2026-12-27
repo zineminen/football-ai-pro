@@ -21,13 +21,14 @@ jobs:
       - name: Wait for latest Render API deployment
         shell: bash
         run: |
-          expected_revision="fapro-3.10-multimarket-r14"
+          expected_revision="fapro-3.10-multimarket-r15"
+          expected_commit="$GITHUB_SHA"
           for attempt in {1..32}; do
             code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
             echo "Retraining route HTTP: $code"
             cat readiness.json || true
-            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("deployment_revision") == sys.argv[1] else 1)' "$expected_revision"; then
-              echo "Verified deployed revision: $expected_revision"
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("deployment_revision") == sys.argv[1] and d.get("deployment_commit") == sys.argv[2] else 1)' "$expected_revision" "$expected_commit"; then
+              echo "Verified deployed revision: $expected_revision commit: $expected_commit"
               exit 0
             fi
             sleep 15

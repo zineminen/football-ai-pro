@@ -1,5 +1,6 @@
 # Trigger multi-market retraining workflow after queue recovery.
 import time
+import os
 import secrets
 import logging
 from datetime import datetime, timezone
@@ -701,7 +702,8 @@ def retrain_all_models_status(db: Session = Depends(get_db)):
     )
     return {
         "deployment_ready": True,
-        "deployment_revision": "fapro-3.10-multimarket-r14",
+        "deployment_revision": "fapro-3.10-multimarket-r15",
+        "deployment_commit": os.getenv("RENDER_GIT_COMMIT"),
         "status": state,
         "target_model_version": "fapro-softmax-1.2-multimarket",
         "multi_market_ready_leagues": len(ready),
