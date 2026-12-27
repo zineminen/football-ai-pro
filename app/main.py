@@ -63,8 +63,8 @@ small{color:#aebbd0}
 <h1>Football AI Pro 3.10</h1><p>七大成年职业联赛 · 比赛输入与运行状态</p>
 <section class="card"><h2>系统状态</h2><div id="status" class="status">新版页面已加载，正在连接后端…</div><small>后端从 Render 的 SPORTRADAR_API_KEY 环境变量读取密钥；密钥不会发送到浏览器。</small><button id="srTest" type="button">测试 Sportradar 连接</button><div id="srResult" class="status" style="margin-top:10px">点击后由服务器执行一次只读连接检查。</div></section>
 <section class="card"><h2>直接运行已核验比赛</h2>
-<p><small>自动列出数据库中已有官方赛程和新鲜赛前快照的比赛。选择后直接运行当前在线模型，不必重新输入队名或重复请求 Sportradar。</small></p>
-<label>可预测比赛</label><select id="readyMatch"><option value="">正在读取已核验比赛…</option></select>
+<p><small>自动列出官方赛程已核验且赛前快照较新的比赛。列表通过仅代表基础数据门槛；运行时仍会检查联赛模型质量，未通过的比赛会被阻止，不会输出虚假概率。</small></p>
+<label>已核验比赛（运行时检查模型资格）</label><select id="readyMatch"><option value="">正在读取已核验比赛…</option></select>
 <div class="grid"><button id="readyRefresh" type="button">刷新比赛列表</button><button id="readyRun" type="button">运行在线模型</button></div>
 <div id="readyResult" class="status" style="margin-top:12px">等待加载。</div><div id="enrichmentResult" class="status" style="margin-top:12px">选择比赛后自动读取伤停、首发和盘口数据状态。</div></section>
 <section class="card"><h2>手动登记比赛（备用）</h2><form id="matchForm">
@@ -89,7 +89,7 @@ const TEAM_ZH={
 };
 function teamZh(name){const raw=String(name||'');return TEAM_ZH[raw]||raw;}
 function leagueZh(key){return LEAGUE_ZH[key]||key;}
-async function loadReadyMatches(){readyOut.textContent='正在从数据库读取已核验赛程…';readyRefresh.disabled=true;try{const data=await fetchJson('/v1/matches/ready');readySel.innerHTML='';if(!data.matches||!data.matches.length){readySel.innerHTML='<option value="">暂无符合条件的比赛</option>';readyOut.innerHTML='<b>赛程检查结果：暂时没有可运行比赛。</b><p>系统尚未找到同时满足成年赛事、官方赛程核验、近期赛前数据快照和模型门槛的比赛。请稍后刷新。</p>';return;}for(const m of data.matches){const o=document.createElement('option');o.value=m.match_id;o.textContent=leagueZh(m.league_key)+'｜'+teamZh(m.home_team)+' vs '+teamZh(m.away_team)+'｜'+new Date(m.kickoff_utc).toLocaleString();readySel.appendChild(o);}readyOut.innerHTML='<b>赛程检查成功：找到 '+esc(data.count)+' 场符合当前数据门槛的比赛。</b><p>请在上方列表选择比赛。列表显示联赛、主客队和开球时间；选中后会在这里显示所选场次。</p>';showSelectedMatch();}catch(e){readyOut.innerHTML='<b>读取比赛列表失败。</b><p>'+esc(e.message)+'</p><p>可稍后点击“刷新比赛列表”重试。</p>';}finally{readyRefresh.disabled=false;}}
+async function loadReadyMatches(){readyOut.textContent='正在从数据库读取已核验赛程…';readyRefresh.disabled=true;try{const data=await fetchJson('/v1/matches/ready');readySel.innerHTML='';if(!data.matches||!data.matches.length){readySel.innerHTML='<option value="">暂无符合条件的比赛</option>';readyOut.innerHTML='<b>赛程检查结果：暂时没有可运行比赛。</b><p>系统尚未找到同时满足成年赛事、官方赛程核验、近期赛前数据快照和模型门槛的比赛。请稍后刷新。</p>';return;}for(const m of data.matches){const o=document.createElement('option');o.value=m.match_id;o.textContent=leagueZh(m.league_key)+'｜'+teamZh(m.home_team)+' vs '+teamZh(m.away_team)+'｜'+new Date(m.kickoff_utc).toLocaleString();readySel.appendChild(o);}readyOut.innerHTML='<b>赛程检查成功：找到 '+esc(data.count)+' 场基础数据快照合格的比赛。</b><p>请在上方列表选择比赛。列表显示联赛、主客队和开球时间；选中后仍须由在线模型执行最终质量门槛检查。</p>';showSelectedMatch();}catch(e){readyOut.innerHTML='<b>读取比赛列表失败。</b><p>'+esc(e.message)+'</p><p>可稍后点击“刷新比赛列表”重试。</p>';}finally{readyRefresh.disabled=false;}}
 function showSelectedMatch(){const o=readySel.options[readySel.selectedIndex];if(o&&o.value){const existing=readyOut.innerHTML;readyOut.innerHTML=existing+'<p><b>当前选择：</b>'+esc(o.textContent)+'</p>';loadEnrichment(o.value);}}
 function esc(v){return String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function pct(v){return Number.isFinite(Number(v))?Number(v).toFixed(2)+'%':'未提供';}
@@ -904,6 +904,8 @@ def ready_matches(db: Session = Depends(get_db)):
             "snapshot_id": selected.id,
             "snapshot_captured_at": selected.captured_at.isoformat(),
             "prediction_scope": "limited_1x2_historical_baseline",
+            "data_readiness": "verified_pre_match_snapshot",
+            "prediction_eligibility": "checked_at_prediction_run",
         })
     return {"status": "ok", "count": len(ready), "matches": ready}
 
