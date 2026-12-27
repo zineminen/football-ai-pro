@@ -358,6 +358,42 @@ def test_backfill_half_time_prioritizes_newest_unchecked_match(monkeypatch):
     assert client.requested_path == "sport_events/sr:sport_event:newest/summary"
 
 
+def test_backfill_selects_half_time_complete_match_when_team_statistics_missing(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    import app.providers.sportradar_batch as automatic
+
+    candidate = SimpleNamespace(
+        provider_match_id="sr:sport_event:stats-only",
+        home_team_id="sr:competitor:1",
+        away_team_id="sr:competitor:2",
+        home_score=1,
+        away_score=0,
+        raw_record={
+            "half_time_home_score": 1,
+            "half_time_away_score": 0,
+            "team_statistics_status": "unavailable",
+        },
+    )
+    class FakeSession:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def scalars(self, statement): return [candidate]
+    monkeypatch.setattr(automatic, "SessionLocal", lambda: FakeSession())
+
+    class FakeClient:
+        async def _get_json(self, path):
+            assert path.endswith("/summary")
+            return None
+
+    async def invoke(league, check_name, fn):
+        return None
+    monkeypatch.setattr(automatic, "_invoke", invoke)
+    result = asyncio.run(automatic._backfill_half_time_history("EPL", FakeClient()))
+    assert result["status"] == "summary_fetch_failed"
+    assert result["event_id"] == "sr:sport_event:stats-only"
+
+
 def test_half_time_backfill_batch_collects_two_successes_and_stops(monkeypatch):
     import asyncio
     import app.providers.sportradar_batch as automatic
@@ -443,14 +479,16 @@ def test_backfill_half_time_appends_only_matching_official_summary(monkeypatch):
         return payload
     monkeypatch.setattr(automatic, "_invoke", invoke)
     saved = []
-    monkeypatch.setattr(automatic, "_persist_history", lambda league, event, data: saved.append(event) or {
-        "persistence": {"inserted": 1}
-    })
+    def persist(db, results):
+        saved.extend(results)
+        return {"inserted": 1, "already_present": 0}
+    monkeypatch.setattr(automatic, "persist_historical_import", persist)
     result = asyncio.run(automatic._backfill_half_time_history("EPL", object()))
     assert result["status"] == "half_time_backfilled"
     assert result["half_time_home_score"] == 1
     assert result["half_time_away_score"] == 0
-    assert saved == ["sr:sport_event:1001"]
+    assert saved[0]["record"]["team_statistics_backfill_checked_at"]
+    assert saved[0]["record"]["half_time_home_score"] == 1
 
 
 def test_backfill_half_time_rejects_final_score_mismatch(monkeypatch):
@@ -505,7 +543,10 @@ def test_backfill_skips_events_already_checked_without_period_coverage(monkeypat
         away_team_id="sr:competitor:2",
         home_score=2,
         away_score=1,
-        raw_record={"half_time_backfill_checked_at": "2026-12-27T00:00:00Z"},
+        raw_record={
+            "half_time_backfill_checked_at": "2026-12-27T00:00:00Z",
+            "team_statistics_backfill_checked_at": "2026-12-27T00:00:00Z",
+        },
     )
     class FakeSession:
         def __enter__(self): return self
