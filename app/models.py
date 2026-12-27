@@ -55,4 +55,5 @@ class SportradarSeasonCatalog(Base):
     league_key: Mapped[str] = mapped_column(String(32), primary_key=True)
     competition_id: Mapped[str] = mapped_column(String(64))
     seasons: Mapped[list] = mapped_column(JSON, default=list)
+    schedule_offsets: Mapped[dict] = mapped_column(JSON, default=dict)
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
