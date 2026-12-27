@@ -249,7 +249,49 @@ class SportradarClient:
             "matches": safe_matches,
         }
 
-    async def fetch_match_data(self, *args: Any, **kwargs: Any) -> None:
-        raise NotImplementedError(
-            "Match-feed collection and normalization are not enabled yet; do not treat catalog access as match data."
-        )
+    async def fetch_match_data(self, sport_event_id: str) -> dict[str, Any]:
+        """Fetch event summary and lineup feeds independently.
+
+        Missing or restricted feeds remain unavailable, never verified empty data.
+        This does not claim to provide injuries, odds, or confirmed lineups.
+        """
+        if (
+            not isinstance(sport_event_id, str)
+            or not sport_event_id.startswith("sr:sport_event:")
+            or not sport_event_id.removeprefix("sr:sport_event:").isdigit()
+        ):
+            raise ValueError("Invalid Sportradar sport event ID.")
+
+        observed_at = datetime.now(timezone.utc).isoformat()
+        feeds: dict[str, Any] = {}
+        for name, endpoint in (
+            ("summary", f"sport_events/{sport_event_id}/summary"),
+            ("lineups", f"sport_events/{sport_event_id}/lineups"),
+        ):
+            try:
+                payload = await self._get_json(endpoint)
+                feeds[name] = {
+                    "status": "accessible",
+                    "generated_at": payload.get("generated_at"),
+                    "data": payload,
+                }
+            except SportradarAPIError as exc:
+                feeds[name] = {
+                    "status": "unavailable",
+                    "category": exc.category,
+                    "upstream_status": exc.status_code,
+                    "message": str(exc),
+                }
+
+        accessible = [name for name, value in feeds.items() if value["status"] == "accessible"]
+        status = "complete" if len(accessible) == len(feeds) else "partial" if accessible else "unavailable"
+        return {
+            "status": status,
+            "provider": "sportradar",
+            "sport_event_id": sport_event_id,
+            "observed_at": observed_at,
+            "feeds": feeds,
+            "verified_sections": ["fixture"] + accessible,
+            "not_covered": ["recent_form", "team_statistics", "injuries", "odds"],
+            "warning": "Feed accessibility alone does not establish full pre-match prediction readiness.",
+        }
