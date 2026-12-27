@@ -24,6 +24,8 @@ from app.services.prediction import run_prediction
 from app.providers.sportradar_checks import router as sportradar_checks_router
 from app.providers.sportradar_batch import router as sportradar_batch_router
 
+logger = logging.getLogger(__name__)
+
 Base.metadata.create_all(bind=engine)
 app = FastAPI(title="Football AI Pro", version="3.10.0")
 app.include_router(sportradar_checks_router)
@@ -630,6 +632,9 @@ def model_status(db: Session = Depends(get_db)):
     }
 
 
+_model_retrain_all_errors: list[dict[str, str]] = []
+
+
 def _retrain_all_models_background():
     """Train all league artifacts in a background task, committing each league independently."""
     global _model_retrain_all_running
@@ -664,7 +669,7 @@ def retrain_all_models_status(db: Session = Depends(get_db)):
     )
     return {
         "deployment_ready": True,
-        "deployment_revision": "fapro-3.10-multimarket-r6",
+        "deployment_revision": "fapro-3.10-multimarket-r7",
         "status": state,
         "target_model_version": "fapro-softmax-1.2-multimarket",
         "multi_market_ready_leagues": len(ready),
