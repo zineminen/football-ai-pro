@@ -290,3 +290,36 @@ def test_prematch_odds_no_vig_requires_complete_three_way_quote():
     }])
     assert result["status"] == "unavailable"
     assert result["bookmaker_count"] == 0
+
+
+def test_trial_quota_guard_blocks_before_upstream_request(monkeypatch):
+    import app.providers.sportradar as provider
+
+    monkeypatch.setattr(provider, "reserve_provider_request", lambda endpoint: {
+        "allowed": False, "used": 850, "limit": 850, "remaining": 0, "window_days": 30,
+    })
+    client = SportradarClient(
+        api_key="test-secret",
+        access_level="trial",
+        transport=httpx.MockTransport(lambda request: (_ for _ in ()).throw(
+            AssertionError("upstream request must not be sent")
+        )),
+    )
+    with pytest.raises(SportradarAPIError) as exc:
+        asyncio.run(client.test_connection())
+    assert exc.value.category == "trial_quota_guard"
+    assert exc.value.status_code == 429
+
+
+def test_durable_quota_ledger_reserves_then_blocks():
+    from uuid import uuid4
+    from app.services.provider_quota import reserve_provider_request
+
+    provider = f"quota-test-{uuid4().hex}"
+    first = reserve_provider_request("test/first", provider=provider, limit=1, window_days=30)
+    second = reserve_provider_request("test/second", provider=provider, limit=1, window_days=30)
+    assert first["allowed"] is True
+    assert first["used"] == 1
+    assert first["remaining"] == 0
+    assert second["allowed"] is False
+    assert second["used"] == 1
