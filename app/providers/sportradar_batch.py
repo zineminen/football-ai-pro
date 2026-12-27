@@ -20,6 +20,7 @@ from app.config import settings
 from app.database import SessionLocal
 from app.models_history import HistoricalMatchRecord
 from app.models import Match, DataSnapshot
+from app.models_trained import LeagueModelArtifact
 from app.providers.sportradar_normalizer import normalize_sportradar_summary
 from app.services.historical_repository import persist_historical_import
 from app.services.league_model import train_league_model
@@ -139,8 +140,25 @@ def _train_league_model_sync(league: str) -> dict[str, Any]:
 
 
 def _train_existing_league_history(league: str, trigger: str) -> dict[str, Any]:
-    """Train from already-audited history even when this pass imports no new rows."""
+    """Reuse a ready artifact when this pass has no new history to train on."""
     try:
+        with SessionLocal() as db:
+            existing = db.scalar(select(LeagueModelArtifact).where(
+                LeagueModelArtifact.league_key == league,
+                LeagueModelArtifact.status == "ready",
+            ))
+        if existing is not None:
+            print(
+                f"historical_batch_training league={league} inserted=0 "
+                f"trigger={trigger} training=skipped_existing_ready_model "
+                f"model_version={existing.model_version}",
+                flush=True,
+            )
+            return {
+                "status": "already_ready",
+                "model_version": existing.model_version,
+                "sample_count": existing.sample_count,
+            }
         training = _train_league_model_sync(league)
         print(
             f"historical_batch_training league={league} inserted=0 "
