@@ -7,6 +7,8 @@ from sqlalchemy.pool import StaticPool
 from app.database import Base
 from app.models_history import HistoricalMatchRecord
 from app.services.league_model import (
+    _build_rows,
+    _walk_forward_validation,
     get_league_model_status,
     predict_from_league_model,
     train_league_model,
@@ -126,6 +128,44 @@ def test_league_model_trains_and_returns_probabilities_from_verified_history():
     assert prediction["market_module_status"]["half_time_full_time"] == "unavailable_no_verified_half_time_history"
     assert prediction["market_module_status"]["corners"] == "unavailable_no_verified_corner_history"
     db.close()
+
+
+
+
+def test_simultaneous_fixtures_share_identical_pre_match_features():
+    db = make_db()
+    kickoff = datetime(2026, 1, 1, 15, 0, tzinfo=timezone.utc)
+    common = dict(
+        league_key="EPL", dataset_key="epl", kickoff_utc=kickoff,
+        match_status="closed", source="Sportradar Soccer v4",
+        evidence_status="official_confirmed", validation_status="accepted",
+        quarantine_reasons=[], observed_at=kickoff,
+    )
+    first = HistoricalMatchRecord(
+        **common, provider_match_id="simultaneous-1",
+        home_team_id="team-a", home_team="A", away_team_id="team-b",
+        away_team="B", home_score=3, away_score=0,
+        record_fingerprint="a" * 64, raw_record={},
+    )
+    second = HistoricalMatchRecord(
+        **common, provider_match_id="simultaneous-2",
+        home_team_id="team-b", home_team="B", away_team_id="team-a",
+        away_team="A", home_score=0, away_score=2,
+        record_fingerprint="b" * 64, raw_record={},
+    )
+    rows, _, _, _ = _build_rows([first, second])
+    assert len(rows) == 2
+    assert rows[0][0] == rows[1][0]
+    db.close()
+
+
+def test_walk_forward_validation_never_splits_shared_kickoff_groups():
+    rows = [([1.0, float(i)], i % 3) for i in range(20)]
+    group_keys = [i // 2 for i in range(20)]
+    metrics = _walk_forward_validation(rows, group_keys=group_keys)
+    assert metrics["fold_count"] == 4
+    assert metrics["validation_matches"] == 8
+    assert metrics["validation_time_groups"] == 4
 
 
 def test_training_blocks_when_verified_sample_is_too_small():
