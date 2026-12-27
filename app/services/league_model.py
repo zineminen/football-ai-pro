@@ -530,6 +530,11 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
         return {"status": "blocked", "reason": "Stored model artifact is malformed."}
     probabilities = _softmax([sum(float(w) * x for w, x in zip(class_weights, features)) for class_weights in weights])
     margin_weights = artifact.get("goal_margin_weights", [])
+    handicap_quality_status = (
+        ((artifact_row.metrics or {}).get("goal_margin_validation") or {}).get(
+            "quality_status", "not_evaluated"
+        )
+    )
     handicap_prediction = {"status": "unavailable", "reason": "The stored artifact has no trained goal-margin model."}
     if len(margin_weights) == len(MARGIN_CLASS_NAMES):
         margin_probs = _softmax([
@@ -551,6 +556,12 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
             "handicap_side": "home",
             "home_handicap": home_handicap,
             "line_source": "model_scenario_not_market_odds",
+            "validation_quality": handicap_quality_status,
+            "recommendation_eligible": handicap_quality_status == "validated_better_than_prevalence_baseline",
+            "quality_warning": (
+                None if handicap_quality_status == "validated_better_than_prevalence_baseline"
+                else "该联赛让球模型尚未证明优于简单基准；概率仅供研究，不应作为可靠方向推荐。"
+            ),
             "probabilities": {
                 "handicap_home_win": round(home_win * 100, 2),
                 "handicap_draw": round(draw * 100, 2),
@@ -660,7 +671,14 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
         "half_time_full_time_prediction": htft_prediction,
         "market_module_status": {
             "one_x_two": "trained",
-            "handicap_1x2": "trained" if handicap_prediction.get("status") == "completed" else "unavailable",
+            "handicap_1x2": (
+                "trained_quality_pass"
+                if handicap_prediction.get("status") == "completed"
+                and handicap_quality_status == "validated_better_than_prevalence_baseline"
+                else "trained_quality_warning"
+                if handicap_prediction.get("status") == "completed"
+                else "unavailable"
+            ),
             "exact_score": score_prediction.get("status"),
             "goal_totals": totals_prediction.get("status"),
             "half_time_full_time": "trained" if len(htft_weights) == 9 else "unavailable_no_verified_half_time_history",

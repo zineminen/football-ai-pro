@@ -134,7 +134,7 @@ function renderPrediction(data,matchLabel){
  const validation=acc==null?'未提供':(Number(acc)*100).toFixed(2)+'%';
  const scope=p.prediction_scope||data.prediction_scope||'历史数据基线模型；未纳入本场实时伤停、首发、赔率及天气';
  const score=p.score_prediction||{},totals=p.totals_prediction||{},htft=p.half_time_full_time_prediction||{},modules=p.market_module_status||{};
- const moduleLabel={trained:'已训练',completed:'本次已计算',needs_retraining:'等待该联赛重新训练',unavailable:'暂不可用',unavailable_no_verified_half_time_history:'缺少经核验半场比分历史',unavailable_no_verified_corner_history:'缺少经核验角球历史',unavailable_no_verified_set_piece_history:'缺少经核验定位球历史',audit_only_not_model_input:'仅记录，不作为模型输入',not_in_model_inputs:'尚未纳入模型输入'};
+ const moduleLabel={trained:'已训练',trained_quality_pass:'验证通过，可作为候选方向',trained_quality_warning:'已计算但验证未通过，暂不作可靠推荐',completed:'本次已计算',needs_retraining:'等待该联赛重新训练',unavailable:'暂不可用',unavailable_no_verified_half_time_history:'缺少经核验半场比分历史',unavailable_no_verified_corner_history:'缺少经核验角球历史',unavailable_no_verified_set_piece_history:'缺少经核验定位球历史',audit_only_not_model_input:'仅记录，不作为模型输入',not_in_model_inputs:'尚未纳入模型输入'};
  const moduleName={one_x_two:'胜平负',handicap_1x2:'让球胜平负',exact_score:'比分',goal_totals:'大小球',half_time_full_time:'半全场',corners:'角球',set_pieces:'定位球',live_odds:'实时赔率',lineups_injuries:'首发与伤停'};
  const moduleRows=Object.entries(modules).map(([k,v])=>'<div class="metric"><b>'+esc(moduleName[k]||k)+'</b><strong>'+esc(moduleLabel[v]||v)+'</strong></div>').join('');
  const scoreRows=(score.top_scorelines||[]).map(s=>'<div class="metric"><b>'+esc(s.home_goals)+':'+esc(s.away_goals)+'</b><strong>'+pct(s.probability)+'</strong></div>').join('');

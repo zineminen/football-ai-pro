@@ -70,6 +70,16 @@ def test_league_model_trains_and_returns_probabilities_from_verified_history():
     handicap = prediction["handicap_prediction"]
     assert handicap["status"] == "completed"
     assert handicap["line_source"] == "model_scenario_not_market_odds"
+    assert handicap["validation_quality"] in {
+        "validated_better_than_prevalence_baseline",
+        "below_or_not_proven_better_than_prevalence_baseline",
+        "not_evaluated",
+    }
+    assert handicap["recommendation_eligible"] is (
+        handicap["validation_quality"] == "validated_better_than_prevalence_baseline"
+    )
+    if not handicap["recommendation_eligible"]:
+        assert handicap["quality_warning"]
     assert handicap["home_handicap"] in (-1, 1)
     handicap_probs = handicap["probabilities"]
     assert set(handicap_probs) == {
