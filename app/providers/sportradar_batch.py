@@ -132,11 +132,16 @@ def _already_imported_event_ids(league: str) -> set[str]:
         return set()
 
 
+def _train_league_model_sync(league: str) -> dict[str, Any]:
+    """Run synchronous database/model work outside the ASGI event loop."""
+    with SessionLocal() as db:
+        return train_league_model(db, league)
+
+
 def _train_existing_league_history(league: str, trigger: str) -> dict[str, Any]:
     """Train from already-audited history even when this pass imports no new rows."""
     try:
-        with SessionLocal() as db:
-            training = train_league_model(db, league)
+        training = _train_league_model_sync(league)
         print(
             f"historical_batch_training league={league} inserted=0 "
             f"trigger={trigger} training={training.get('status')} "
@@ -456,7 +461,7 @@ async def _run_league(league: str) -> bool:
         await _skip(league, "historical_summary_sample", "Schedule feed did not return a usable sample.")
         return True
     try:
-        upcoming_result = _persist_upcoming_predictions(league, schedule)
+        upcoming_result = await asyncio.to_thread(_persist_upcoming_predictions, league, schedule)
         _record(league, "upcoming_prediction", "accessible", upcoming_result)
     except Exception as exc:
         logger.exception("upcoming_fixture_prediction_failed league=%s", league)
@@ -477,7 +482,7 @@ async def _run_league(league: str) -> bool:
         # End of this season feed: restart from the first page on the next cycle.
         _schedule_offsets[offset_key] = 0
         _pinned_seasons.pop(league, None)
-        _train_existing_league_history(league, "empty_schedule_page")
+        await asyncio.to_thread(_train_existing_league_history, league, "empty_schedule_page")
         await _skip(league, "historical_summary_sample", "Schedule page empty; pagination reset to first page.")
         return True
 
@@ -491,11 +496,11 @@ async def _run_league(league: str) -> bool:
     if not completed:
         _schedule_offsets[offset_key] = page_start + returned_count
         _pinned_seasons.pop(league, None)
-        _train_existing_league_history(league, "page_without_completed_matches")
+        await asyncio.to_thread(_train_existing_league_history, league, "page_without_completed_matches")
         await _skip(league, "historical_summary_sample", "No completed match on this schedule page; advancing pagination offset.")
         return True
 
-    already_imported = _already_imported_event_ids(league)
+    already_imported = await asyncio.to_thread(_already_imported_event_ids, league)
     unimported = [
         item for item in reversed(completed)
         if item["sport_event_id"] not in already_imported
@@ -505,7 +510,7 @@ async def _run_league(league: str) -> bool:
     if not pending:
         _schedule_offsets[offset_key] = page_start + returned_count
         _pinned_seasons.pop(league, None)
-        _train_existing_league_history(league, "page_already_audited")
+        await asyncio.to_thread(_train_existing_league_history, league, "page_already_audited")
         await _skip(league, "historical_summary_sample", "All completed matches on this schedule page are audited; advancing pagination offset.")
         return True
 
@@ -552,7 +557,7 @@ async def _run_league(league: str) -> bool:
             evidence_source = "official_event_summary"
 
         try:
-            ingestion = _persist_history(league, event_id, evidence_payload)
+            ingestion = await asyncio.to_thread(_persist_history, league, event_id, evidence_payload)
             batch_inserted += int((ingestion.get("persistence") or {}).get("inserted", 0))
             history_status = ingestion["normalization_status"]
         except Exception as exc:
@@ -577,8 +582,7 @@ async def _run_league(league: str) -> bool:
     # contain only already-imported rows, but the model may never have been
     # trained after those rows were first persisted.
     try:
-        with SessionLocal() as db:
-            training = train_league_model(db, league)
+        training = await asyncio.to_thread(_train_league_model_sync, league)
         print(
             f"historical_batch_training league={league} inserted={batch_inserted} "
             f"training={training.get('status')} "
