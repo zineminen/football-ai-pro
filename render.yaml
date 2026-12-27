@@ -1,0 +1,28 @@
+databases:
+  - name: football-ai-pro-db
+    databaseName: football_ai_pro_db
+    user: football_ai_pro_db_user
+    plan: free
+    region: ohio
+    postgresMajorVersion: "18"
+    ipAllowList: []
+
+services:
+  - type: web
+    name: football-ai-pro-api
+    runtime: docker
+    repo: https://github.com/zineminen/football-ai-pro
+    branch: feature/football-ai-pro-3.10
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: REQUIRE_VERIFIED_DATA
+        value: "true"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: football-ai-pro-db
+          property: connectionString

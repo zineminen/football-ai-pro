@@ -1,0 +1,91 @@
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.database import Base
+from app.models_history import HistoricalMatchRecord
+from app.services.league_model import (
+    get_league_model_status,
+    predict_from_league_model,
+    train_league_model,
+)
+
+
+def make_db():
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    return sessionmaker(bind=engine)()
+
+
+def add_history(db, count=120):
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    for i in range(count):
+        home = f"team-{i % 12}"
+        away = f"team-{(i * 5 + 3) % 12}"
+        if home == away:
+            away = f"team-{(i + 1) % 12}"
+        hs = (i * 7 + i // 4) % 4
+        aws = (i * 3 + i // 7) % 3
+        db.add(HistoricalMatchRecord(
+            league_key="EPL", dataset_key="epl",
+            provider_match_id=f"sr:sport_event:{i+1}",
+            kickoff_utc=start + timedelta(days=i),
+            home_team_id=home, home_team=home,
+            away_team_id=away, away_team=away,
+            home_score=hs, away_score=aws, match_status="closed",
+            source="Sportradar Soccer v4", evidence_status="official_confirmed",
+            validation_status="accepted", quarantine_reasons=[],
+            record_fingerprint=f"{i:064x}", raw_record={},
+            observed_at=start + timedelta(days=i),
+        ))
+    db.commit()
+
+
+def test_league_model_trains_and_returns_probabilities_from_verified_history():
+    db = make_db()
+    add_history(db)
+    result = train_league_model(db, "EPL")
+    assert result["status"] == "trained"
+    assert result["sample_count"] == 120
+    assert result["metrics"]["validation_matches"] == 24
+    status = get_league_model_status(db, "EPL")
+    assert status["model_ready"] is True
+    prediction = predict_from_league_model(db, "EPL", "team-1", "team-2")
+    assert prediction["status"] == "completed"
+    probs = prediction["probabilities"]
+    assert set(probs) == {"home_win", "draw", "away_win"}
+    assert abs(sum(probs.values()) - 100) < 0.1
+    assert set(prediction["feature_values"]) == {
+        "intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"
+    }
+    handicap = prediction["handicap_prediction"]
+    assert handicap["status"] == "completed"
+    assert handicap["line_source"] == "model_scenario_not_market_odds"
+    assert handicap["home_handicap"] in (-1, 1)
+    handicap_probs = handicap["probabilities"]
+    assert set(handicap_probs) == {
+        "handicap_home_win", "handicap_draw", "handicap_home_lose"
+    }
+    assert abs(sum(handicap_probs.values()) - 100) < 0.1
+    assert len(handicap["goal_margin_distribution"]) == 7
+    db.close()
+
+
+def test_training_blocks_when_verified_sample_is_too_small():
+    db = make_db()
+    add_history(db, 20)
+    result = train_league_model(db, "EPL")
+    assert result["status"] == "insufficient_verified_history"
+    assert result["model_created"] is False
+    assert get_league_model_status(db, "EPL")["model_ready"] is False
+    db.close()
+
+
+def test_model_training_is_isolated_by_league():
+    db = make_db()
+    add_history(db, 120)
+    assert train_league_model(db, "LALIGA")["status"] == "insufficient_verified_history"
+    assert get_league_model_status(db, "EPL")["model_ready"] is False
+    db.close()

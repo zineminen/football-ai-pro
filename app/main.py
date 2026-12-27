@@ -1,0 +1,799 @@
+import time
+from datetime import datetime, timezone
+
+from fastapi import FastAPI, Depends, HTTPException
+from fastapi.responses import HTMLResponse
+from sqlalchemy.orm import Session
+from sqlalchemy import inspect, text, func
+from app.config import settings
+from app.database import Base, engine, get_db
+from app.models import Match, DataSnapshot, ModelRun
+from app.models_history import HistoricalMatchRecord  # register history table before create_all
+from app.models_trained import LeagueModelArtifact  # register trained model artifacts
+from app.services.league_model import train_league_model, get_league_model_status
+from app.services.fixture_sync import find_verified_upcoming_fixture
+from app.schemas import MatchCreate, MatchOut, PredictionRequest
+from app.leagues import LEAGUES
+from app.providers.sportradar import SportradarClient, SportradarAPIError
+from app.providers.base import ProviderNotConfigured
+from app.providers.api_football import ApiFootballClient
+from app.services.prediction import run_prediction
+from app.providers.sportradar_checks import router as sportradar_checks_router
+from app.providers.sportradar_batch import router as sportradar_batch_router
+
+Base.metadata.create_all(bind=engine)
+app = FastAPI(title="Football AI Pro", version="3.10.0")
+app.include_router(sportradar_checks_router)
+app.include_router(sportradar_batch_router)
+_last_sportradar_test_at = 0.0
+_last_sportradar_coverage_at = 0.0
+_last_sportradar_seasons_at = 0.0
+_last_sportradar_single_season_at = 0.0
+_last_sportradar_schedule_at = 0.0
+_last_sportradar_upcoming_at = 0.0
+SPORTRADAR_TEST_COOLDOWN_SECONDS = 60
+_last_model_train_at = 0.0
+MODEL_TRAIN_COOLDOWN_SECONDS = 300
+_last_fixture_sync_at = -1_000_000.0
+FIXTURE_SYNC_COOLDOWN_SECONDS = 60
+
+PREDICTION_PAGE = """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Football AI Pro 3.10</title>
+<style>
+body{margin:0;padding:24px;max-width:900px;margin-inline:auto;background:#0b1220;color:#e8eef9;font-family:system-ui}
+.card{background:#131e31;border:1px solid #2a3a55;border-radius:14px;padding:18px;margin:14px 0}
+label{display:block;margin:12px 0 6px}input,select,button{box-sizing:border-box;width:100%;padding:12px;border-radius:9px;border:1px solid #435675;background:#0c1729;color:#eef4ff;font:inherit}
+button{background:#2563eb;border:0;font-weight:700;margin-top:16px}.status{padding:10px;background:#0c1729;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:600px){.grid{grid-template-columns:1fr}}
+small{color:#aebbd0}
+</style></head><body>
+<h1>Football AI Pro 3.10</h1><p>七大成年职业联赛 · 比赛输入与运行状态</p>
+<section class="card"><h2>系统状态</h2><div id="status" class="status">新版页面已加载，正在连接后端…</div><small>后端从 Render 的 SPORTRADAR_API_KEY 环境变量读取密钥；密钥不会发送到浏览器。</small><button id="srTest" type="button">测试 Sportradar 连接</button><div id="srResult" class="status" style="margin-top:10px">点击后由服务器执行一次只读连接检查。</div></section>
+<section class="card"><h2>比赛输入</h2><form id="matchForm">
+<label>联赛</label><select id="league"></select>
+<div class="grid"><div><label>主队</label><input id="home" required maxlength="160" placeholder="主队名称"></div><div><label>客队</label><input id="away" required maxlength="160" placeholder="客队名称"></div></div>
+<label>开球时间（UTC，可选）</label><input id="kickoff" type="datetime-local">
+<button id="submit" type="submit">登记比赛并检查预测资格</button></form>
+<div id="result" class="status" style="margin-top:14px">尚未提交比赛。</div></section>
+<p><small>安全规则：缺少已核验赛前数据或有效联赛模型时，系统会拒绝预测，不会展示模拟概率。</small></p>
+<script>
+const box=document.getElementById('status'),sel=document.getElementById('league'),out=document.getElementById('result'),btn=document.getElementById('submit'),srBtn=document.getElementById('srTest'),srOut=document.getElementById('srResult');
+async function fetchJson(url,timeoutMs=12000){const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),timeoutMs);try{const r=await fetch(url,{signal:controller.signal,cache:'no-store'});const body=await r.json();if(!r.ok)throw new Error('HTTP '+r.status+'：'+JSON.stringify(body));return body}catch(e){if(e.name==='AbortError')throw new Error(url+' 请求超时（12秒）');throw e}finally{clearTimeout(timer)}}
+async function init(){box.textContent='正在连接后端…';try{const [s,l]=await Promise.all([fetchJson('/v1/system/status'),fetchJson('/v1/leagues')]);box.textContent=JSON.stringify(s,null,2);sel.innerHTML=Object.entries(l).map(([k,v])=>'<option value="'+k+'">'+v.name+'</option>').join('')}catch(e){box.textContent='系统状态加载失败：'+e.message+'。可刷新页面重试；连接测试与比赛登记暂不可用。'}}
+document.getElementById('matchForm').addEventListener('submit',async e=>{e.preventDefault();btn.disabled=true;try{
+const p={league_key:sel.value,home_team:document.getElementById('home').value.trim(),away_team:document.getElementById('away').value.trim(),is_adult_competition:true};
+const k=document.getElementById('kickoff').value;if(k)p.kickoff_utc=new Date(k).toISOString();
+const cr=await fetch('/v1/matches',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});const m=await cr.json();if(!cr.ok)throw new Error(JSON.stringify(m));
+const sr=await fetch('/v1/matches/'+m.id+'/sync-fixture',{method:'POST'});const verified=await sr.json();if(!sr.ok)throw new Error('官方赛程核验未通过：'+JSON.stringify(verified));
+const pr=await fetch('/v1/predictions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({match_id:m.id})});const r=await pr.json();
+out.textContent='比赛记录：'+JSON.stringify(m,null,2)+'\n预测资格检查（HTTP '+pr.status+'）：\n'+JSON.stringify(r,null,2);
+}catch(err){out.textContent='操作失败：'+err.message}finally{btn.disabled=false}});
+srBtn.addEventListener('click',async()=>{srBtn.disabled=true;srOut.textContent='正在进行一次只读连接检查…';try{const r=await fetch('/v1/providers/sportradar/test-connection',{method:'POST'});const data=await r.json();srOut.textContent='HTTP '+r.status+'\\n'+JSON.stringify(data,null,2)}catch(e){srOut.textContent='连接检查请求失败：'+e.message}finally{srBtn.disabled=false}});
+init();
+</script></body></html>"""
+
+@app.get("/", response_class=HTMLResponse)
+def prediction_page():
+    response = HTMLResponse(content=PREDICTION_PAGE)
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
+    return response
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "service": "football-ai-pro", "version": "3.10.0"}
+
+
+@app.get("/v1/system/database-status")
+def database_status(db: Session = Depends(get_db)):
+    """Verify database schema and expose aggregate historical/training progress only."""
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        tables = set(inspect(engine).get_table_names())
+        required = {
+            "matches", "data_snapshots", "model_runs",
+            "historical_match_records", "league_model_artifacts",
+        }
+        missing = sorted(required - tables)
+        history_counts = []
+        trained_models = []
+        if not missing:
+            grouped = db.query(
+                HistoricalMatchRecord.league_key,
+                HistoricalMatchRecord.validation_status,
+                func.count(HistoricalMatchRecord.id),
+            ).group_by(
+                HistoricalMatchRecord.league_key,
+                HistoricalMatchRecord.validation_status,
+            ).all()
+            counts = {}
+            for league, validation, count in grouped:
+                if league not in counts:
+                    counts[league] = {"league_key": league, "accepted": 0, "quarantined": 0, "total_audit_rows": 0}
+                counts[league]["total_audit_rows"] += int(count)
+                if validation == "accepted":
+                    counts[league]["accepted"] += int(count)
+                else:
+                    counts[league]["quarantined"] += int(count)
+            history_counts = list(counts.values())
+            trained_models = [
+                {
+                    "league_key": item.league_key,
+                    "status": item.status,
+                    "sample_count": item.sample_count,
+                    "team_count": item.team_count,
+                    "trained_at": item.trained_at.isoformat() if item.trained_at else None,
+                }
+                for item in db.query(LeagueModelArtifact).order_by(LeagueModelArtifact.league_key).all()
+            ]
+        return {
+            "status": "connected" if not missing else "connected_missing_tables",
+            "database_configured": bool(settings.database_url),
+            "required_tables_present": not missing,
+            "missing_tables": missing,
+            "required_tables": sorted(required),
+            "historical_progress": history_counts,
+            "trained_models": trained_models,
+        }
+    except Exception as exc:
+        return {
+            "status": "connection_failed",
+            "database_configured": bool(settings.database_url),
+            "error_type": type(exc).__name__,
+        }
+
+@app.get("/v1/system/status")
+def system_status(db: Session = Depends(get_db)):
+    sr = SportradarClient().status()
+    af = ApiFootballClient().status()
+    model_states = {key: get_league_model_status(db, key) for key in LEAGUES}
+    ready_model_count = sum(1 for item in model_states.values() if item.get("model_ready"))
+    return {
+        "version": "3.10.0",
+        "environment": settings.app_env,
+        "database_configured": bool(settings.database_url),
+        "providers": {
+            "sportradar": {"configured": sr.configured, "note": sr.note},
+            "api_football": {"configured": af.configured, "note": af.note},
+        },
+        "sportradar_connection_test": {
+            "endpoint": "/v1/providers/sportradar/test-connection",
+            "state": "not_tested",
+            "note": "A one-request live catalog check is available; it does not validate every league feed.",
+        },
+        "prediction_engine": {"ready": ready_model_count > 0, "ready_leagues": ready_model_count, "total_leagues": len(LEAGUES), "note": "A trained model alone is insufficient; each match also needs a verified pre-match snapshot."},
+        "prediction_allowed": False,
+    }
+
+@app.get("/v1/providers/sportradar/test-connection")
+@app.post("/v1/providers/sportradar/test-connection")
+async def test_sportradar_connection():
+    """Run one server-side, authenticated read-only catalog request; throttled to protect quota."""
+    global _last_sportradar_test_at
+    if not settings.sportradar_api_key:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured",
+            "message": "SPORTRADAR_API_KEY is not configured in Render.",
+        })
+
+    now = time.monotonic()
+    remaining = SPORTRADAR_TEST_COOLDOWN_SECONDS - (now - _last_sportradar_test_at)
+    if remaining > 0:
+        raise HTTPException(status_code=429, detail={
+            "status": "cooldown",
+            "retry_after_seconds": int(remaining) + 1,
+            "message": "Connection test is rate-limited to one request per minute.",
+        })
+
+    _last_sportradar_test_at = now
+    try:
+        result = await SportradarClient().test_connection()
+        return {"status": "connected", **result}
+    except ProviderNotConfigured:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured", "message": "SPORTRADAR_API_KEY is not configured."
+        }) from None
+    except SportradarAPIError as exc:
+        code = 504 if exc.category == "timeout" else 429 if exc.category == "rate_limit" else 502
+        raise HTTPException(status_code=code, detail={
+            "status": "failed",
+            "category": exc.category,
+            "upstream_status": exc.status_code,
+            "message": str(exc),
+        }) from None
+
+
+@app.get("/v1/providers/sportradar/coverage-check")
+async def sportradar_coverage_check():
+    """One-request catalog lookup for the seven requested adult competitions."""
+    global _last_sportradar_coverage_at
+    if not settings.sportradar_api_key:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured",
+            "message": "SPORTRADAR_API_KEY is not configured in Render.",
+        })
+    now = time.monotonic()
+    remaining = SPORTRADAR_TEST_COOLDOWN_SECONDS - (now - _last_sportradar_coverage_at)
+    if remaining > 0:
+        raise HTTPException(status_code=429, detail={
+            "status": "cooldown",
+            "retry_after_seconds": int(remaining) + 1,
+            "message": "Coverage check is rate-limited to one request per minute.",
+        })
+    _last_sportradar_coverage_at = now
+    try:
+        client = SportradarClient()
+        competitions = await client.fetch_competitions()
+        result = client.summarize_target_competitions(competitions)
+        return {"status": "catalog_checked", "provider": "sportradar", **result}
+    except ProviderNotConfigured:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured", "message": "SPORTRADAR_API_KEY is not configured."
+        }) from None
+    except SportradarAPIError as exc:
+        code = 504 if exc.category == "timeout" else 429 if exc.category == "rate_limit" else 502
+        raise HTTPException(status_code=code, detail={
+            "status": "failed", "category": exc.category,
+            "upstream_status": exc.status_code, "message": str(exc),
+        }) from None
+
+
+@app.get("/v1/providers/sportradar/seasons-check")
+async def sportradar_seasons_check():
+    """Check season-feed access for the seven catalog-confirmed adult men's competitions."""
+    global _last_sportradar_seasons_at
+    if not settings.sportradar_api_key:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured",
+            "message": "SPORTRADAR_API_KEY is not configured in Render.",
+        })
+
+    now = time.monotonic()
+    cooldown_seconds = 300
+    remaining = cooldown_seconds - (now - _last_sportradar_seasons_at)
+    if remaining > 0:
+        raise HTTPException(status_code=429, detail={
+            "status": "cooldown",
+            "retry_after_seconds": int(remaining) + 1,
+            "message": "Season access check is limited to one run every five minutes.",
+        })
+
+    _last_sportradar_seasons_at = now
+    targets = {
+        "EPL": {"name": "Premier League", "competition_id": "sr:competition:17"},
+        "LALIGA": {"name": "LaLiga", "competition_id": "sr:competition:8"},
+        "SERIE_A": {"name": "Serie A", "competition_id": "sr:competition:23"},
+        "BUNDESLIGA": {"name": "Bundesliga", "competition_id": "sr:competition:35"},
+        "LIGUE_1": {"name": "Ligue 1", "competition_id": "sr:competition:34"},
+        "J_LEAGUE": {"name": "J1 League", "competition_id": "sr:competition:196"},
+        "A_LEAGUE_MEN": {"name": "A-League", "competition_id": "sr:competition:136"},
+    }
+
+    client = SportradarClient()
+    results = {}
+    requests_made = 0
+    rate_limited = False
+    for key, target in targets.items():
+        if rate_limited:
+            results[key] = {
+                **target, "status": "not_checked",
+                "reason": "Skipped because Sportradar rate limit was reached.",
+            }
+            continue
+        requests_made += 1
+        try:
+            data = await client.fetch_competition_seasons(target["competition_id"])
+            results[key] = {**target, "status": "accessible", **data}
+        except SportradarAPIError as exc:
+            results[key] = {
+                **target, "status": "failed", "category": exc.category,
+                "upstream_status": exc.status_code, "message": str(exc),
+            }
+            if exc.category == "rate_limit":
+                rate_limited = True
+        except ProviderNotConfigured:
+            raise HTTPException(status_code=503, detail={
+                "status": "not_configured", "message": "SPORTRADAR_API_KEY is not configured."
+            }) from None
+
+    accessible = sum(1 for item in results.values() if item["status"] == "accessible")
+    return {
+        "status": "seasons_checked",
+        "provider": "sportradar",
+        "access_level": client.access_level,
+        "requests_made": requests_made,
+        "accessible_leagues": accessible,
+        "total_leagues": len(targets),
+        "leagues": results,
+        "validation_scope": "season catalog access only; schedules, teams, lineups and match feeds remain untested",
+    }
+
+
+@app.get("/v1/providers/sportradar/seasons-check/{league_key}")
+async def sportradar_single_league_seasons_check(league_key: str):
+    """Check season-feed access for exactly one configured adult men's league."""
+    global _last_sportradar_single_season_at
+    if not settings.sportradar_api_key:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured",
+            "message": "SPORTRADAR_API_KEY is not configured in Render.",
+        })
+
+    targets = {
+        "EPL": {"name": "Premier League", "competition_id": "sr:competition:17"},
+        "LALIGA": {"name": "LaLiga", "competition_id": "sr:competition:8"},
+        "SERIE_A": {"name": "Serie A", "competition_id": "sr:competition:23"},
+        "BUNDESLIGA": {"name": "Bundesliga", "competition_id": "sr:competition:35"},
+        "LIGUE_1": {"name": "Ligue 1", "competition_id": "sr:competition:34"},
+        "J_LEAGUE": {"name": "J1 League", "competition_id": "sr:competition:196"},
+        "A_LEAGUE_MEN": {"name": "A-League", "competition_id": "sr:competition:136"},
+    }
+    key = league_key.upper()
+    target = targets.get(key)
+    if target is None:
+        raise HTTPException(status_code=400, detail={
+            "status": "unsupported_league",
+            "allowed_leagues": list(targets),
+        })
+
+    now = time.monotonic()
+    cooldown_seconds = 60
+    remaining = cooldown_seconds - (now - _last_sportradar_single_season_at)
+    if remaining > 0:
+        raise HTTPException(status_code=429, detail={
+            "status": "cooldown",
+            "retry_after_seconds": int(remaining) + 1,
+            "message": "Single-league season check is limited to one upstream request per minute.",
+        })
+
+    _last_sportradar_single_season_at = now
+    client = SportradarClient()
+    try:
+        data = await client.fetch_competition_seasons(target["competition_id"])
+        return {
+            "status": "accessible",
+            "provider": "sportradar",
+            "access_level": client.access_level,
+            "league_key": key,
+            **target,
+            **data,
+            "validation_scope": "one competition season catalog only; schedules, teams, lineups and match feeds remain untested",
+        }
+    except ProviderNotConfigured:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured", "message": "SPORTRADAR_API_KEY is not configured."
+        }) from None
+    except SportradarAPIError as exc:
+        code = 504 if exc.category == "timeout" else 429 if exc.category == "rate_limit" else 502
+        raise HTTPException(status_code=code, detail={
+            "status": "failed",
+            "league_key": key,
+            "category": exc.category,
+            "upstream_status": exc.status_code,
+            "message": str(exc),
+        }) from None
+
+
+@app.get("/v1/providers/sportradar/schedules-check/{league_key}")
+async def sportradar_single_league_schedule_check(league_key: str):
+    """Check one known, date-current season schedule with a single bounded upstream request."""
+    global _last_sportradar_schedule_at
+    if not settings.sportradar_api_key:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured",
+            "message": "SPORTRADAR_API_KEY is not configured in Render.",
+        })
+    targets = {
+        "EPL": {"name": "Premier League", "season_id": "sr:season:140756", "season_name": "Premier League 26/27", "competition_id": "sr:competition:17"},
+        "LALIGA": {"name": "LaLiga", "season_id": "sr:season:142176", "season_name": "LaLiga 26/27", "competition_id": "sr:competition:8"},
+        "SERIE_A": {"name": "Serie A", "season_id": "sr:season:140782", "season_name": "Serie A 26/27", "competition_id": "sr:competition:23"},
+        "BUNDESLIGA": {"name": "Bundesliga", "season_id": "sr:season:140768", "season_name": "Bundesliga 26/27", "competition_id": "sr:competition:35"},
+        "LIGUE_1": {"name": "Ligue 1", "season_id": "sr:season:140780", "season_name": "Ligue 1 26/27", "competition_id": "sr:competition:34"},
+        "J_LEAGUE": {"name": "J1 League", "season_id": "sr:season:142740", "season_name": "J1 League 26/27", "competition_id": "sr:competition:196"},
+        "A_LEAGUE_MEN": {"name": "A-League", "season_id": "sr:season:144174", "season_name": "A-League 26/27", "competition_id": "sr:competition:136"},
+    }
+    key = league_key.upper()
+    target = targets.get(key)
+    if target is None:
+        raise HTTPException(status_code=400, detail={
+            "status": "unsupported_league", "allowed_leagues": list(targets),
+        })
+    now = time.monotonic()
+    cooldown_seconds = 60
+    remaining = cooldown_seconds - (now - _last_sportradar_schedule_at)
+    if remaining > 0:
+        raise HTTPException(status_code=429, detail={
+            "status": "cooldown",
+            "retry_after_seconds": int(remaining) + 1,
+            "message": "Single-league schedule check is limited to one upstream request per minute.",
+        })
+    _last_sportradar_schedule_at = now
+    client = SportradarClient()
+    try:
+        data = await client.fetch_season_schedule(target["season_id"], limit=10)
+        return {
+            "status": "accessible",
+            "provider": "sportradar",
+            "access_level": client.access_level,
+            "league_key": key,
+            **target,
+            **data,
+            "validation_scope": "one season schedule feed, first 10 events only; teams, lineups and detailed match statistics remain untested",
+        }
+    except ProviderNotConfigured:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured", "message": "SPORTRADAR_API_KEY is not configured."
+        }) from None
+    except SportradarAPIError as exc:
+        code = 504 if exc.category == "timeout" else 429 if exc.category == "rate_limit" else 502
+        raise HTTPException(status_code=code, detail={
+            "status": "failed", "league_key": key, "category": exc.category,
+            "upstream_status": exc.status_code, "message": str(exc),
+        }) from None
+
+
+@app.get("/v1/providers/sportradar/upcoming-check/{league_key}")
+async def sportradar_upcoming_schedule_check(league_key: str):
+    """Fetch a full bounded season schedule and return future scheduled, deduplicated events."""
+    global _last_sportradar_upcoming_at
+    if not settings.sportradar_api_key:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured",
+            "message": "SPORTRADAR_API_KEY is not configured in Render.",
+        })
+    targets = {
+        "EPL": {"name": "Premier League", "season_id": "sr:season:140756", "competition_id": "sr:competition:17"},
+        "LALIGA": {"name": "LaLiga", "season_id": "sr:season:142176", "competition_id": "sr:competition:8"},
+        "SERIE_A": {"name": "Serie A", "season_id": "sr:season:140782", "competition_id": "sr:competition:23"},
+        "BUNDESLIGA": {"name": "Bundesliga", "season_id": "sr:season:140768", "competition_id": "sr:competition:35"},
+        "LIGUE_1": {"name": "Ligue 1", "season_id": "sr:season:140780", "competition_id": "sr:competition:34"},
+        "J_LEAGUE": {"name": "J1 League", "season_id": "sr:season:142740", "competition_id": "sr:competition:196"},
+        "A_LEAGUE_MEN": {"name": "A-League", "season_id": "sr:season:144174", "competition_id": "sr:competition:136"},
+    }
+    key = league_key.upper()
+    target = targets.get(key)
+    if target is None:
+        raise HTTPException(status_code=400, detail={
+            "status": "unsupported_league", "allowed_leagues": list(targets),
+        })
+    now = time.monotonic()
+    remaining = 60 - (now - _last_sportradar_upcoming_at)
+    if remaining > 0:
+        raise HTTPException(status_code=429, detail={
+            "status": "cooldown", "retry_after_seconds": int(remaining) + 1,
+            "message": "Upcoming schedule check is limited to one upstream request per minute.",
+        })
+    _last_sportradar_upcoming_at = now
+    from datetime import datetime, timezone
+    client = SportradarClient()
+    try:
+        data = await client.fetch_season_schedule(target["season_id"], limit=1000)
+        observed_at = datetime.now(timezone.utc)
+        seen = set()
+        upcoming = []
+        duplicate_count = 0
+        excluded_status_counts = {}
+        invalid_time_count = 0
+        for match in data["matches"]:
+            event_id = match.get("sport_event_id")
+            if not event_id or event_id in seen:
+                duplicate_count += 1
+                continue
+            seen.add(event_id)
+            status = str(match.get("status") or "").lower()
+            if status not in {"not_started", "scheduled"}:
+                excluded_status_counts[status or "missing"] = excluded_status_counts.get(status or "missing", 0) + 1
+                continue
+            try:
+                kickoff = datetime.fromisoformat(str(match.get("start_time")).replace("Z", "+00:00"))
+                if kickoff.tzinfo is None:
+                    kickoff = kickoff.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                invalid_time_count += 1
+                continue
+            if kickoff <= observed_at:
+                continue
+            upcoming.append(match)
+        upcoming.sort(key=lambda item: item["start_time"])
+        count = data["returned_match_count"]
+        return {
+            "status": "accessible", "provider": "sportradar",
+            "access_level": client.access_level, "league_key": key,
+            **target, "generated_at": data["generated_at"],
+            "observed_at": observed_at.isoformat(),
+            "season_events_returned": count,
+            "upcoming_match_count": len(upcoming),
+            "upcoming_matches": upcoming,
+            "duplicate_or_missing_id_count": duplicate_count,
+            "excluded_status_counts": excluded_status_counts,
+            "invalid_time_count": invalid_time_count,
+            "may_be_truncated": count >= 1000,
+            "validation_scope": "one season schedule request, up to 1000 events; returns only future events with not_started/scheduled status; team, lineup, injury, odds and detailed statistics feeds remain untested",
+        }
+    except ProviderNotConfigured:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured", "message": "SPORTRADAR_API_KEY is not configured."
+        }) from None
+    except SportradarAPIError as exc:
+        code = 504 if exc.category == "timeout" else 429 if exc.category == "rate_limit" else 502
+        raise HTTPException(status_code=code, detail={
+            "status": "failed", "league_key": key, "category": exc.category,
+            "upstream_status": exc.status_code, "message": str(exc),
+        }) from None
+
+
+@app.get("/v1/models/status")
+def model_status(db: Session = Depends(get_db)):
+    """Return readiness for each independently trained league model."""
+    statuses = {key: get_league_model_status(db, key) for key in LEAGUES}
+    ready = sum(1 for item in statuses.values() if item.get("model_ready"))
+    return {
+        "status": "model_status",
+        "ready_leagues": ready,
+        "total_leagues": len(LEAGUES),
+        "models": statuses,
+        "prediction_scope": "1X2 model readiness only; match-specific live-data quality gates still apply",
+    }
+
+
+@app.post("/v1/models/{league_key}/train")
+def train_model(league_key: str, db: Session = Depends(get_db)):
+    """Train one league model from accepted, evidence-verified completed history."""
+    global _last_model_train_at
+    key = league_key.upper()
+    if key not in LEAGUES:
+        raise HTTPException(status_code=400, detail={"status": "unsupported_league", "allowed_leagues": list(LEAGUES)})
+    now = time.monotonic()
+    remaining = MODEL_TRAIN_COOLDOWN_SECONDS - (now - _last_model_train_at)
+    if remaining > 0:
+        raise HTTPException(status_code=429, detail={
+            "status": "cooldown", "retry_after_seconds": int(remaining) + 1,
+            "message": "Model training is rate-limited to one league every five minutes.",
+        })
+    _last_model_train_at = now
+    try:
+        result = train_league_model(db, key)
+    except Exception:
+        db.rollback()
+        raise
+    if result.get("status") == "insufficient_verified_history":
+        return result
+    return result
+
+
+@app.get("/v1/leagues")
+def leagues():
+    return LEAGUES
+
+@app.post("/v1/matches/{match_id}/sync-fixture")
+async def sync_match_fixture(match_id: int, db: Session = Depends(get_db)):
+    """Match the entered fixture to one exact official future schedule row and freeze a verified snapshot."""
+    global _last_fixture_sync_at
+    match = db.get(Match, match_id)
+    if match is None:
+        raise HTTPException(status_code=404, detail="Match not found.")
+    targets = {
+        "EPL": "sr:season:140756",
+        "LALIGA": "sr:season:142176",
+        "SERIE_A": "sr:season:140782",
+        "BUNDESLIGA": "sr:season:140768",
+        "LIGUE_1": "sr:season:140780",
+        "J_LEAGUE": "sr:season:142740",
+        "A_LEAGUE_MEN": "sr:season:144174",
+    }
+    season_id = targets.get(match.league_key.upper())
+    if not season_id:
+        raise HTTPException(status_code=400, detail={"status": "unsupported_league"})
+    if not match.is_adult_competition:
+        raise HTTPException(status_code=400, detail={"status": "youth_competition_excluded"})
+    remaining = FIXTURE_SYNC_COOLDOWN_SECONDS - (time.monotonic() - _last_fixture_sync_at)
+    if remaining > 0:
+        raise HTTPException(status_code=429, detail={
+            "status": "cooldown", "retry_after_seconds": int(remaining) + 1,
+            "message": "Fixture verification is limited to one provider request per minute.",
+        })
+    _last_fixture_sync_at = time.monotonic()
+    client = SportradarClient()
+    try:
+        schedule = await client.fetch_season_schedule(season_id, limit=1000)
+        observed_at = datetime.now(timezone.utc)
+        matched = find_verified_upcoming_fixture(
+            schedule, match.home_team, match.away_team, now=observed_at
+        )
+        if matched.get("status") != "verified":
+            raise HTTPException(status_code=409, detail=matched)
+        fixture = matched["fixture"]
+        if match.kickoff_utc is not None:
+            supplied = match.kickoff_utc
+            if supplied.tzinfo is None:
+                supplied = supplied.replace(tzinfo=timezone.utc)
+            official = datetime.fromisoformat(fixture["kickoff_utc"].replace("Z", "+00:00"))
+            if abs((supplied - official).total_seconds()) > 300:
+                raise HTTPException(status_code=409, detail={
+                    "status": "kickoff_conflict",
+                    "message": "Entered kickoff differs from official schedule by more than five minutes.",
+                    "official_kickoff_utc": fixture["kickoff_utc"],
+                })
+        match.provider_match_id = fixture["sport_event_id"]
+        match.kickoff_utc = datetime.fromisoformat(fixture["kickoff_utc"].replace("Z", "+00:00"))
+        match.status = fixture["match_status"]
+        snapshot = DataSnapshot(
+            match_id=match.id,
+            source="Sportradar Soccer v4 season schedule",
+            source_status="verified",
+            captured_at=observed_at,
+            payload={
+                "sport_event_id": fixture["sport_event_id"],
+                "kickoff_utc": fixture["kickoff_utc"],
+                "home_team_id": fixture["home_team_id"],
+                "home_team": fixture["home_team"],
+                "away_team_id": fixture["away_team_id"],
+                "away_team": fixture["away_team"],
+                "match_status": fixture["match_status"],
+                "start_time_confirmed": fixture["start_time_confirmed"],
+                "coverage": fixture.get("coverage"),
+                "provider_generated_at": fixture.get("provider_generated_at"),
+                "observed_at": observed_at.isoformat(),
+                "snapshot_scope": "official fixture identity, team order, kickoff and pre-match status only",
+            },
+            notes="Official fixture snapshot verified. Lineups, injuries, odds and detailed team/player statistics are not included in this schedule snapshot.",
+        )
+        db.add(snapshot)
+        db.flush()
+
+        # Persist event feeds separately as partial, unverified evidence.
+        # Feed access alone must never satisfy the prediction quality gate.
+        match_feeds = await client.fetch_match_data(fixture["sport_event_id"])
+
+        # Build a usable, explicitly limited 1X2 baseline snapshot from
+        # verified same-league results and exact provider team IDs.
+        history_rows = (
+            db.query(HistoricalMatchRecord)
+            .filter(
+                HistoricalMatchRecord.league_key == match.league_key,
+                HistoricalMatchRecord.validation_status == "accepted",
+                HistoricalMatchRecord.evidence_status.in_(["official_confirmed", "user_screenshot_confirmed"]),
+                HistoricalMatchRecord.match_status.in_(["closed", "ended", "finished"]),
+                HistoricalMatchRecord.home_score.is_not(None),
+                HistoricalMatchRecord.away_score.is_not(None),
+                HistoricalMatchRecord.kickoff_utc.is_not(None),
+                HistoricalMatchRecord.kickoff_utc < datetime.fromisoformat(fixture["kickoff_utc"].replace("Z", "+00:00")),
+            )
+            .order_by(HistoricalMatchRecord.kickoff_utc.desc(), HistoricalMatchRecord.id.desc())
+            .limit(1500)
+            .all()
+        )
+        form_sections = {}
+        team_statistics = {}
+        for team_id in (fixture["home_team_id"], fixture["away_team_id"]):
+            team_rows = []
+            for row in history_rows:
+                if row.home_team_id == team_id:
+                    team_rows.append({
+                        "points": 3 if row.home_score > row.away_score else 1 if row.home_score == row.away_score else 0,
+                        "goals_for": row.home_score, "goals_against": row.away_score,
+                    })
+                elif row.away_team_id == team_id:
+                    team_rows.append({
+                        "points": 3 if row.away_score > row.home_score else 1 if row.home_score == row.away_score else 0,
+                        "goals_for": row.away_score, "goals_against": row.home_score,
+                    })
+                if len(team_rows) == 5:
+                    break
+            if len(team_rows) < 3:
+                form_sections = {}
+                break
+            form_sections[team_id] = {
+                "matches": len(team_rows),
+                "points": sum(x["points"] for x in team_rows),
+                "goals_for": sum(x["goals_for"] for x in team_rows),
+                "goals_against": sum(x["goals_against"] for x in team_rows),
+                "source": "verified_same_league_historical_match_records",
+            }
+            team_statistics[team_id] = {
+                "last_matches": len(team_rows),
+                "average_goals_for": round(sum(x["goals_for"] for x in team_rows) / len(team_rows), 3),
+                "average_goals_against": round(sum(x["goals_against"] for x in team_rows) / len(team_rows), 3),
+                "source": "verified_same_league_historical_match_records",
+            }
+
+        if len(form_sections) == 2:
+            baseline_snapshot = DataSnapshot(
+                match_id=match.id,
+                source="Sportradar fixture plus verified same-league historical results",
+                source_status="verified",
+                captured_at=datetime.now(timezone.utc),
+                payload={
+                    "snapshot_scope": "pre_match_baseline",
+                    "observed_at": datetime.now(timezone.utc).isoformat(),
+                    "sport_event_id": fixture["sport_event_id"],
+                    "fixture": fixture,
+                    "recent_form": form_sections,
+                    "team_statistics": team_statistics,
+                    "squad_status": {
+                        "status": "not_covered",
+                        "detail": "Configured provider feed does not supply verified injury/suspension status in this workflow.",
+                    },
+                    "lineup_status": {
+                        "status": "not_yet_confirmed_or_unavailable",
+                        "feed_status": match_feeds.get("feeds", {}).get("lineups", {}).get("status"),
+                        "detail": "No confirmed starting XI is asserted by this baseline.",
+                    },
+                    "verified_sections": ["fixture", "recent_form", "team_statistics"],
+                    "prediction_scope": "limited_1x2_historical_baseline",
+                    "limitations": ["injuries_not_verified", "lineups_not_confirmed", "odds_not_included"],
+                },
+                notes="Limited 1X2 baseline only. Explicitly excludes unverified squad and lineup information.",
+            )
+            db.add(baseline_snapshot)
+
+        detail_snapshot = DataSnapshot(
+            match_id=match.id,
+            source="Sportradar Soccer v4 event summary and lineups",
+            source_status="unverified",
+            captured_at=datetime.now(timezone.utc),
+            payload={
+                **match_feeds,
+                "snapshot_scope": "partial_match_feeds",
+                "required_but_not_verified": [
+                    "recent_form", "team_statistics", "squad_status", "lineup_status"
+                ],
+            },
+            notes="Partial event feeds retained for review; not prediction eligible.",
+        )
+        db.add(detail_snapshot)
+        db.commit()
+        db.refresh(snapshot)
+        db.refresh(detail_snapshot)
+        return {
+            "status": "verified",
+            "match_feeds_status": match_feeds.get("status"),
+            "match_feeds_snapshot_id": detail_snapshot.id,
+            "match_id": match.id,
+            "sport_event_id": match.provider_match_id,
+            "snapshot_id": snapshot.id,
+            "source_status": snapshot.source_status,
+            "fixture": fixture,
+            "missing_data": ["lineups", "injuries", "odds", "detailed_team_player_statistics"],
+        }
+    except HTTPException:
+        raise
+    except ProviderNotConfigured:
+        db.rollback()
+        raise HTTPException(status_code=503, detail={"status": "not_configured", "message": "SPORTRADAR_API_KEY is not configured."}) from None
+    except SportradarAPIError as exc:
+        db.rollback()
+        code = 504 if exc.category == "timeout" else 429 if exc.category == "rate_limit" else 502
+        raise HTTPException(status_code=code, detail={
+            "status": "failed", "category": exc.category,
+            "upstream_status": exc.status_code, "message": str(exc),
+        }) from None
+
+
+@app.post("/v1/matches", response_model=MatchOut)
+def create_match(payload: MatchCreate, db: Session = Depends(get_db)):
+    key = payload.league_key.upper()
+    if key not in LEAGUES:
+        raise HTTPException(status_code=400, detail="Unsupported league. Use one of /v1/leagues.")
+    match = Match(
+        league_key=key, home_team=payload.home_team, away_team=payload.away_team,
+        kickoff_utc=payload.kickoff_utc, provider_match_id=payload.provider_match_id,
+        is_adult_competition=payload.is_adult_competition
+    )
+    db.add(match)
+    db.commit()
+    db.refresh(match)
+    return match
+
+@app.post("/v1/predictions")
+def predict(payload: PredictionRequest, db: Session = Depends(get_db)):
+    match = db.get(Match, payload.match_id)
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found.")
+    result = run_prediction(db, match)
+    if result["status"] != "completed":
+        raise HTTPException(status_code=503, detail=result)
+    return result

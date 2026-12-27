@@ -1,0 +1,297 @@
+"""Small, safe Sportradar Soccer v4 client.
+
+The catalog smoke test validates API connectivity only. It does not imply that
+all requested leagues/feeds are licensed or that match collection is complete.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+import httpx
+
+from app.config import settings
+from app.providers.base import ProviderNotConfigured, ProviderStatus
+
+
+class SportradarAPIError(RuntimeError):
+    """Sanitized upstream error; never includes request headers or response body."""
+
+    def __init__(self, category: str, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.category = category
+        self.status_code = status_code
+
+
+class SportradarClient:
+    BASE_URL = "https://api.sportradar.com"
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        access_level: str | None = None,
+        language: str | None = None,
+        timeout_seconds: float | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._api_key = settings.sportradar_api_key if api_key is None else api_key
+        self.access_level = access_level or settings.sportradar_access_level
+        self.language = language or settings.sportradar_language
+        self.timeout_seconds = timeout_seconds or settings.sportradar_timeout_seconds
+        self._transport = transport
+
+        if self.access_level not in {"trial", "production"}:
+            raise ValueError("SPORTRADAR_ACCESS_LEVEL must be trial or production.")
+        if not self.language or not self.language.isalpha() or len(self.language) not in {2, 3}:
+            raise ValueError("SPORTRADAR_LANGUAGE must be a supported language code.")
+        if self.timeout_seconds <= 0:
+            raise ValueError("SPORTRADAR_TIMEOUT_SECONDS must be positive.")
+
+    def status(self) -> ProviderStatus:
+        configured = bool(self._api_key and self._api_key.strip())
+        return ProviderStatus(
+            "sportradar",
+            configured,
+            "Key configured; live connectivity and product entitlements are not yet verified."
+            if configured else "SPORTRADAR_API_KEY is not configured.",
+        )
+
+    async def _get_json(self, feed_path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        if not self._api_key or not self._api_key.strip():
+            raise ProviderNotConfigured("SPORTRADAR_API_KEY is not configured.")
+
+        url = f"{self.BASE_URL}/soccer/{self.access_level}/v4/{self.language}/{feed_path}.json"
+        headers = {
+            "accept": "application/json",
+            "x-api-key": self._api_key.strip(),
+        }
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(self.timeout_seconds, connect=min(5.0, self.timeout_seconds)),
+                transport=self._transport,
+                follow_redirects=False,
+            ) as client:
+                response = await client.get(url, headers=headers, params=params)
+        except httpx.TimeoutException:
+            raise SportradarAPIError("timeout", "Sportradar request timed out.") from None
+        except httpx.RequestError:
+            raise SportradarAPIError("network", "Could not reach Sportradar API.") from None
+
+        status = response.status_code
+        if status in {401, 403}:
+            raise SportradarAPIError(
+                "authentication_or_entitlement",
+                "Sportradar rejected the key or this product/access level is not enabled.",
+                status,
+            )
+        if status == 404:
+            raise SportradarAPIError("endpoint", "Sportradar endpoint was not found.", status)
+        if status == 429:
+            retry_after = response.headers.get("Retry-After")
+            suffix = f" Retry-After: {retry_after}." if retry_after else ""
+            raise SportradarAPIError("rate_limit", "Sportradar request quota/rate limit reached." + suffix, status)
+        if 500 <= status <= 599:
+            raise SportradarAPIError("upstream", "Sportradar service returned a server error.", status)
+        if status < 200 or status >= 300:
+            raise SportradarAPIError("http", f"Sportradar returned HTTP {status}.", status)
+
+        content_type = response.headers.get("content-type", "").lower()
+        if "json" not in content_type:
+            raise SportradarAPIError("content_type", "Sportradar response was not JSON.", status)
+        try:
+            payload = response.json()
+        except ValueError:
+            raise SportradarAPIError("invalid_json", "Sportradar returned invalid JSON.", status) from None
+        if not isinstance(payload, dict):
+            raise SportradarAPIError("schema", "Sportradar JSON response had an unexpected shape.", status)
+        return payload
+
+    async def test_connection(self) -> dict[str, Any]:
+        """One-request, read-only connectivity check against the competitions catalog."""
+        payload = await self._get_json("competitions")
+        competitions = payload.get("competitions")
+        if not isinstance(competitions, list):
+            raise SportradarAPIError(
+                "schema", "Sportradar competitions response did not contain a competitions list.", 200
+            )
+        return {
+            "success": True,
+            "provider": "sportradar",
+            "access_level": self.access_level,
+            "http_status": 200,
+            "competitions_count": len(competitions),
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "validation_scope": "Soccer v4 competitions catalog connectivity only",
+        }
+
+    async def fetch_competitions(self) -> list[dict[str, Any]]:
+        payload = await self._get_json("competitions")
+        competitions = payload.get("competitions")
+        if not isinstance(competitions, list) or any(not isinstance(item, dict) for item in competitions):
+            raise SportradarAPIError("schema", "Sportradar competitions payload is malformed.", 200)
+        return competitions
+
+    @staticmethod
+    def summarize_target_competitions(competitions: list[dict[str, Any]]) -> dict[str, Any]:
+        """Match requested adult leagues against catalog metadata without guessing IDs."""
+        targets = {
+            "EPL": {"country": "ENG", "aliases": {"premier league", "english premier league"}},
+            "LALIGA": {"country": "ESP", "aliases": {"la liga", "laliga", "primera division"}},
+            "SERIE_A": {"country": "ITA", "aliases": {"serie a", "italian serie a"}},
+            "BUNDESLIGA": {"country": "DEU", "aliases": {"bundesliga", "german bundesliga"}},
+            "LIGUE_1": {"country": "FRA", "aliases": {"ligue 1", "league 1"}},
+            "J_LEAGUE": {"country": "JPN", "aliases": {"j1 league", "j league", "j.league", "j1"}},
+            "A_LEAGUE_MEN": {"country": "AUS", "aliases": {"a league", "a-league", "a league men"}},
+        }
+
+        def norm(value: Any) -> str:
+            return "".join(ch.lower() for ch in str(value or "") if ch.isalnum())
+
+        result: dict[str, Any] = {}
+        for key, target in targets.items():
+            found = []
+            for item in competitions:
+                comp = item.get("competition") if isinstance(item.get("competition"), dict) else item
+                category = item.get("category") if isinstance(item.get("category"), dict) else {}
+                name = comp.get("name")
+                alt = comp.get("alternative_name")
+                names = {norm(name), norm(alt)}
+                aliases = {norm(x) for x in target["aliases"]}
+                country = str(category.get("country_code") or "").upper()
+                gender = str(comp.get("gender") or "").lower()
+                name_match = bool(names & aliases)
+                country_match = country == target["country"]
+                if name_match and country_match:
+                    found.append({
+                        "id": comp.get("id"),
+                        "name": name,
+                        "alternative_name": alt,
+                        "country": category.get("name"),
+                        "country_code": country or None,
+                        "gender": gender or None,
+                        "adult_men_confirmed": gender == "men",
+                        "catalog_match_only": True,
+                    })
+            result[key] = {
+                "catalog_match": bool(found),
+                "adult_men_confirmed": any(x["adult_men_confirmed"] for x in found),
+                "candidates": found,
+            }
+        return {
+            "catalog_count": len(competitions),
+            "leagues": result,
+            "validation_scope": "competition catalog matching only; season and match-feed access not yet tested",
+        }
+
+    async def fetch_competition_seasons(self, competition_id: str) -> dict[str, Any]:
+        """Read the season catalog for one known competition ID; return sanitized fields only."""
+        if not competition_id.startswith("sr:competition:") or not competition_id.removeprefix("sr:competition:").isdigit():
+            raise ValueError("Invalid Sportradar competition ID.")
+        payload = await self._get_json(f"competitions/{competition_id}/seasons")
+        seasons = payload.get("seasons")
+        if not isinstance(seasons, list) or any(not isinstance(item, dict) for item in seasons):
+            raise SportradarAPIError("schema", "Sportradar seasons response was malformed.", 200)
+        safe_seasons = []
+        for season in seasons:
+            safe_seasons.append({
+                "id": season.get("id"),
+                "name": season.get("name"),
+                "year": season.get("year"),
+                "start_date": season.get("start_date"),
+                "end_date": season.get("end_date"),
+                "is_current": season.get("current_season"),
+            })
+        return {"competition_id": competition_id, "season_count": len(safe_seasons), "seasons": safe_seasons}
+
+    async def fetch_season_schedule(self, season_id: str, limit: int = 10, start: int = 0) -> dict[str, Any]:
+        """Read a bounded sample of one season's schedule; never fetch an unbounded feed."""
+        if not season_id.startswith("sr:season:") or not season_id.removeprefix("sr:season:").isdigit():
+            raise ValueError("Invalid Sportradar season ID.")
+        if not 1 <= limit <= 1000:
+            raise ValueError("Schedule limit must be between 1 and 1000.")
+        if start < 0:
+            raise ValueError("Schedule start offset cannot be negative.")
+        payload = await self._get_json(f"seasons/{season_id}/schedules", params={"limit": limit, "start": start})
+        schedules = payload.get("schedules")
+        if not isinstance(schedules, list) or any(not isinstance(item, dict) for item in schedules):
+            raise SportradarAPIError("schema", "Sportradar season schedule response was malformed.", 200)
+        safe_matches = []
+        for item in schedules:
+            event = item.get("sport_event") if isinstance(item.get("sport_event"), dict) else {}
+            context = event.get("sport_event_context") if isinstance(event.get("sport_event_context"), dict) else {}
+            competition = context.get("competition") if isinstance(context.get("competition"), dict) else {}
+            competitors = event.get("competitors") if isinstance(event.get("competitors"), list) else []
+            safe_competitors = []
+            for competitor in competitors:
+                if isinstance(competitor, dict):
+                    safe_competitors.append({
+                        "id": competitor.get("id"),
+                        "name": competitor.get("name"),
+                        "qualifier": competitor.get("qualifier"),
+                    })
+            safe_matches.append({
+                "sport_event_id": event.get("id"),
+                "start_time": event.get("start_time"),
+                "start_time_confirmed": event.get("start_time_confirmed"),
+                "status": item.get("sport_event_status", {}).get("status") if isinstance(item.get("sport_event_status"), dict) else None,
+                "home_score": item.get("sport_event_status", {}).get("home_score") if isinstance(item.get("sport_event_status"), dict) else None,
+                "away_score": item.get("sport_event_status", {}).get("away_score") if isinstance(item.get("sport_event_status"), dict) else None,
+                "competitors": safe_competitors,
+                "coverage": item.get("coverage"),
+                "competition": competition.get("name"),
+            })
+        return {
+            "season_id": season_id,
+            "start": start,
+            "limit": limit,
+            "generated_at": payload.get("generated_at"),
+            "returned_match_count": len(safe_matches),
+            "matches": safe_matches,
+        }
+
+    async def fetch_match_data(self, sport_event_id: str) -> dict[str, Any]:
+        """Fetch event summary and lineup feeds independently.
+
+        Missing or restricted feeds remain unavailable, never verified empty data.
+        This does not claim to provide injuries, odds, or confirmed lineups.
+        """
+        if (
+            not isinstance(sport_event_id, str)
+            or not sport_event_id.startswith("sr:sport_event:")
+            or not sport_event_id.removeprefix("sr:sport_event:").isdigit()
+        ):
+            raise ValueError("Invalid Sportradar sport event ID.")
+
+        observed_at = datetime.now(timezone.utc).isoformat()
+        feeds: dict[str, Any] = {}
+        for name, endpoint in (
+            ("summary", f"sport_events/{sport_event_id}/summary"),
+            ("lineups", f"sport_events/{sport_event_id}/lineups"),
+        ):
+            try:
+                payload = await self._get_json(endpoint)
+                feeds[name] = {
+                    "status": "accessible",
+                    "generated_at": payload.get("generated_at"),
+                    "data": payload,
+                }
+            except SportradarAPIError as exc:
+                feeds[name] = {
+                    "status": "unavailable",
+                    "category": exc.category,
+                    "upstream_status": exc.status_code,
+                    "message": str(exc),
+                }
+
+        accessible = [name for name, value in feeds.items() if value["status"] == "accessible"]
+        status = "complete" if len(accessible) == len(feeds) else "partial" if accessible else "unavailable"
+        return {
+            "status": status,
+            "provider": "sportradar",
+            "sport_event_id": sport_event_id,
+            "observed_at": observed_at,
+            "feeds": feeds,
+            "verified_sections": ["fixture"] + accessible,
+            "not_covered": ["recent_form", "team_statistics", "injuries", "odds"],
+            "warning": "Feed accessibility alone does not establish full pre-match prediction readiness.",
+        }
