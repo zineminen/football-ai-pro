@@ -603,6 +603,17 @@ async def _backfill_half_time_history(league: str, client: SportradarClient) -> 
                 raw(row).get("team_statistics_status") not in {"available", "partial"}
                 and not raw(row).get("team_statistics_backfill_checked_at")
             )
+            or (
+                raw(row).get("player_statistics_status") not in {"available", "partial"}
+                and not raw(row).get("player_statistics_backfill_checked_at")
+            )
+            or (
+                not raw(row).get("match_context_backfill_checked_at")
+                and not any(
+                    (raw(row).get("match_context") or {}).get(section)
+                    for section in ("venue", "weather", "referees", "ground")
+                )
+            )
         )
     ), None)
     if candidate is None:
@@ -640,6 +651,12 @@ async def _backfill_half_time_history(league: str, client: SportradarClient) -> 
         # A missing statistics block is not a zero-valued statistics record.
         # Keep an audit marker so unsupported competitions are not polled forever.
         normalized["record"]["team_statistics_backfill_checked_at"] = _now()
+    player_stats_status = row.get("player_statistics_status")
+    if player_stats_status not in {"available", "partial"}:
+        normalized["record"]["player_statistics_backfill_checked_at"] = _now()
+    context = row.get("match_context") if isinstance(row.get("match_context"), dict) else {}
+    if not any(context.get(section) for section in ("venue", "weather", "referees", "ground")):
+        normalized["record"]["match_context_backfill_checked_at"] = _now()
 
     def persist_enrichment_revision():
         with SessionLocal() as db:
@@ -662,6 +679,14 @@ async def _backfill_half_time_history(league: str, client: SportradarClient) -> 
         "half_time_home_score": row.get("half_time_home_score"),
         "half_time_away_score": row.get("half_time_away_score"),
         "team_statistics_status": stats_status,
+        "player_statistics_status": player_stats_status,
+        "player_statistics_fields": {
+            side: len(values)
+            for side, values in (row.get("player_statistics") or {}).items()
+        },
+        "match_context_fields": {
+            key: bool(value) for key, value in context.items()
+        },
         "team_statistics_fields": {
             side: sorted(values.keys())
             for side, values in (row.get("team_statistics") or {}).items()
