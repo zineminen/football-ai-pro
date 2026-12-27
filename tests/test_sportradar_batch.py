@@ -1,4 +1,4 @@
-"""Regression tests for automatic, server-side feed validation."""
+"""Regression tests for server-side automatic Sportradar validation."""
 
 from fastapi.testclient import TestClient
 
@@ -12,7 +12,7 @@ def test_automatic_validation_status_is_read_only():
     assert response.status_code == 200
     body = response.json()
     assert body["enabled"] is True
-    assert body["total"] == 14
+    assert body["total"] == 35
     assert isinstance(body["results"], list)
 
 
@@ -20,7 +20,7 @@ def test_automatic_validation_page_does_not_require_browser_runner():
     response = client.get("/v1/providers/sportradar/batch-check/page")
     assert response.status_code == 200
     assert "服务端自动验证状态" in response.text
-    assert "无需点击启动" in response.text
+    assert "服务器自动检查" in response.text
     assert "localStorage" not in response.text
     assert "开始 / 继续自动验证" not in response.text
 
@@ -37,5 +37,6 @@ def test_automatic_validation_runner_targets_seven_adult_leagues():
         "J_LEAGUE",
         "A_LEAGUE_MEN",
     ]
+    assert automatic.CHECKS_PER_LEAGUE == 5
     assert automatic.REQUEST_GAP_SECONDS >= 60
     assert automatic.CYCLE_GAP_SECONDS >= 60 * 60
