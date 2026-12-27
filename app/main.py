@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
-from sqlalchemy import inspect, text
+from sqlalchemy import inspect, text, func
 from app.config import settings
 from app.database import Base, engine, get_db
 from app.models import Match, DataSnapshot, ModelRun
@@ -82,8 +82,8 @@ def health():
 
 
 @app.get("/v1/system/database-status")
-def database_status():
-    """Verify the configured database and required application tables without exposing credentials."""
+def database_status(db: Session = Depends(get_db)):
+    """Verify database schema and expose aggregate historical/training progress only."""
     try:
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
@@ -93,12 +93,45 @@ def database_status():
             "historical_match_records", "league_model_artifacts",
         }
         missing = sorted(required - tables)
+        history_counts = []
+        trained_models = []
+        if not missing:
+            grouped = db.query(
+                HistoricalMatchRecord.league_key,
+                HistoricalMatchRecord.validation_status,
+                func.count(HistoricalMatchRecord.id),
+            ).group_by(
+                HistoricalMatchRecord.league_key,
+                HistoricalMatchRecord.validation_status,
+            ).all()
+            counts = {}
+            for league, validation, count in grouped:
+                if league not in counts:
+                    counts[league] = {"league_key": league, "accepted": 0, "quarantined": 0, "total_audit_rows": 0}
+                counts[league]["total_audit_rows"] += int(count)
+                if validation == "accepted":
+                    counts[league]["accepted"] += int(count)
+                else:
+                    counts[league]["quarantined"] += int(count)
+            history_counts = list(counts.values())
+            trained_models = [
+                {
+                    "league_key": item.league_key,
+                    "status": item.status,
+                    "sample_count": item.sample_count,
+                    "team_count": item.team_count,
+                    "trained_at": item.trained_at.isoformat() if item.trained_at else None,
+                }
+                for item in db.query(LeagueModelArtifact).order_by(LeagueModelArtifact.league_key).all()
+            ]
         return {
             "status": "connected" if not missing else "connected_missing_tables",
             "database_configured": bool(settings.database_url),
             "required_tables_present": not missing,
             "missing_tables": missing,
             "required_tables": sorted(required),
+            "historical_progress": history_counts,
+            "trained_models": trained_models,
         }
     except Exception as exc:
         return {
