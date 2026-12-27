@@ -294,6 +294,35 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         "total_goal_validation": total_goal_metrics,
         "temporal_split": "first 80% train, final 20% validation",
     }
+    # Compare the fitted 1X2 model against a simple training-set prevalence
+    # baseline on the exact same chronological holdout. This does not train
+    # from future results and makes weak league artifacts visible to callers.
+    baseline_probabilities = [
+        sum(1 for _, label in train_rows if label == class_index) / len(train_rows)
+        for class_index in range(len(CLASS_NAMES))
+    ] if train_rows else []
+    baseline_brier = (
+        sum(
+            sum(
+                (baseline_probabilities[index] - (1.0 if label == index else 0.0)) ** 2
+                for index in range(len(CLASS_NAMES))
+            )
+            for _, label in validation_rows
+        ) / len(validation_rows)
+        if validation_rows and baseline_probabilities else None
+    )
+    model_brier = metrics["validation_brier_score"]
+    improves_baseline = (
+        model_brier is not None and baseline_brier is not None
+        and model_brier < baseline_brier
+    )
+    metrics["prevalence_baseline_brier_score"] = baseline_brier
+    metrics["improves_prevalence_baseline"] = improves_baseline
+    metrics["quality_status"] = (
+        "validated_better_than_prevalence_baseline"
+        if improves_baseline and len(validation_rows) >= 20
+        else "below_or_not_proven_better_than_prevalence_baseline"
+    )
     artifact = {
         "classes": CLASS_NAMES,
         "goal_margin_classes": MARGIN_CLASS_NAMES,
@@ -354,8 +383,13 @@ def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
         "model_version": artifact.model_version,
         "model_ready": artifact.status == "ready",
         "multi_market_ready": artifact.status == "ready" and multi_market_ready,
+        "quality_status": (artifact.metrics or {}).get("quality_status", "not_evaluated"),
         "modules": {
-            "one_x_two": "trained" if artifact.status == "ready" else "unavailable",
+            "one_x_two": (
+                "trained_quality_pass"
+                if artifact.status == "ready" and (artifact.metrics or {}).get("quality_status") == "validated_better_than_prevalence_baseline"
+                else "trained_quality_warning" if artifact.status == "ready" else "unavailable"
+            ),
             "handicap_1x2": "trained" if artifact.status == "ready" and len(artifact_data.get("goal_margin_weights", [])) == len(MARGIN_CLASS_NAMES) else "unavailable",
             "exact_score": "trained" if multi_market_ready else "needs_retraining",
             "goal_totals": "trained" if multi_market_ready else "needs_retraining",
@@ -535,6 +569,7 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
         "probabilities": {name: round(value * 100, 2) for name, value in zip(CLASS_NAMES, probabilities)},
         "training_sample_count": artifact_row.sample_count,
         "validation_metrics": artifact_row.metrics,
+        "model_quality": (artifact_row.metrics or {}).get("quality_status", "not_evaluated"),
         "trained_through": artifact.get("trained_through"),
         "feature_values": dict(zip(["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"], features)),
         "prediction_scope": "league-isolated historical multi-market baseline: 1X2, goal-margin handicap, exact-score bands and totals; exact score joint distribution assumes independent home/away goal marginals; HT/FT only when at least 100 verified period-score records exist; current injuries, official lineups, market odds, weather, corners and set-piece events are not model inputs",
