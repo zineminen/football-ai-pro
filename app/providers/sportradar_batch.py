@@ -510,12 +510,22 @@ async def run_one_shot_collection(x_collection_token: str | None = Header(defaul
                 logging.exception("one_shot_collection_failed league=%s", league)
                 failures.append({"league": league, "reason": type(exc).__name__})
                 break
+        failed_checks = [
+            {
+                "league": item.get("league_key"),
+                "check": item.get("check"),
+                "status": item.get("status"),
+            }
+            for item in _state.get("results", [])
+            if item.get("status") not in {"accessible", "ok", "completed", "skipped"}
+        ]
+        collection_status = "completed" if not failures and not failed_checks else "partial_failure"
         _state.update({
-            "status": "completed" if not failures else "partial_failure",
+            "status": collection_status,
             "current": None,
             "updated_at": _now(),
             "next_run_at": None,
-            "last_error": failures or None,
+            "last_error": failures or failed_checks or None,
         })
         return {
             "status": _state["status"],
@@ -523,6 +533,7 @@ async def run_one_shot_collection(x_collection_token: str | None = Header(defaul
             "leagues_total": len(AUTO_LEAGUES),
             "historical_results_count": len(_state.get("historical_results", [])),
             "failures": failures,
+            "failed_checks": failed_checks,
             "started_at": _state.get("started_at"),
             "completed_at": _state.get("updated_at"),
             "note": "Collection and history training only; this does not create match snapshots or a prediction ModelRun.",
