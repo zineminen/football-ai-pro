@@ -93,8 +93,20 @@ def test_league_model_trains_and_returns_probabilities_from_verified_history():
     assert abs(sum(prediction["score_prediction"]["home_goal_bands"].values()) - 100) < 0.1
     assert abs(sum(prediction["score_prediction"]["away_goal_bands"].values()) - 100) < 0.1
     assert abs(prediction["score_prediction"]["scoreline_total_probability"] - 100) < 0.1
-    assert prediction["totals_prediction"]["consistency_status"] in {"close", "review_required"}
-    assert 0 <= prediction["totals_prediction"]["consistency_difference_percentage_points"] <= 100
+    totals = prediction["totals_prediction"]
+    assert totals["consistency_status"] in {"close", "review_required"}
+    assert 0 <= totals["consistency_difference_percentage_points"] <= 100
+    assert totals["validation_quality"] in {
+        "validated_better_than_prevalence_baseline",
+        "below_or_not_proven_better_than_prevalence_baseline",
+        "not_evaluated",
+    }
+    assert totals["recommendation_eligible"] is (
+        totals["validation_quality"] == "validated_better_than_prevalence_baseline"
+        and totals["consistency_status"] == "close"
+    )
+    if not totals["recommendation_eligible"]:
+        assert totals["quality_warning"]
     assert set(prediction["market_quality"]) == {
         "one_x_two", "handicap_1x2", "home_goal_bands", "away_goal_bands", "goal_totals"
     }
