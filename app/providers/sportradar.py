@@ -112,15 +112,23 @@ class SportradarClient:
             if configured else "SPORTRADAR_API_KEY is not configured.",
         )
 
-    async def _get_json(self, feed_path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        if not self._api_key or not self._api_key.strip():
-            raise ProviderNotConfigured("SPORTRADAR_API_KEY is not configured.")
+    async def _get_json(
+        self,
+        feed_path: str,
+        params: dict[str, Any] | None = None,
+        *,
+        api_family: str = "soccer",
+        api_key: str | None = None,
+    ) -> dict[str, Any]:
+        request_key = api_key or self._api_key
+        if not request_key or not request_key.strip():
+            raise ProviderNotConfigured("Sportradar API key is not configured.")
 
-        self._reserve_quota(feed_path)
-        url = f"{self.BASE_URL}/soccer/{self.access_level}/v4/{self.language}/{feed_path}.json"
+        self._reserve_quota(f"{api_family}/{feed_path}")
+        url = f"{self.BASE_URL}/{api_family}/{self.access_level}/v4/{self.language}/{feed_path}.json"
         headers = {
             "accept": "application/json",
-            "x-api-key": self._api_key.strip(),
+            "x-api-key": request_key.strip(),
         }
         try:
             async with httpx.AsyncClient(
@@ -399,6 +407,17 @@ class SportradarClient:
             "response_keys": sorted(payload.keys()),
             "raw_response": payload,
         }
+
+    async def fetch_event_extended_summary(self, sport_event_id: str) -> dict[str, Any]:
+        """Retrieve extended match/team/player statistics when the event is covered."""
+        if not isinstance(sport_event_id, str) or not sport_event_id.startswith("sr:sport_event:") or not sport_event_id.removeprefix("sr:sport_event:").isdigit():
+            raise ValueError("Invalid Sportradar sport event ID.")
+        api_key = getattr(settings, "sportradar_extended_api_key", None) or self._api_key
+        return await self._get_json(
+            f"sport_events/{sport_event_id}/extended_summary",
+            api_family="soccer-extended",
+            api_key=api_key,
+        )
 
     async def fetch_match_data(self, sport_event_id: str) -> dict[str, Any]:
         """Fetch event summary and lineup feeds independently.
