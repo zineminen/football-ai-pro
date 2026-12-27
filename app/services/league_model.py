@@ -64,6 +64,33 @@ def _log_loss(weights: list[list[float]], rows: list[tuple[list[float], int]]) -
     return total / len(rows)
 
 
+def _multiclass_metrics(weights: list[list[float]], rows: list[tuple[list[float], int]]) -> dict[str, float | int | None]:
+    """Evaluate a multiclass head on its chronological holdout without refitting."""
+    if not rows:
+        return {"validation_matches": 0, "validation_accuracy": None, "validation_brier_score": None, "validation_log_loss": None}
+    correct = 0
+    brier_sum = 0.0
+    loss_sum = 0.0
+    for features, label in rows:
+        probs = _softmax([
+            sum(w * x for w, x in zip(class_weights, features))
+            for class_weights in weights
+        ])
+        correct += int(max(range(len(probs)), key=lambda i: probs[i]) == label)
+        brier_sum += sum(
+            (probs[i] - (1.0 if i == label else 0.0)) ** 2
+            for i in range(len(probs))
+        )
+        loss_sum -= math.log(max(1e-12, probs[label]))
+    count = len(rows)
+    return {
+        "validation_matches": count,
+        "validation_accuracy": correct / count,
+        "validation_brier_score": brier_sum / count,
+        "validation_log_loss": loss_sum / count,
+    }
+
+
 def _fit(rows: list[tuple[list[float], int]], epochs: int = 700) -> list[list[float]]:
     weights = [[0.0] * FEATURE_COUNT for _ in range(3)]
     if not rows:
@@ -251,6 +278,9 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         probs = _softmax([sum(w * x for w, x in zip(class_weights, features)) for class_weights in weights])
         correct += int(max(range(3), key=lambda i: probs[i]) == label)
         brier_sum += sum((probs[i] - (1.0 if i == label else 0.0)) ** 2 for i in range(3))
+    home_goal_metrics = _multiclass_metrics(home_goal_weights, home_goal_rows[split:])
+    away_goal_metrics = _multiclass_metrics(away_goal_weights, away_goal_rows[split:])
+    total_goal_metrics = _multiclass_metrics(total_goal_weights, total_goal_rows[split:])
     metrics = {
         "train_matches": len(train_rows),
         "validation_matches": len(validation_rows),
@@ -259,6 +289,9 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         "validation_brier_score": brier_sum / len(validation_rows) if validation_rows else None,
         "goal_margin_validation_accuracy": margin_correct / len(margin_validation_rows) if margin_validation_rows else None,
         "goal_margin_validation_brier_score": margin_brier_sum / len(margin_validation_rows) if margin_validation_rows else None,
+        "home_goal_validation": home_goal_metrics,
+        "away_goal_validation": away_goal_metrics,
+        "total_goal_validation": total_goal_metrics,
         "temporal_split": "first 80% train, final 20% validation",
     }
     artifact = {
