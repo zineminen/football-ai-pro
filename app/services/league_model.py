@@ -91,6 +91,92 @@ def _multiclass_metrics(weights: list[list[float]], rows: list[tuple[list[float]
     }
 
 
+def _walk_forward_validation(
+    rows: list[tuple[list[float], int]],
+    *,
+    folds: int = 4,
+    initial_train_fraction: float = 0.60,
+) -> dict[str, Any]:
+    """Expanding-window validation: every test block is later than its training data."""
+    count = len(rows)
+    first_test = max(1, int(count * initial_train_fraction))
+    if folds < 2 or count - first_test < folds:
+        return {
+            "fold_count": 0,
+            "validation_matches": 0,
+            "model_brier_score": None,
+            "baseline_brier_score": None,
+            "improved_folds": 0,
+            "quality_status": "below_or_not_proven_better_than_prevalence_baseline",
+        }
+
+    model_brier_total = 0.0
+    baseline_brier_total = 0.0
+    validation_count = 0
+    improved_folds = 0
+    completed_folds = 0
+    class_count = len(CLASS_NAMES)
+
+    for fold in range(folds):
+        start = first_test + ((count - first_test) * fold // folds)
+        end = first_test + ((count - first_test) * (fold + 1) // folds)
+        train_rows = rows[:start]
+        validation_rows = rows[start:end]
+        if not train_rows or not validation_rows:
+            continue
+
+        weights = _fit(train_rows)
+        class_rates = [
+            sum(1 for _, label in train_rows if label == class_index) / len(train_rows)
+            for class_index in range(class_count)
+        ]
+        fold_model_brier = 0.0
+        fold_baseline_brier = 0.0
+        for features, label in validation_rows:
+            probabilities = _softmax([
+                sum(weight * value for weight, value in zip(class_weights, features))
+                for class_weights in weights
+            ])
+            fold_model_brier += sum(
+                (probabilities[index] - (1.0 if label == index else 0.0)) ** 2
+                for index in range(class_count)
+            )
+            fold_baseline_brier += sum(
+                (class_rates[index] - (1.0 if label == index else 0.0)) ** 2
+                for index in range(class_count)
+            )
+
+        if fold_model_brier < fold_baseline_brier:
+            improved_folds += 1
+        model_brier_total += fold_model_brier
+        baseline_brier_total += fold_baseline_brier
+        validation_count += len(validation_rows)
+        completed_folds += 1
+
+    model_score = model_brier_total / validation_count if validation_count else None
+    baseline_score = baseline_brier_total / validation_count if validation_count else None
+    proven = (
+        validation_count >= 40
+        and completed_folds == folds
+        and improved_folds >= folds - 1
+        and model_score is not None
+        and baseline_score is not None
+        and model_score < baseline_score
+    )
+    return {
+        "fold_count": completed_folds,
+        "validation_matches": validation_count,
+        "model_brier_score": model_score,
+        "baseline_brier_score": baseline_score,
+        "improved_folds": improved_folds,
+        "required_improved_folds": folds - 1,
+        "quality_status": (
+            "validated_better_than_prevalence_baseline"
+            if proven else "below_or_not_proven_better_than_prevalence_baseline"
+        ),
+    }
+
+
 TRAINING_EPOCHS = 350
 
 
@@ -352,11 +438,16 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     )
     metrics["prevalence_baseline_brier_score"] = baseline_brier
     metrics["improves_prevalence_baseline"] = improves_baseline
-    metrics["quality_status"] = (
+    # Recommendation eligibility uses repeated expanding-window validation,
+    # not a single lucky 20% holdout. Keep the original holdout metrics for audit.
+    walk_forward_metrics = _walk_forward_validation(rows)
+    metrics["walk_forward_validation"] = walk_forward_metrics
+    metrics["single_holdout_quality_status"] = (
         "validated_better_than_prevalence_baseline"
         if improves_baseline and len(validation_rows) >= 20
         else "below_or_not_proven_better_than_prevalence_baseline"
     )
+    metrics["quality_status"] = walk_forward_metrics["quality_status"]
 
     def add_prevalence_baseline(
         metric: dict[str, Any],
