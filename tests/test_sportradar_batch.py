@@ -557,7 +557,7 @@ def test_backfill_skips_events_already_checked_without_period_coverage(monkeypat
         raise AssertionError("checked event must not trigger another provider request")
     monkeypatch.setattr(automatic, "_invoke", no_call)
     result = asyncio.run(automatic._backfill_half_time_history("EPL", object()))
-    assert result["status"] == "no_missing_half_time_candidate"
+    assert result["status"] == "no_missing_history_enrichment_candidate"
 
 
 
