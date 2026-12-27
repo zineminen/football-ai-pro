@@ -170,12 +170,13 @@ def test_recent_baseline_snapshot_prevents_duplicate_model_runs():
     ) is False
 
 
-def test_collection_reuses_ready_model_when_history_is_unchanged(monkeypatch):
+def test_collection_retrains_outdated_artifact_for_multimarket_version(monkeypatch):
     import app.providers.sportradar_batch as automatic
 
     class ExistingArtifact:
         model_version = "fapro-softmax-1.1-handicap"
         sample_count = 167
+        artifact = {}
 
     class FakeSession:
         def __enter__(self):
@@ -188,16 +189,12 @@ def test_collection_reuses_ready_model_when_history_is_unchanged(monkeypatch):
             return ExistingArtifact()
 
     monkeypatch.setattr(automatic, "SessionLocal", lambda: FakeSession())
-
-    def unexpected_training(league):
-        raise AssertionError("unchanged verified history must not trigger model retraining")
-
-    monkeypatch.setattr(automatic, "_train_league_model_sync", unexpected_training)
+    monkeypatch.setattr(automatic, "_train_league_model_sync", lambda league: {
+        "status": "trained", "model_version": automatic.MODEL_VERSION, "sample_count": 167,
+    })
     result = automatic._train_existing_league_history("EPL", "page_already_audited")
-
-    assert result["status"] == "already_ready"
-    assert result["model_version"] == "fapro-softmax-1.1-handicap"
-    assert result["sample_count"] == 167
+    assert result["status"] == "trained"
+    assert result["model_version"] == automatic.MODEL_VERSION
 
 
 def test_upcoming_only_refresh_runs_without_historical_backfill(monkeypatch):
