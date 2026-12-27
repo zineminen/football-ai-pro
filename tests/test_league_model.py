@@ -60,6 +60,16 @@ def test_league_model_trains_and_returns_probabilities_from_verified_history():
     assert set(prediction["feature_values"]) == {
         "intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"
     }
+    handicap = prediction["handicap_prediction"]
+    assert handicap["status"] == "completed"
+    assert handicap["line_source"] == "model_scenario_not_market_odds"
+    assert handicap["home_handicap"] in (-1, 1)
+    handicap_probs = handicap["probabilities"]
+    assert set(handicap_probs) == {
+        "handicap_home_win", "handicap_draw", "handicap_home_lose"
+    }
+    assert abs(sum(handicap_probs.values()) - 100) < 0.1
+    assert len(handicap["goal_margin_distribution"]) == 7
     db.close()
 
 
