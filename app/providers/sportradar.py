@@ -12,6 +12,7 @@ import httpx
 
 from app.config import settings
 from app.providers.base import ProviderNotConfigured, ProviderStatus
+from app.services.provider_quota import reserve_provider_request
 
 
 class SportradarAPIError(RuntimeError):
@@ -85,6 +86,23 @@ class SportradarClient:
         if self.timeout_seconds <= 0:
             raise ValueError("SPORTRADAR_TIMEOUT_SECONDS must be positive.")
 
+    @staticmethod
+    def _reserve_quota(endpoint: str) -> None:
+        try:
+            quota = reserve_provider_request(endpoint)
+        except Exception:
+            raise SportradarAPIError(
+                "quota_ledger_unavailable",
+                "Sportradar request blocked because the durable quota ledger is unavailable.",
+            ) from None
+        if not quota["allowed"]:
+            raise SportradarAPIError(
+                "trial_quota_guard",
+                f"Sportradar trial safety limit reached: {quota['used']}/{quota['limit']} requests "
+                f"in the rolling {quota['window_days']}-day window; upstream request was not sent.",
+                429,
+            )
+
     def status(self) -> ProviderStatus:
         configured = bool(self._api_key and self._api_key.strip())
         return ProviderStatus(
@@ -98,6 +116,7 @@ class SportradarClient:
         if not self._api_key or not self._api_key.strip():
             raise ProviderNotConfigured("SPORTRADAR_API_KEY is not configured.")
 
+        self._reserve_quota(feed_path)
         url = f"{self.BASE_URL}/soccer/{self.access_level}/v4/{self.language}/{feed_path}.json"
         headers = {
             "accept": "application/json",
@@ -328,6 +347,7 @@ class SportradarClient:
         api_key = getattr(settings, "sportradar_odds_api_key", None) or self._api_key
         if not api_key or not api_key.strip():
             raise ProviderNotConfigured("SPORTRADAR_ODDS_API_KEY or SPORTRADAR_API_KEY is not configured.")
+        self._reserve_quota(f"oddscomparison-prematch/{sport_event_id}/sport_event_markets")
         url = f"https://api.sportradar.com/oddscomparison-prematch/{self.access_level}/v2/en/sport_events/{sport_event_id}/sport_event_markets.json"
         try:
             async with httpx.AsyncClient(
