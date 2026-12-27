@@ -4,9 +4,10 @@ from datetime import datetime, timezone
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
+from sqlalchemy import inspect, text
 from app.config import settings
 from app.database import Base, engine, get_db
-from app.models import Match, DataSnapshot
+from app.models import Match, DataSnapshot, ModelRun
 from app.models_history import HistoricalMatchRecord  # register history table before create_all
 from app.models_trained import LeagueModelArtifact  # register trained model artifacts
 from app.services.league_model import train_league_model, get_league_model_status
@@ -78,6 +79,33 @@ def prediction_page():
 @app.get("/health")
 def health():
     return {"status": "ok", "service": "football-ai-pro", "version": "3.10.0"}
+
+
+@app.get("/v1/system/database-status")
+def database_status():
+    """Verify the configured database and required application tables without exposing credentials."""
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        tables = set(inspect(engine).get_table_names())
+        required = {
+            "matches", "data_snapshots", "model_runs",
+            "historical_match_records", "league_model_artifacts",
+        }
+        missing = sorted(required - tables)
+        return {
+            "status": "connected" if not missing else "connected_missing_tables",
+            "database_configured": bool(settings.database_url),
+            "required_tables_present": not missing,
+            "missing_tables": missing,
+            "required_tables": sorted(required),
+        }
+    except Exception as exc:
+        return {
+            "status": "connection_failed",
+            "database_configured": bool(settings.database_url),
+            "error_type": type(exc).__name__,
+        }
 
 @app.get("/v1/system/status")
 def system_status(db: Session = Depends(get_db)):
