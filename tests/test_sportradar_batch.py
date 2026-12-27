@@ -5,52 +5,35 @@ from app.main import app
 client = TestClient(app)
 
 
-def test_batch_check_requires_server_side_key(monkeypatch):
-    import app.providers.sportradar_batch as batch
-
-    monkeypatch.setattr(batch.settings, "sportradar_api_key", None)
-    response = client.get("/v1/providers/sportradar/batch-check/run-one/LALIGA/teams")
-    assert response.status_code == 503
-    assert response.json()["detail"]["status"] == "not_configured"
-
-
-def test_batch_check_runs_one_allowed_read_only_check(monkeypatch):
-    import app.providers.sportradar_batch as batch
-
-    async def fake_teams_check(league_key):
-        return {
-            "status": "accessible",
-            "league_key": league_key,
-            "competitor_count": 20,
-            "validation_scope": "test only",
-        }
-
-    monkeypatch.setattr(batch.settings, "sportradar_api_key", "unit-test-only")
-    monkeypatch.setitem(batch.BATCH_CHECKS, "teams", fake_teams_check)
-
-    response = client.get("/v1/providers/sportradar/batch-check/run-one/LALIGA/teams")
+def test_automatic_validation_status_is_read_only():
+    response = client.get("/v1/providers/sportradar/auto-check/status")
     assert response.status_code == 200
     body = response.json()
-    assert body["league_key"] == "LALIGA"
-    assert body["check"] == "teams"
-    assert body["status"] == "accessible"
-    assert body["data"]["competitor_count"] == 20
+    assert body["enabled"] is True
+    assert body["total"] == 14
+    assert isinstance(body["results"], list)
 
 
-def test_batch_check_rejects_unknown_league_and_check(monkeypatch):
-    import app.providers.sportradar_batch as batch
-
-    monkeypatch.setattr(batch.settings, "sportradar_api_key", "unit-test-only")
-    bad_league = client.get("/v1/providers/sportradar/batch-check/run-one/U19/teams")
-    bad_check = client.get("/v1/providers/sportradar/batch-check/run-one/LALIGA/odds")
-    assert bad_league.status_code == 400
-    assert bad_check.status_code == 400
-
-
-def test_batch_validation_page_is_resumable():
+def test_automatic_validation_page_does_not_require_browser_runner():
     response = client.get("/v1/providers/sportradar/batch-check/page")
     assert response.status_code == 200
-    assert "六联赛可恢复自动验证" in response.text
-    assert "localStorage" in response.text
-    assert "61000" in response.text
-    assert "Render重启" in response.text
+    assert "服务端自动验证状态" in response.text
+    assert "无需点击启动" in response.text
+    assert "localStorage" not in response.text
+    assert "开始 / 继续自动验证" not in response.text
+
+
+def test_automatic_validation_runner_targets_seven_adult_leagues():
+    import app.providers.sportradar_batch as automatic
+
+    assert automatic.AUTO_LEAGUES == [
+        "EPL",
+        "LALIGA",
+        "SERIE_A",
+        "BUNDESLIGA",
+        "LIGUE_1",
+        "J_LEAGUE",
+        "A_LEAGUE_MEN",
+    ]
+    assert automatic.REQUEST_GAP_SECONDS >= 60
+    assert automatic.CYCLE_GAP_SECONDS >= 60 * 60
