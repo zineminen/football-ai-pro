@@ -664,7 +664,7 @@ def retrain_all_models_status(db: Session = Depends(get_db)):
     )
     return {
         "deployment_ready": True,
-        "deployment_revision": "fapro-3.10-multimarket-r5",
+        "deployment_revision": "fapro-3.10-multimarket-r6",
         "status": state,
         "target_model_version": "fapro-softmax-1.2-multimarket",
         "multi_market_ready_leagues": len(ready),
