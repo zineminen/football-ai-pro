@@ -506,7 +506,7 @@ def _has_verified_half_time(raw_record: Any) -> bool:
 
 
 async def _backfill_half_time_history(league: str, client: SportradarClient) -> dict[str, Any]:
-    """Fetch one missing period-score summary per league pass; append an audit revision."""
+    """Backfill one recent missing period-score summary per league pass; append an audit revision."""
     with SessionLocal() as db:
         records = list(db.scalars(
             select(HistoricalMatchRecord)
@@ -517,7 +517,7 @@ async def _backfill_half_time_history(league: str, client: SportradarClient) -> 
                 HistoricalMatchRecord.match_status.in_(["closed", "ended", "finished"]),
                 HistoricalMatchRecord.provider_match_id.is_not(None),
             )
-            .order_by(HistoricalMatchRecord.kickoff_utc.asc(), HistoricalMatchRecord.id.asc())
+            .order_by(HistoricalMatchRecord.kickoff_utc.desc(), HistoricalMatchRecord.id.desc())
         ))
     enriched_ids = {
         row.provider_match_id for row in records

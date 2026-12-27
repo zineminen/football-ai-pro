@@ -306,6 +306,58 @@ def test_scheduled_enrichment_collects_three_feeds_for_one_verified_fixture(monk
 
 
 
+def test_backfill_half_time_prioritizes_newest_unchecked_match(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    import app.providers.sportradar_batch as automatic
+
+    newest = SimpleNamespace(
+        provider_match_id="sr:sport_event:newest",
+        home_team_id="sr:competitor:1",
+        away_team_id="sr:competitor:2",
+        home_score=2,
+        away_score=0,
+        raw_record={},
+    )
+    older = SimpleNamespace(
+        provider_match_id="sr:sport_event:older",
+        home_team_id="sr:competitor:3",
+        away_team_id="sr:competitor:4",
+        home_score=1,
+        away_score=0,
+        raw_record={},
+    )
+
+    class FakeSession:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def scalars(self, statement):
+            compiled = str(statement)
+            assert "ORDER BY historical_match_records.kickoff_utc DESC" in compiled
+            assert "historical_match_records.id DESC" in compiled
+            return [newest, older]
+
+    class FakeClient:
+        def __init__(self): self.requested_path = None
+        async def _get_json(self, path):
+            self.requested_path = path
+            return None
+
+    client = FakeClient()
+    monkeypatch.setattr(automatic, "SessionLocal", lambda: FakeSession())
+
+    async def invoke(league, check_name, fn):
+        assert check_name == "historical_half_time_backfill"
+        return await fn()
+
+    monkeypatch.setattr(automatic, "_invoke", invoke)
+    result = asyncio.run(automatic._backfill_half_time_history("EPL", client))
+
+    assert result["status"] == "summary_fetch_failed"
+    assert result["event_id"] == "sr:sport_event:newest"
+    assert client.requested_path == "sport_events/sr:sport_event:newest/summary"
+
+
 def test_backfill_half_time_appends_only_matching_official_summary(monkeypatch):
     import asyncio
     from types import SimpleNamespace
