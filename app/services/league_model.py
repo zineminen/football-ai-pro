@@ -444,9 +444,28 @@ def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
                 if artifact.status == "ready" and (artifact.metrics or {}).get("quality_status") == "validated_better_than_prevalence_baseline"
                 else "trained_quality_warning" if artifact.status == "ready" else "unavailable"
             ),
-            "handicap_1x2": "trained" if artifact.status == "ready" and len(artifact_data.get("goal_margin_weights", [])) == len(MARGIN_CLASS_NAMES) else "unavailable",
-            "exact_score": "trained" if multi_market_ready else "needs_retraining",
-            "goal_totals": "trained" if multi_market_ready else "needs_retraining",
+            "handicap_1x2": (
+                "trained_quality_pass"
+                if artifact.status == "ready"
+                and len(artifact_data.get("goal_margin_weights", [])) == len(MARGIN_CLASS_NAMES)
+                and ((artifact.metrics or {}).get("goal_margin_validation") or {}).get("quality_status") == "validated_better_than_prevalence_baseline"
+                else "trained_quality_warning"
+                if artifact.status == "ready" and len(artifact_data.get("goal_margin_weights", [])) == len(MARGIN_CLASS_NAMES)
+                else "unavailable"
+            ),
+            "exact_score": (
+                "trained_quality_pass"
+                if multi_market_ready
+                and ((artifact.metrics or {}).get("home_goal_validation") or {}).get("quality_status") == "validated_better_than_prevalence_baseline"
+                and ((artifact.metrics or {}).get("away_goal_validation") or {}).get("quality_status") == "validated_better_than_prevalence_baseline"
+                else "trained_quality_warning" if multi_market_ready else "needs_retraining"
+            ),
+            "goal_totals": (
+                "trained_quality_pass"
+                if multi_market_ready
+                and ((artifact.metrics or {}).get("total_goal_validation") or {}).get("quality_status") == "validated_better_than_prevalence_baseline"
+                else "trained_quality_warning" if multi_market_ready else "needs_retraining"
+            ),
             "half_time_full_time": "trained" if len(artifact_data.get("half_time_full_time_weights", [])) == 9 else "unavailable_no_verified_half_time_history",
             "corners": "unavailable_no_verified_corner_history",
             "set_pieces": "unavailable_no_verified_set_piece_history",
