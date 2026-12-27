@@ -1,7 +1,7 @@
 name: upcoming-fixture-refresh
 on:
   schedule:
-    - cron: "0 0,12 * * *"
+    - cron: "0 12 * * *"
   workflow_dispatch:
 permissions:
   contents: read
