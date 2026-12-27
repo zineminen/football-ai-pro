@@ -220,3 +220,30 @@ def test_prematch_odds_uses_separate_odds_comparison_host_and_path():
     result = asyncio.run(client.fetch_prematch_odds("sr:sport_event:123"))
     assert result["status"] == "accessible"
     assert result["market_count"] == 1
+
+
+def test_prematch_odds_preserves_successful_response_without_market_coverage():
+    def handler(request):
+        return httpx.Response(200, json={
+            "generated_at": "2026-12-27T00:00:00Z",
+            "sport_event": {"id": "sr:sport_event:123"},
+            "coverage": {"markets": False},
+        }, headers={"content-type": "application/json"})
+    client = SportradarClient(api_key="test-secret", transport=httpx.MockTransport(handler))
+    result = asyncio.run(client.fetch_prematch_odds("sr:sport_event:123"))
+    assert result["status"] == "accessible"
+    assert result["market_status"] == "no_markets_field"
+    assert result["market_count"] == 0
+    assert result["raw_response"]["coverage"]["markets"] is False
+
+
+def test_prematch_odds_accepts_nested_market_envelope():
+    def handler(request):
+        return httpx.Response(200, json={
+            "data": {"markets": [{"id": "sr:market:1", "name": "1x2", "books": []}]},
+        }, headers={"content-type": "application/json"})
+    client = SportradarClient(api_key="test-secret", transport=httpx.MockTransport(handler))
+    result = asyncio.run(client.fetch_prematch_odds("sr:sport_event:123"))
+    assert result["market_status"] == "available"
+    assert result["market_count"] == 1
+    assert result["markets"][0]["name"] == "1x2"
