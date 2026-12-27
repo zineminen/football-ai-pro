@@ -243,7 +243,7 @@ def system_status(db: Session = Depends(get_db)):
             "state": "not_tested",
             "note": "A one-request live catalog check is available; it does not validate every league feed.",
         },
-        "prediction_engine": {"ready": ready_model_count > 0, "ready_leagues": ready_model_count, "total_leagues": len(LEAGUES), "note": "A trained model alone is insufficient; each match also needs a verified pre-match snapshot."},
+        "prediction_engine": {"ready": ready_model_count > 0, "ready_leagues": ready_model_count, "multi_market_ready_leagues": sum(1 for item in model_states.values() if item.get("multi_market_ready")), "total_leagues": len(LEAGUES), "note": "Score and totals modules require the latest league-specific multi-market training artifact; half-time/full-time, corners and set pieces remain unavailable until verified training data exists."},
         "prediction_allowed": None,
         "prediction_permission": {
             "scope": "per_match",
@@ -619,7 +619,9 @@ def model_status(db: Session = Depends(get_db)):
         "ready_leagues": ready,
         "total_leagues": len(LEAGUES),
         "models": statuses,
-        "prediction_scope": "1X2 model readiness only; match-specific live-data quality gates still apply",
+        "prediction_scope": "per-league module readiness; each match still requires verified fresh pre-match data",
+        "multi_market_ready_leagues": sum(1 for item in statuses.values() if item.get("multi_market_ready")),
+        "market_modules": {key: item.get("modules", {}) for key, item in statuses.items()},
     }
 
 
