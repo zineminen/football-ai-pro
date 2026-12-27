@@ -194,6 +194,18 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     home_goal_rows = [(features, min(4, int(record.home_score))) for (features, _), record in zip(rows, valid_records)]
     away_goal_rows = [(features, min(4, int(record.away_score))) for (features, _), record in zip(rows, valid_records)]
     total_goal_rows = [(features, min(6, int(record.home_score) + int(record.away_score))) for (features, _), record in zip(rows, valid_records)]
+    half_time_full_time_rows = []
+    for (features, full_time_label), record in zip(rows, valid_records):
+        raw = record.raw_record if isinstance(record.raw_record, dict) else {}
+        half_home = raw.get("half_time_home_score")
+        half_away = raw.get("half_time_away_score")
+        if (
+            isinstance(half_home, int) and not isinstance(half_home, bool) and half_home >= 0
+            and isinstance(half_away, int) and not isinstance(half_away, bool) and half_away >= 0
+            and half_home <= int(record.home_score) and half_away <= int(record.away_score)
+        ):
+            half_time_label = 0 if half_home > half_away else 1 if half_home == half_away else 2
+            half_time_full_time_rows.append((features, half_time_label * 3 + full_time_label))
     if len(rows) < MIN_TRAINING_MATCHES or len(teams) < MIN_TEAMS:
         return {
             "status": "insufficient_verified_history",
@@ -216,6 +228,11 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     home_goal_weights = _fit_multiclass(home_goal_rows[:split], 5)
     away_goal_weights = _fit_multiclass(away_goal_rows[:split], 5)
     total_goal_weights = _fit_multiclass(total_goal_rows[:split], 7)
+    htft_split = max(1, int(len(half_time_full_time_rows) * 0.8))
+    htft_weights = (
+        _fit_multiclass(half_time_full_time_rows[:htft_split], 9)
+        if len(half_time_full_time_rows) >= MIN_TRAINING_MATCHES else []
+    )
     margin_correct = 0
     margin_brier_sum = 0.0
     for features, label in margin_validation_rows:
@@ -251,6 +268,9 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         "home_goal_weights": home_goal_weights,
         "away_goal_weights": away_goal_weights,
         "total_goal_weights": total_goal_weights,
+        "half_time_full_time_weights": htft_weights,
+        "half_time_full_time_sample_count": len(half_time_full_time_rows),
+        "half_time_full_time_classes": ["home_home", "home_draw", "home_away", "draw_home", "draw_draw", "draw_away", "away_home", "away_draw", "away_away"],
         "goal_class_names": ["0", "1", "2", "3", "4+"],
         "total_goal_class_names": ["0", "1", "2", "3", "4", "5", "6+"],
         "feature_order": ["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"],
@@ -306,7 +326,7 @@ def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
             "handicap_1x2": "trained" if artifact.status == "ready" and len(artifact_data.get("goal_margin_weights", [])) == len(MARGIN_CLASS_NAMES) else "unavailable",
             "exact_score": "trained" if multi_market_ready else "needs_retraining",
             "goal_totals": "trained" if multi_market_ready else "needs_retraining",
-            "half_time_full_time": "unavailable_no_verified_half_time_history",
+            "half_time_full_time": "trained" if len(htft_weights) == 9 else "unavailable_no_verified_half_time_history",
             "corners": "unavailable_no_verified_corner_history",
             "set_pieces": "unavailable_no_verified_set_piece_history",
             "live_odds": "audit_only_not_model_input",
@@ -376,6 +396,7 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
     home_goal_weights = artifact.get("home_goal_weights", [])
     away_goal_weights = artifact.get("away_goal_weights", [])
     total_goal_weights = artifact.get("total_goal_weights", [])
+    htft_weights = artifact.get("half_time_full_time_weights", [])
     score_prediction = {"status": "unavailable", "reason": "The league artifact must be retrained with the multi-market model."}
     totals_prediction = {"status": "unavailable", "reason": "The league artifact must be retrained with the multi-market model."}
     if len(home_goal_weights) == 5 and len(away_goal_weights) == 5 and len(total_goal_weights) == 7:
@@ -413,11 +434,26 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
             "over_2_5_line_source": "trained_historical_total_goal_classifier",
         }
 
+    htft_prediction = {"status": "unavailable", "reason": "No sufficient verified half-time score history; this league requires at least 100 verified HT/FT records."}
+    if len(htft_weights) == 9:
+        htft_probs = class_probabilities(htft_weights)
+        htft_names = artifact.get("half_time_full_time_classes", [
+            "home_home", "home_draw", "home_away", "draw_home", "draw_draw", "draw_away",
+            "away_home", "away_draw", "away_away",
+        ])
+        htft_prediction = {
+            "status": "completed",
+            "sample_count": artifact.get("half_time_full_time_sample_count", 0),
+            "distribution": {name: round(value * 100, 2) for name, value in zip(htft_names, htft_probs)},
+            "class_order": "half_time_result_then_full_time_result",
+        }
+
     return {
         "status": "completed",
         "handicap_prediction": handicap_prediction,
         "score_prediction": score_prediction,
         "totals_prediction": totals_prediction,
+        "half_time_full_time_prediction": htft_prediction,
         "market_module_status": {
             "one_x_two": "trained",
             "handicap_1x2": "trained" if handicap_prediction.get("status") == "completed" else "unavailable",
