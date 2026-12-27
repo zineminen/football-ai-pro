@@ -6,6 +6,7 @@ after a Render restart; this is a diagnostic runner, not durable ingestion.
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
@@ -23,6 +24,7 @@ from app.providers.sportradar import SportradarAPIError, SportradarClient
 from app.providers.sportradar_checks import TARGETS, teams_check, season_info_check
 
 router = APIRouter()
+logger = logging.getLogger("football_ai_pro.auto_collection")
 AUTO_LEAGUES = list(TARGETS)
 REQUEST_GAP_SECONDS = 61
 CYCLE_GAP_SECONDS = 24 * 60 * 60
@@ -34,7 +36,7 @@ _state: dict[str, Any] = {
     "status": "starting",
     "enabled": True,
     "completed": 0,
-    "total": len(AUTO_LEAGUES) * CHECKS_PER_LEAGUE,
+    "total": len(AUTO_LEAGUES) * (CHECKS_PER_LEAGUE + MAX_HISTORY_PER_LEAGUE - 1),
     "current": None,
     "results": [],
     "historical_results": [],
@@ -61,6 +63,7 @@ def _record(league: str, check_name: str, status: str, data: Any = None) -> None
     })
     _state["completed"] = len(_state["results"])
     _state["updated_at"] = _now()
+    logger.info("auto_collection league=%s check=%s status=%s", league, check_name, status)
 
 
 async def _invoke(league: str, check_name: str, fn: Callable[[], Awaitable[Any]]) -> Any:
@@ -122,6 +125,12 @@ def _persist_and_train(league: str, event_id: str, payload: dict[str, Any]) -> d
     with SessionLocal() as db:
         persistence = persist_historical_import(db, [normalized])
         training = train_league_model(db, league)
+    logger.info(
+        "historical_ingestion league=%s event=%s validation=%s inserted=%s duplicates=%s training=%s",
+        league, event_id, normalized.get("status"),
+        persistence.get("inserted", 0), persistence.get("already_present", 0),
+        training.get("status"),
+    )
     return {
         "event_id": event_id,
         "normalization_status": normalized.get("status"),
@@ -215,10 +224,11 @@ async def _run_league(league: str) -> bool:
         }
 
     if len(pending) < MAX_HISTORY_PER_LEAGUE:
-        await _skip(
-            league, "historical_collection_note",
-            f"Only {len(pending)} not-yet-audited completed events were available in the returned schedule window.",
-        )
+        _state["historical_results"].append({
+            "league_key": league,
+            "status": "collection_window_exhausted",
+            "new_events_found": len(pending),
+        })
 
     await asyncio.sleep(REQUEST_GAP_SECONDS)
     lineups = await _invoke(
@@ -260,7 +270,7 @@ async def _automatic_runner() -> None:
         _state.update({
             "status": "running",
             "completed": 0,
-            "total": len(AUTO_LEAGUES) * (CHECKS_PER_LEAGUE + MAX_HISTORY_PER_LEAGUE),
+            "total": len(AUTO_LEAGUES) * (CHECKS_PER_LEAGUE + MAX_HISTORY_PER_LEAGUE - 1),
             "current": None,
             "results": [],
             "historical_results": [],
