@@ -628,6 +628,16 @@ def model_status(db: Session = Depends(get_db)):
     }
 
 
+@app.get("/v1/models/retrain-all")
+def retrain_all_models_status():
+    """Deployment readiness probe for the protected all-league retraining route."""
+    return {
+        "status": "ready",
+        "target_model_version": "fapro-softmax-1.2-multimarket",
+        "provider_requests_made": 0,
+    }
+
+
 @app.post("/v1/models/retrain-all")
 def retrain_all_models(
     x_collection_token: str | None = Header(default=None),
