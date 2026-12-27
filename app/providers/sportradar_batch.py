@@ -11,8 +11,14 @@ from typing import Any, Awaitable, Callable
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
+from sqlalchemy import select
 
 from app.config import settings
+from app.database import SessionLocal
+from app.models_history import HistoricalMatchRecord
+from app.providers.sportradar_normalizer import normalize_sportradar_summary
+from app.services.historical_repository import persist_historical_import
+from app.services.league_model import train_league_model
 from app.providers.sportradar import SportradarAPIError, SportradarClient
 from app.providers.sportradar_checks import TARGETS, teams_check, season_info_check
 
@@ -22,6 +28,7 @@ REQUEST_GAP_SECONDS = 61
 CYCLE_GAP_SECONDS = 24 * 60 * 60
 MISSING_KEY_RETRY_SECONDS = 5 * 60
 CHECKS_PER_LEAGUE = 5
+MAX_HISTORY_PER_LEAGUE = 5
 
 _state: dict[str, Any] = {
     "status": "starting",
@@ -30,6 +37,7 @@ _state: dict[str, Any] = {
     "total": len(AUTO_LEAGUES) * CHECKS_PER_LEAGUE,
     "current": None,
     "results": [],
+    "historical_results": [],
     "started_at": None,
     "updated_at": None,
     "next_run_at": None,
@@ -88,6 +96,41 @@ async def _skip(league: str, check_name: str, reason: str) -> None:
     _record(league, check_name, "skipped", {"reason": reason})
 
 
+def _already_imported_event_ids(league: str) -> set[str]:
+    """Read persisted event IDs so each daily cycle advances through history."""
+    try:
+        with SessionLocal() as db:
+            rows = db.scalars(
+                select(HistoricalMatchRecord.provider_match_id).where(
+                    HistoricalMatchRecord.league_key == league,
+                    HistoricalMatchRecord.provider_match_id.is_not(None),
+                )
+            )
+            return {value for value in rows if isinstance(value, str)}
+    except Exception as exc:
+        _state["last_error"] = {"historical_database_read": type(exc).__name__}
+        return set()
+
+
+def _persist_and_train(league: str, event_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Persist an evidence-validated match audit row and train only if thresholds pass."""
+    normalized = normalize_sportradar_summary(league, payload)
+    normalized_id = (normalized.get("record") or {}).get("provider_match_id")
+    if normalized_id != event_id:
+        normalized["status"] = "quarantined"
+        normalized.setdefault("reasons", []).append("summary_event_id_mismatch")
+    with SessionLocal() as db:
+        persistence = persist_historical_import(db, [normalized])
+        training = train_league_model(db, league)
+    return {
+        "event_id": event_id,
+        "normalization_status": normalized.get("status"),
+        "quarantine_reasons": normalized.get("reasons", []),
+        "persistence": persistence,
+        "training": training,
+    }
+
+
 async def _run_league(league: str) -> bool:
     """Run five checks for a league; return False on key/entitlement rejection."""
     teams = await _invoke(league, "teams", lambda: teams_check(league))
@@ -124,34 +167,64 @@ async def _run_league(league: str) -> bool:
         await _skip(league, "lineups_sample", "No completed match in the returned schedule sample.")
         return True
 
-    sample = completed[-1]
-    event_id = sample["sport_event_id"]
-    await asyncio.sleep(REQUEST_GAP_SECONDS)
+    already_imported = _already_imported_event_ids(league)
+    pending = [
+        item for item in reversed(completed)
+        if item["sport_event_id"] not in already_imported
+    ][:MAX_HISTORY_PER_LEAGUE]
+    lineups_event_id = pending[0]["sport_event_id"] if pending else completed[-1]["sport_event_id"]
 
-    summary = await _invoke(
-        league,
-        "match_summary_sample",
-        lambda: client._get_json(f"sport_events/{event_id}/summary"),
-    )
-    if summary is None:
-        await _skip(league, "lineups_sample", "Summary request failed; lineup check not attempted.")
-        return True
-    stats = summary.get("statistics")
-    _state["results"][-1]["data"] = {
-        "sport_event_id": event_id,
-        "schedule_status": sample.get("status"),
-        "generated_at": summary.get("generated_at"),
-        "statistics_present": isinstance(stats, dict),
-        "statistics_top_level_fields": sorted(stats.keys()) if isinstance(stats, dict) else [],
-        "top_level_fields": sorted(summary.keys()),
-        "validation_scope": "one completed match summary; empty statistics are not counted as statistical coverage",
-    }
-    await asyncio.sleep(REQUEST_GAP_SECONDS)
+    for index, sample in enumerate(pending):
+        event_id = sample["sport_event_id"]
+        if index:
+            await asyncio.sleep(REQUEST_GAP_SECONDS)
+        check_name = "match_summary_sample" if index == 0 else "historical_summary_sample"
+        summary = await _invoke(
+            league,
+            check_name,
+            lambda event_id=event_id: client._get_json(f"sport_events/{event_id}/summary"),
+        )
+        if summary is None:
+            _state["historical_results"].append({
+                "league_key": league, "event_id": event_id, "status": "fetch_failed",
+            })
+            if _state["last_error"] and _state["last_error"].get("category") == "authentication_or_entitlement":
+                return False
+            continue
 
+        stats = summary.get("statistics")
+        try:
+            ingestion = _persist_and_train(league, event_id, summary)
+            history_status = ingestion["normalization_status"]
+        except Exception as exc:
+            ingestion = {"event_id": event_id, "error": type(exc).__name__}
+            history_status = "persistence_failed"
+        _state["historical_results"].append({
+            "league_key": league, "event_id": event_id,
+            "status": history_status, "result": ingestion,
+        })
+        _state["results"][-1]["data"] = {
+            "sport_event_id": event_id,
+            "schedule_status": sample.get("status"),
+            "generated_at": summary.get("generated_at"),
+            "statistics_present": isinstance(stats, dict),
+            "statistics_top_level_fields": sorted(stats.keys()) if isinstance(stats, dict) else [],
+            "top_level_fields": sorted(summary.keys()),
+            "historical_ingestion": ingestion,
+            "validation_scope": "official completed-match summary normalized, audited in PostgreSQL, and model retraining attempted only when evidence and sample thresholds pass",
+        }
+
+    if len(pending) < MAX_HISTORY_PER_LEAGUE:
+        await _skip(
+            league, "historical_collection_note",
+            f"Only {len(pending)} not-yet-audited completed events were available in the returned schedule window.",
+        )
+
+    await asyncio.sleep(REQUEST_GAP_SECONDS)
     lineups = await _invoke(
         league,
         "lineups_sample",
-        lambda: client._get_json(f"sport_events/{event_id}/lineups"),
+        lambda: client._get_json(f"sport_events/{lineups_event_id}/lineups"),
     )
     if lineups is not None:
         rows = lineups.get("lineups")
@@ -161,7 +234,7 @@ async def _run_league(league: str) -> bool:
             for row in rows if isinstance(row, dict) and isinstance(row.get("players"), list)
         )
         _state["results"][-1]["data"] = {
-            "sport_event_id": event_id,
+            "sport_event_id": lineups_event_id,
             "lineup_team_count": len(rows),
             "player_count": player_count,
             "generated_at": lineups.get("generated_at"),
@@ -187,9 +260,10 @@ async def _automatic_runner() -> None:
         _state.update({
             "status": "running",
             "completed": 0,
-            "total": len(AUTO_LEAGUES) * CHECKS_PER_LEAGUE,
+            "total": len(AUTO_LEAGUES) * (CHECKS_PER_LEAGUE + MAX_HISTORY_PER_LEAGUE),
             "current": None,
             "results": [],
+            "historical_results": [],
             "started_at": _now(),
             "updated_at": _now(),
             "last_error": None,
@@ -197,11 +271,13 @@ async def _automatic_runner() -> None:
         })
 
         blocked = False
-        for league in AUTO_LEAGUES:
+        for league_index, league in enumerate(AUTO_LEAGUES):
             can_continue = await _run_league(league)
             if not can_continue:
                 blocked = True
                 break
+            if league_index < len(AUTO_LEAGUES) - 1:
+                await asyncio.sleep(REQUEST_GAP_SECONDS)
 
         _state.update({
             "status": "blocked_by_entitlement" if blocked else "completed",
@@ -235,8 +311,8 @@ def automatic_validation_page():
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#1c293b;padding:14px;border-radius:9px}
 small{color:#bdc8d8}</style></head><body><h1>Football AI Pro 3.10</h1>
 <h2>服务端自动验证状态</h2>
-<p>服务器自动检查七个联赛的球队目录、赛季覆盖、赛程，以及抽样已结束比赛的统计摘要和阵容接口。</p>
-<p><small>每次只发起一个只读请求，至少间隔61秒；完成一轮后每日复查。免费实例休眠或重启后会重新开始，状态保存在当前服务进程内存中。</small></p>
+<p>服务器自动检查七个联赛，并把官方已结束比赛摘要逐场规范化、写入PostgreSQL审计表；每个联赛每轮最多新增5场，达到门槛后才尝试独立训练。</p>
+<p><small>上游请求至少间隔61秒；每轮完成后每日复查。已写入数据库的比赛ID会跳过，避免重复。免费实例休眠或重启会中断本轮，数据库中的历史记录仍保留。</small></p>
 <pre id="out">正在读取服务端状态…</pre>
 <script>
 const out=document.getElementById('out');
