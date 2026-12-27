@@ -722,6 +722,79 @@ refresh();setInterval(refresh,15000);
 </script></body></html>"""
 
 
+@router.post("/v1/providers/sportradar/auto-check/upcoming/run")
+async def run_upcoming_refresh(x_collection_token: str | None = Header(default=None)):
+    """Refresh confirmed upcoming fixtures only; keep historical backfill on its daily budget."""
+    expected_token = settings.sportradar_test_token
+    if not expected_token:
+        raise HTTPException(status_code=503, detail={"status": "not_configured"})
+    if not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
+        raise HTTPException(status_code=401, detail={"status": "unauthorized"})
+    if not settings.sportradar_api_key:
+        raise HTTPException(status_code=503, detail={"status": "not_configured"})
+    if _collection_lock.locked():
+        raise HTTPException(status_code=409, detail={"status": "collection_already_running"})
+
+    async with _collection_lock:
+        _state.update({
+            "status": "upcoming_refresh_running",
+            "enabled": True,
+            "completed": 0,
+            "total": len(AUTO_LEAGUES),
+            "current": None,
+            "results": [],
+            "historical_results": [],
+            "started_at": _now(),
+            "updated_at": _now(),
+            "next_run_at": None,
+            "last_error": None,
+        })
+        failures = []
+        considered = snapshots = completed = blocked = 0
+        client = SportradarClient()
+        for league in AUTO_LEAGUES:
+            schedule = await _invoke(
+                league,
+                "upcoming_schedule_refresh",
+                lambda league=league: client.fetch_season_schedule(
+                    TARGETS[league]["season_id"], limit=1000, start=0
+                ),
+            )
+            if not isinstance(schedule, dict):
+                failures.append({"league": league, "reason": "schedule_unavailable"})
+                continue
+            try:
+                result = await asyncio.to_thread(_persist_upcoming_predictions, league, schedule)
+                _record(league, "upcoming_prediction_refresh", "accessible", result)
+                considered += int(result.get("fixtures_considered", 0))
+                snapshots += int(result.get("baseline_snapshots_created", 0))
+                completed += int(result.get("model_runs_completed", 0))
+                blocked += int(result.get("model_runs_blocked", 0))
+            except Exception as exc:
+                logger.exception("upcoming_refresh_failed league=%s", league)
+                failures.append({"league": league, "reason": type(exc).__name__})
+        status = "completed" if not failures else "partial_failure"
+        _state.update({
+            "status": status,
+            "current": None,
+            "updated_at": _now(),
+            "last_error": failures or None,
+        })
+        return {
+            "status": status,
+            "leagues_processed": len(AUTO_LEAGUES) - len(failures),
+            "leagues_total": len(AUTO_LEAGUES),
+            "upcoming_fixtures_considered": considered,
+            "baseline_snapshots_created": snapshots,
+            "model_runs_completed": completed,
+            "model_runs_blocked": blocked,
+            "failures": failures,
+            "started_at": _state.get("started_at"),
+            "completed_at": _state.get("updated_at"),
+            "note": "Upcoming schedule refresh only; does not fetch historical event summaries, injuries, confirmed lineups or odds.",
+        }
+
+
 _collection_lock = asyncio.Lock()
 
 
