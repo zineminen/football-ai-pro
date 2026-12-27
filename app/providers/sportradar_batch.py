@@ -128,6 +128,27 @@ def _already_imported_event_ids(league: str) -> set[str]:
         return set()
 
 
+def _train_existing_league_history(league: str, trigger: str) -> dict[str, Any]:
+    """Train from already-audited history even when this pass imports no new rows."""
+    try:
+        with SessionLocal() as db:
+            training = train_league_model(db, league)
+        print(
+            f"historical_batch_training league={league} inserted=0 "
+            f"trigger={trigger} training={training.get('status')} "
+            f"verified_matches={training.get('verified_match_count', training.get('sample_count', 0))}",
+            flush=True,
+        )
+        return training
+    except Exception as exc:
+        print(
+            f"historical_batch_training league={league} inserted=0 "
+            f"trigger={trigger} status=failed error={type(exc).__name__}",
+            flush=True,
+        )
+        return {"status": "failed", "error": type(exc).__name__}
+
+
 def _persist_history(league: str, event_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Persist one evidence-validated row; defer model fitting until the league batch ends."""
     normalized = normalize_sportradar_summary(league, payload)
@@ -216,6 +237,7 @@ async def _run_league(league: str) -> bool:
         # End of this season feed: restart from the first page on the next cycle.
         _schedule_offsets[offset_key] = 0
         _pinned_seasons.pop(league, None)
+        _train_existing_league_history(league, "empty_schedule_page")
         await _skip(league, "historical_summary_sample", "Schedule page empty; pagination reset to first page.")
         return True
 
@@ -229,6 +251,7 @@ async def _run_league(league: str) -> bool:
     if not completed:
         _schedule_offsets[offset_key] = page_start + returned_count
         _pinned_seasons.pop(league, None)
+        _train_existing_league_history(league, "page_without_completed_matches")
         await _skip(league, "historical_summary_sample", "No completed match on this schedule page; advancing pagination offset.")
         return True
 
@@ -242,6 +265,7 @@ async def _run_league(league: str) -> bool:
     if not pending:
         _schedule_offsets[offset_key] = page_start + returned_count
         _pinned_seasons.pop(league, None)
+        _train_existing_league_history(league, "page_already_audited")
         await _skip(league, "historical_summary_sample", "All completed matches on this schedule page are audited; advancing pagination offset.")
         return True
 
@@ -309,21 +333,24 @@ async def _run_league(league: str) -> bool:
             "historical_ingestion": ingestion,
             "validation_scope": "official completed fixture and score evidence normalized and audited in PostgreSQL; model fitting is deferred until the league batch ends",
         }
-    if batch_inserted:
-        try:
-            with SessionLocal() as db:
-                training = train_league_model(db, league)
-            print(
-                f"historical_batch_training league={league} inserted={batch_inserted} "
-                f"training={training.get('status')}",
-                flush=True,
-            )
-        except Exception as exc:
-            print(
-                f"historical_batch_training league={league} inserted={batch_inserted} "
-                f"status=failed error={type(exc).__name__}",
-                flush=True,
-            )
+    # Always evaluate the league's existing verified dataset. A page may
+    # contain only already-imported rows, but the model may never have been
+    # trained after those rows were first persisted.
+    try:
+        with SessionLocal() as db:
+            training = train_league_model(db, league)
+        print(
+            f"historical_batch_training league={league} inserted={batch_inserted} "
+            f"training={training.get('status')} "
+            f"verified_matches={training.get('verified_match_count', training.get('sample_count', 0))}",
+            flush=True,
+        )
+    except Exception as exc:
+        print(
+            f"historical_batch_training league={league} inserted={batch_inserted} "
+            f"status=failed error={type(exc).__name__}",
+            flush=True,
+        )
     if page_complete and len(unimported) <= len(pending):
         _schedule_offsets[offset_key] = page_start + returned_count
         _pinned_seasons.pop(league, None)
