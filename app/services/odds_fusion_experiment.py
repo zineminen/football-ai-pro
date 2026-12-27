@@ -25,6 +25,7 @@ router = APIRouter()
 OUTCOMES = ("home_win", "draw", "away_win")
 MARKET_KEYS = ("home", "draw", "away")
 MIN_OBSERVATIONS = 60
+ALLOWED_LEAGUES = {"EPL", "LALIGA", "SERIE_A", "BUNDESLIGA", "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN"}
 FOLD_COUNT = 4
 BLEND_WEIGHTS = tuple(round(i / 20, 2) for i in range(21))
 
@@ -204,7 +205,10 @@ def evaluate_league(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def collect_paired_observations(db: Session) -> dict[str, Any]:
     """Join only same-fixture, verified result, model run and pre-run odds snapshot."""
-    matches = list(db.scalars(select(Match).where(Match.is_adult_competition.is_(True))))
+    matches = list(db.scalars(select(Match).where(
+        Match.is_adult_competition.is_(True),
+        Match.league_key.in_(ALLOWED_LEAGUES),
+    )))
     match_by_id = {match.id: match for match in matches}
     event_to_match = {
         match.provider_match_id: match
@@ -247,6 +251,9 @@ def collect_paired_observations(db: Session) -> dict[str, Any]:
         if not match.provider_match_id or match.provider_match_id not in outcomes:
             continue
         result_record = outcomes[match.provider_match_id]
+        if result_record.league_key != match.league_key:
+            exclusions["league_identity_mismatch"] += 1
+            continue
         kickoff = _utc(match.kickoff_utc or result_record.kickoff_utc)
         if kickoff is None:
             exclusions["missing_kickoff"] += 1
