@@ -1,4 +1,5 @@
 import time
+import secrets
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, Depends, HTTPException
@@ -623,6 +624,40 @@ def model_status(db: Session = Depends(get_db)):
         "multi_market_ready_leagues": sum(1 for item in statuses.values() if item.get("multi_market_ready")),
         "market_modules": {key: item.get("modules", {}) for key, item in statuses.items()},
     }
+
+
+@app.post("/v1/models/retrain-all")
+def retrain_all_models(
+    x_collection_token: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    """Authenticated, provider-free retraining of every league artifact to the current model version."""
+    global _model_retrain_all_running
+    expected_token = settings.sportradar_test_token
+    if not expected_token or not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
+        raise HTTPException(status_code=401, detail={"status": "unauthorized"})
+    if _model_retrain_all_running:
+        raise HTTPException(status_code=409, detail={"status": "training_already_running"})
+    _model_retrain_all_running = True
+    results = {}
+    try:
+        for key in LEAGUES:
+            try:
+                results[key] = train_league_model(db, key)
+            except Exception as exc:
+                db.rollback()
+                results[key] = {"status": "failed", "error_type": type(exc).__name__}
+        return {
+            "status": "completed" if all(item.get("status") == "trained" for item in results.values()) else "partial",
+            "provider_requests_made": 0,
+            "model_version_target": "fapro-softmax-1.2-multimarket",
+            "results": results,
+        }
+    finally:
+        _model_retrain_all_running = False
+
+
+_model_retrain_all_running = False
 
 
 @app.post("/v1/models/{league_key}/train")
