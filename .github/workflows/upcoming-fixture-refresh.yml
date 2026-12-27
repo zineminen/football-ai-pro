@@ -1,0 +1,43 @@
+name: upcoming-fixture-refresh
+on:
+  schedule:
+    - cron: "0 0,12 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: football-ai-pro-upcoming-refresh
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Refresh confirmed upcoming fixtures
+        env:
+          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        shell: bash
+        run: |
+          if [ -z "$COLLECTION_TOKEN" ]; then
+            echo "Missing GitHub Actions secret FAP_COLLECTION_TOKEN."
+            exit 1
+          fi
+          for attempt in {1..6}; do
+            code=$(curl -sS -o response.json -w "%{http_code}" \
+              --connect-timeout 15 --max-time 240 \
+              -X POST \
+              -H "X-Collection-Token: $COLLECTION_TOKEN" \
+              https://football-ai-pro-api.onrender.com/v1/providers/sportradar/auto-check/upcoming/run || true)
+            echo "HTTP status: $code"
+            if [ "$code" -ge 200 ] && [ "$code" -lt 300 ]; then
+              cat response.json
+              exit 0
+            fi
+            cat response.json || true
+            if [ "$code" = "401" ] || [ "$code" = "404" ]; then
+              exit 1
+            fi
+            if [ "$attempt" -lt 6 ]; then sleep 20; fi
+          done
+          echo "Upcoming refresh endpoint did not become available."
+          exit 1
