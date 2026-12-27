@@ -296,7 +296,7 @@ def test_trial_quota_guard_blocks_before_upstream_request(monkeypatch):
     import app.providers.sportradar as provider
 
     monkeypatch.setattr(provider, "reserve_provider_request", lambda endpoint: {
-        "allowed": False, "used": 850, "limit": 850, "remaining": 0, "window_days": 30,
+        "allowed": False, "used": 900, "limit": 900, "remaining": 0, "window_days": 30,
     })
     client = SportradarClient(
         api_key="test-secret",
