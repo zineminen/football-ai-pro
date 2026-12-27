@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.providers.sportradar import SportradarClient
 from app.services.historical_repository import persist_historical_import
 from app.services.sportradar_historical_collector import collect_completed_match_samples
+from app.services.league_model import train_league_model
 
 
 async def collect_and_persist_completed_match_samples(
@@ -43,10 +44,12 @@ async def collect_and_persist_completed_match_samples(
         if isinstance(sample, dict) and isinstance(sample.get("normalization"), dict)
     ]
     persistence = persist_historical_import(db, validation_results)
+    model_training = train_league_model(db, league_key)
     return {
         **collection,
         "persisted": True,
         "persistence": persistence,
+        "model_training": model_training,
         "accepted_persisted": sum(1 for row in validation_results if row.get("status") == "accepted"),
         "quarantined_persisted": sum(1 for row in validation_results if row.get("status") != "accepted"),
         "validation_scope": (
