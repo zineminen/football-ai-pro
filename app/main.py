@@ -1,6 +1,7 @@
 # Trigger multi-market retraining workflow after queue recovery.
 import time
 import secrets
+import logging
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, Depends, HTTPException, Header, BackgroundTasks
@@ -637,8 +638,11 @@ def _retrain_all_models_background():
             for key in LEAGUES:
                 try:
                     train_league_model(training_db, key)
-                except Exception:
+                except Exception as exc:
                     training_db.rollback()
+                    error = {"league_key": key, "error": f"{type(exc).__name__}: {exc}"}
+                    _model_retrain_all_errors.append(error)
+                    logger.exception("Multi-market retraining failed for league %s", key)
     finally:
         _model_retrain_all_running = False
 
@@ -668,6 +672,7 @@ def retrain_all_models_status(db: Session = Depends(get_db)):
         "ready_leagues": ready,
         "models": statuses,
         "provider_requests_made": 0,
+        "training_errors": list(_model_retrain_all_errors),
     }
 
 
@@ -684,6 +689,7 @@ def retrain_all_models(
     if _model_retrain_all_running:
         raise HTTPException(status_code=409, detail={"status": "training_already_running"})
     _model_retrain_all_running = True
+    _model_retrain_all_errors.clear()
     background_tasks.add_task(_retrain_all_models_background)
     return {
         "status": "started",
