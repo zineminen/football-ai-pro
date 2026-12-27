@@ -281,6 +281,22 @@ def _goal_margin_class(home_score: int, away_score: int) -> int:
         return 5
     return 6
 
+def _scoreline_consistency(primary_1x2: dict[str, float], implied_1x2: dict[str, float], tolerance_pp: float = 5.0) -> dict[str, Any]:
+    """Compare independent goal-marginal score probabilities with the primary 1X2 head."""
+    keys = ("home_win", "draw", "away_win")
+    gaps = {
+        key: abs(float(primary_1x2[key]) - float(implied_1x2[key]))
+        for key in keys
+    }
+    maximum = max(gaps.values())
+    return {
+        "status": "close" if maximum <= tolerance_pp else "review_required",
+        "max_gap_percentage_points": round(maximum, 2),
+        "gaps_percentage_points": {key: round(value, 2) for key, value in gaps.items()},
+        "tolerance_percentage_points": tolerance_pp,
+    }
+
+
 def _build_rows(records: list[HistoricalMatchRecord]) -> tuple[list[tuple[list[float], int]], dict[str, float], dict[str, list[list[float]]], set[str]]:
     ratings: dict[str, float] = {}
     form: dict[str, list[tuple[int, int]]] = {}
@@ -807,6 +823,21 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
                     implied_away += joint
                 if h + a >= 3:
                     scoreline_implied_over_25 += joint
+        scoreline_implied_1x2 = {
+            "home_win": round(implied_home * 100, 2),
+            "draw": round(implied_draw * 100, 2),
+            "away_win": round(implied_away * 100, 2),
+            "tail_assumption": "4+ goals are represented as exactly 4 for comparison only",
+        }
+        primary_1x2 = {name: round(value * 100, 2) for name, value in zip(CLASS_NAMES, probabilities)}
+        consistency = _scoreline_consistency(primary_1x2, scoreline_implied_1x2)
+        home_goal_quality = ((artifact_row.metrics or {}).get("home_goal_validation") or {}).get("quality_status", "not_evaluated")
+        away_goal_quality = ((artifact_row.metrics or {}).get("away_goal_validation") or {}).get("quality_status", "not_evaluated")
+        score_recommendation_eligible = (
+            consistency["status"] == "close"
+            and home_goal_quality == "validated_better_than_prevalence_baseline"
+            and away_goal_quality == "validated_better_than_prevalence_baseline"
+        )
         score_prediction = {
             "status": "completed",
             "method": "league_local_multiclass_goal_models",
@@ -815,12 +846,14 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
             "scoreline_distribution": score_cells,
             "home_goal_bands": {str(i) if i < 4 else "4+": round(p * 100, 2) for i, p in enumerate(home_goal_probs)},
             "away_goal_bands": {str(i) if i < 4 else "4+": round(p * 100, 2) for i, p in enumerate(away_goal_probs)},
-            "scoreline_implied_1x2_approx": {
-                "home_win": round(implied_home * 100, 2),
-                "draw": round(implied_draw * 100, 2),
-                "away_win": round(implied_away * 100, 2),
-                "tail_assumption": "4+ goals are represented as exactly 4 for comparison only",
-            },
+            "scoreline_implied_1x2_approx": scoreline_implied_1x2,
+            "consistency_check": consistency,
+            "validation_quality": {"home_goal_bands": home_goal_quality, "away_goal_bands": away_goal_quality},
+            "recommendation_eligible": score_recommendation_eligible,
+            "quality_warning": (
+                None if score_recommendation_eligible else
+                "比分模型未同时通过主客队进球分布独立验证及与 1X2 的一致性检查；比分仅供研究，不作为可靠推荐。"
+            ),
             "scoreline_total_probability": round(sum(cell["probability"] for cell in score_cells), 2),
         }
         totals_quality_status = (
@@ -882,7 +915,11 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
                 if handicap_prediction.get("status") == "completed"
                 else "unavailable"
             ),
-            "exact_score": score_prediction.get("status"),
+            "exact_score": (
+                "trained_quality_pass" if score_prediction.get("recommendation_eligible") is True
+                else "trained_quality_warning" if score_prediction.get("status") == "completed"
+                else score_prediction.get("status")
+            ),
             "goal_totals": (
                 "trained_quality_pass" if totals_prediction.get("recommendation_eligible") is True
                 else "trained_quality_warning" if totals_prediction.get("status") == "completed"
