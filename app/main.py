@@ -71,12 +71,12 @@ function pct(v){return Number.isFinite(Number(v))?Number(v).toFixed(2)+'%':'未�
 function renderPrediction(data,matchLabel){
  const p=data.result||data.prediction||data;
  const x=p.probabilities||p.probability||p;
- const h=p.handicap||p.handicap_result||{};
+ const h=p.handicap_prediction||p.handicap||p.handicap_result||{};
  const val=p.validation||p.validation_metrics||{};
  const name=matchLabel||[p.home_team,p.away_team].filter(Boolean).join(' vs ')||'所选比赛';
  const home=x.home_win??x.home??p.home_win, draw=x.draw??p.draw, away=x.away_win??x.away??p.away_win;
  const hs=h.handicap_side||h.side||'home', line=h.home_handicap??h.handicap??1;
- const hw=h.handicap_home_win??h.home_win, hd=h.handicap_draw??h.draw, hl=h.handicap_home_lose??h.home_lose;
+ const hp=h.probabilities||h; const hw=hp.handicap_home_win??hp.home_win, hd=hp.handicap_draw??hp.draw, hl=hp.handicap_home_lose??hp.home_lose;
  const sample=p.training_sample_count??val.sample_count??'未提供';
  const acc=val.validation_accuracy??val.accuracy;
  const runId=data.run_id??p.run_id??'未提供';
@@ -85,7 +85,7 @@ function renderPrediction(data,matchLabel){
  const handicapItems=[['让胜',pct(hw)],['让平',pct(hd)],['让负',pct(hl)]];
  const validation=acc==null?'未提供':(Number(acc)*100).toFixed(2)+'%';
  const scope=p.prediction_scope||data.prediction_scope||'历史数据基线模型；未纳入本场实时伤停、首发、赔率及天气';
- readyOut.innerHTML='<div class="report"><h3>模型运行完成</h3><p><b>比赛：</b>'+esc(name)+'</p><p><b>运行编号：</b>'+esc(runId)+'　<b>模型：</b>'+esc(model)+'</p><h4>一、胜平负概率</h4><div class="report-grid">'+items.map(a=>'<div class="metric"><b>'+a[0]+'</b><strong>'+a[1]+'</strong></div>').join('')+'</div><h4>二、让球胜平负（模型情景线，非博彩公司盘口）</h4><p>让球方向：'+(hs==='home'?'主队受让':'客队受让')+'，让球数：'+esc(line)+'</p><div class="report-grid">'+handicapItems.map(a=>'<div class="metric"><b>'+a[0]+'</b><strong>'+a[1]+'</strong></div>').join('')+'</div><h4>三、模型验证情况</h4><p>训练样本：'+esc(sample)+'场；历史验证准确率：'+esc(validation)+'</p><h4>四、数据范围与限制</h4><p>'+esc(scope)+'</p><p class="notice">注意：这是当前版本实际返回的模型范围，不代表已完成比分、半全场、大小球、角球或实时盘口预测。</p><details><summary>查看原始返回数据（JSON）</summary><pre>'+esc(JSON.stringify(data,null,2))+'</pre></details></div>';
+ readyOut.innerHTML='<div class="report"><h3>模型运行完成</h3><p><b>比赛：</b>'+esc(name)+'</p><p><b>运行编号：</b>'+esc(runId)+'　<b>模型：</b>'+esc(model)+'</p><h4>一、胜平负概率</h4><div class="report-grid">'+items.map(a=>'<div class="metric"><b>'+a[0]+'</b><strong>'+a[1]+'</strong></div>').join('')+'</div><h4>二、让球胜平负（模型情景线，非博彩公司盘口）</h4><p>让球方向：'+(hs==='home'?(Number(line)>0?'主队受让':'主队让'):'客队让')+'，让球数：'+esc(line)+'</p><div class="report-grid">'+handicapItems.map(a=>'<div class="metric"><b>'+a[0]+'</b><strong>'+a[1]+'</strong></div>').join('')+'</div><h4>三、模型验证情况</h4><p>训练样本：'+esc(sample)+'场；历史验证准确率：'+esc(validation)+'</p><h4>四、数据范围与限制</h4><p>'+esc(scope)+'</p><p class="notice">注意：这是当前版本实际返回的模型范围，不代表已完成比分、半全场、大小球、角球或实时盘口预测。</p><details><summary>查看原始返回数据（JSON）</summary><pre>'+esc(JSON.stringify(data,null,2))+'</pre></details></div>';
 }
 async function runReadyPrediction(){const id=readySel.value;if(!id){readyOut.textContent='请先选择一场已核验比赛。';return;}const matchLabel=readySel.options[readySel.selectedIndex]?.textContent||'';readyRun.disabled=true;readyOut.textContent='正在调用在线模型并写入本次运行记录…';try{const response=await fetch('/v1/predictions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({match_id:Number(id)})});const data=await response.json();if(!response.ok){readyOut.innerHTML='<div class="report"><h3>本次未生成预测</h3><p>服务器返回 HTTP '+response.status+'。</p><p>'+esc(data.detail?.message||data.detail||data.message||'请查看原始返回信息。')+'</p><details open><summary>错误详情</summary><pre>'+esc(JSON.stringify(data,null,2))+'</pre></details></div>';return;}renderPrediction(data,matchLabel);}catch(e){readyOut.textContent='运行失败：'+e.message;}finally{readyRun.disabled=false;}}
 readyRefresh.addEventListener('click',loadReadyMatches);readyRun.addEventListener('click',runReadyPrediction);
