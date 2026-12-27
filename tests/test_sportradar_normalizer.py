@@ -107,3 +107,59 @@ def test_marks_missing_statistics_unavailable_instead_of_zero():
     assert result["status"] == "accepted"
     assert result["record"]["team_statistics_status"] == "unavailable"
     assert "team_statistics" not in result["record"]
+
+
+def test_preserves_player_passing_stats_and_match_context_without_inventing_missing_values():
+    payload = summary_payload()
+    payload["sport_event"]["venue"] = {
+        "id": "sr:venue:10", "name": "Example Stadium", "city_name": "London",
+        "country_code": "ENG", "capacity": 60000, "unrelated": "ignore",
+    }
+    payload["sport_event_conditions"] = {
+        "weather": {"overall_conditions": "good", "pitch_conditions": "medium"},
+        "referees": [{
+            "id": "sr:referee:20", "name": "Example Referee",
+            "nationality": "England", "type": "main_referee", "unrelated": "ignore",
+        }],
+        "ground": {"neutral": False},
+    }
+    payload["statistics"] = {"totals": {"competitors": [
+        {
+            "id": "sr:competitor:1", "qualifier": "home",
+            "statistics": {
+                "ball_possession": 61, "passes_successful": 510,
+                "passes_total": 590, "long_passes_successful": 32,
+            },
+            "players": [{
+                "id": "sr:player:11", "name": "Home Midfielder", "starter": True,
+                "statistics": {
+                    "passes_successful": 75, "passes_total": 84,
+                    "chances_created": 3, "dribbles_completed": 2,
+                    "unknown_metric": 999, "negative_metric": -1,
+                },
+            }],
+        },
+        {
+            "id": "sr:competitor:2", "qualifier": "away",
+            "statistics": {"ball_possession": 39, "passes_successful": 290, "passes_total": 370},
+            "players": [{
+                "id": "sr:player:22", "name": "Away Defender", "starter": False,
+                "statistics": {"passes_successful": 35, "passes_total": 48},
+            }],
+        },
+    ]}}
+    result = normalize_sportradar_summary("EPL", payload)
+    record = result["record"]
+    assert record["team_statistics"]["home"]["passes_successful"] == 510
+    assert record["team_statistics"]["home"]["passes_total"] == 590
+    assert record["player_statistics_status"] == "available"
+    assert record["player_statistics"]["home"][0]["statistics"] == {
+        "passes_successful": 75, "passes_total": 84,
+        "chances_created": 3, "dribbles_completed": 2,
+    }
+    assert record["match_context"]["venue"]["name"] == "Example Stadium"
+    assert record["match_context"]["weather"] == {
+        "overall_conditions": "good", "pitch_conditions": "medium",
+    }
+    assert record["match_context"]["referees"][0]["id"] == "sr:referee:20"
+    assert "unrelated" not in record["match_context"]["venue"]
