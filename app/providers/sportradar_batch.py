@@ -31,7 +31,8 @@ REQUEST_GAP_SECONDS = 1.1  # Trial default is 1 QPS; keep a small safety margin.
 CYCLE_GAP_SECONDS = 24 * 60 * 60  # Budget the default 1,000-call rolling 30-day trial quota.
 MISSING_KEY_RETRY_SECONDS = 5 * 60
 CHECKS_PER_LEAGUE = 1  # one schedule request; historical summaries are counted separately
-MAX_HISTORY_PER_LEAGUE = 2  # 7 catalogs + 7 schedules + up to 14 summaries = 28 calls per daily pass.
+MAX_HISTORY_PER_LEAGUE = 1000  # Import every completed fixture with a score in the schedule response.
+MAX_SUMMARY_FALLBACK_PER_LEAGUE = 2  # Cap extra per-event summary requests per league and daily pass.
 _last_upstream_request_at = 0.0
 _season_catalogs: dict[str, list[str]] = {}
 _season_cursors: dict[str, int] = {league: 0 for league in AUTO_LEAGUES}
@@ -41,7 +42,7 @@ _state: dict[str, Any] = {
     "status": "starting",
     "enabled": True,
     "completed": 0,
-    "total": len(AUTO_LEAGUES) * (2 + MAX_HISTORY_PER_LEAGUE),
+    "total": len(AUTO_LEAGUES) * (2 + MAX_SUMMARY_FALLBACK_PER_LEAGUE),
     "current": None,
     "results": [],
     "historical_results": [],
@@ -248,6 +249,7 @@ async def _run_league(league: str) -> bool:
 
     _state["current"] = {"league_key": league, "check": "historical_summary_sample", "schedule_start": page_start, "schedule_returned": returned_count}
     page_complete = True
+    summary_fallback_count = 0
     for index, sample in enumerate(pending):
         event_id = sample["sport_event_id"]
         if isinstance(sample.get("home_score"), int) and isinstance(sample.get("away_score"), int):
@@ -266,6 +268,10 @@ async def _run_league(league: str) -> bool:
             }
             evidence_source = "official_season_schedule_with_final_score"
         else:
+            if summary_fallback_count >= MAX_SUMMARY_FALLBACK_PER_LEAGUE:
+                page_complete = False
+                break
+            summary_fallback_count += 1
             summary = await _invoke(
                 league,
                 "historical_summary_sample",
@@ -332,7 +338,7 @@ async def _automatic_runner() -> None:
         _state.update({
             "status": "running",
             "completed": 0,
-            "total": len(AUTO_LEAGUES) * (CHECKS_PER_LEAGUE + MAX_HISTORY_PER_LEAGUE - 1),
+            "total": len(AUTO_LEAGUES) * (CHECKS_PER_LEAGUE + MAX_SUMMARY_FALLBACK_PER_LEAGUE - 1),
             "current": None,
             "results": [],
             "historical_results": [],
