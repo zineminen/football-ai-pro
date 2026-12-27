@@ -23,7 +23,7 @@ from app.models import Match, DataSnapshot
 from app.models_trained import LeagueModelArtifact
 from app.providers.sportradar_normalizer import normalize_sportradar_summary
 from app.services.historical_repository import persist_historical_import
-from app.services.league_model import train_league_model
+from app.services.league_model import MODEL_VERSION, train_league_model
 from app.services.prediction import run_prediction
 from app.providers.sportradar import SportradarAPIError, SportradarClient
 from app.providers.sportradar_checks import TARGETS, teams_check, season_info_check
@@ -165,18 +165,24 @@ def _train_existing_league_history(league: str, trigger: str) -> dict[str, Any]:
                 LeagueModelArtifact.league_key == league,
                 LeagueModelArtifact.status == "ready",
             ))
-        if existing is not None:
-            print(
-                f"historical_batch_training league={league} inserted=0 "
-                f"trigger={trigger} training=skipped_existing_ready_model "
-                f"model_version={existing.model_version}",
-                flush=True,
-            )
-            return {
-                "status": "already_ready",
-                "model_version": existing.model_version,
-                "sample_count": existing.sample_count,
-            }
+        if existing is not None and existing.model_version == MODEL_VERSION:
+            artifact = existing.artifact or {}
+            if (
+                len(artifact.get("home_goal_weights", [])) == 5
+                and len(artifact.get("away_goal_weights", [])) == 5
+                and len(artifact.get("total_goal_weights", [])) == 7
+            ):
+                print(
+                    f"historical_batch_training league={league} inserted=0 "
+                    f"trigger={trigger} training=skipped_current_model "
+                    f"model_version={existing.model_version}",
+                    flush=True,
+                )
+                return {
+                    "status": "already_ready",
+                    "model_version": existing.model_version,
+                    "sample_count": existing.sample_count,
+                }
         training = _train_league_model_sync(league)
         print(
             f"historical_batch_training league={league} inserted=0 "
