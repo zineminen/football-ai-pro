@@ -6,6 +6,7 @@ all requested leagues/feeds are licensed or that match collection is complete.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from statistics import median, pstdev
 from typing import Any
 
 import httpx
@@ -25,7 +26,7 @@ class SportradarAPIError(RuntimeError):
 
 
 def _summarize_prematch_1x2(markets: list[dict[str, Any]]) -> dict[str, Any]:
-    """Calculate an audit-only, bookmaker-averaged no-vig 1X2 snapshot."""
+    """Calculate auditable bookmaker no-vig mean and robust median; never feed the model directly."""
     bookmaker_probabilities: list[dict[str, float]] = []
     for market in markets:
         if str(market.get("name", "")).strip().lower() not in {"1x2", "three way"}:
@@ -50,17 +51,39 @@ def _summarize_prematch_1x2(markets: list[dict[str, Any]]) -> dict[str, Any]:
                     bookmaker_probabilities.append({key: value / total for key, value in implied.items()})
     if not bookmaker_probabilities:
         return {"status": "unavailable", "reason": "no_complete_1x2_bookmaker_quotes", "bookmaker_count": 0}
+
     count = len(bookmaker_probabilities)
+    mean_prob = {
+        key: sum(row[key] for row in bookmaker_probabilities) / count
+        for key in ("home", "draw", "away")
+    }
+    raw_median = {
+        key: median(row[key] for row in bookmaker_probabilities)
+        for key in ("home", "draw", "away")
+    }
+    median_total = sum(raw_median.values())
+    robust_median = {
+        key: raw_median[key] / median_total
+        for key in ("home", "draw", "away")
+    } if median_total > 0 else mean_prob
+    dispersion = {
+        key: {
+            "std_pp": round(pstdev(row[key] for row in bookmaker_probabilities) * 100, 3) if count > 1 else 0.0,
+            "range_pp": round((max(row[key] for row in bookmaker_probabilities) - min(row[key] for row in bookmaker_probabilities)) * 100, 3),
+        }
+        for key in ("home", "draw", "away")
+    }
     return {
         "status": "calculated",
         "method": "per_book_overround_removed_then_equal_weight_average",
         "bookmaker_count": count,
-        "home": round(sum(row["home"] for row in bookmaker_probabilities) / count * 100, 2),
-        "draw": round(sum(row["draw"] for row in bookmaker_probabilities) / count * 100, 2),
-        "away": round(sum(row["away"] for row in bookmaker_probabilities) / count * 100, 2),
+        "home": round(mean_prob["home"] * 100, 2),
+        "draw": round(mean_prob["draw"] * 100, 2),
+        "away": round(mean_prob["away"] * 100, 2),
+        "robust_median": {key: round(value * 100, 2) for key, value in robust_median.items()},
+        "dispersion": dispersion,
         "model_input": False,
     }
-
 
 class SportradarClient:
     BASE_URL = "https://api.sportradar.com"
