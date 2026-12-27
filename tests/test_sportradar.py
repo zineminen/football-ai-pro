@@ -176,3 +176,47 @@ def test_fetch_match_data_rejects_invalid_event_id_before_network():
                               transport=httpx.MockTransport(lambda request: (_ for _ in ()).throw(AssertionError())))
     with pytest.raises(ValueError):
         asyncio.run(client.fetch_match_data("not-an-event-id"))
+
+
+def test_season_missing_players_feed_is_normalized():
+    def handler(request):
+        assert request.url.path.endswith("/seasons/sr:season:140756/missing_players.json")
+        return httpx.Response(200, json={
+            "generated_at": "2026-12-27T00:00:00Z",
+            "missing_players": [{"competitor": {"id": "sr:competitor:1"}, "players": [{"id": "sr:player:1", "reason": "injured"}]}],
+        }, headers={"content-type": "application/json"})
+    client = SportradarClient(api_key="test-secret", transport=httpx.MockTransport(handler))
+    result = asyncio.run(client.fetch_season_missing_players("sr:season:140756"))
+    assert result["status"] == "accessible"
+    assert result["record_count"] == 1
+    assert result["missing_players"][0]["players"][0]["reason"] == "injured"
+
+
+def test_event_lineups_feed_preserves_confirmed_flag():
+    def handler(request):
+        assert request.url.path.endswith("/sport_events/sr:sport_event:123/lineups.json")
+        return httpx.Response(200, json={
+            "generated_at": "2026-12-27T00:00:00Z",
+            "confirmed": True,
+            "lineups": [{"competitor": {"id": "sr:competitor:1"}, "players": [{"id": "sr:player:1", "starter": True}]}],
+        }, headers={"content-type": "application/json"})
+    client = SportradarClient(api_key="test-secret", transport=httpx.MockTransport(handler))
+    result = asyncio.run(client.fetch_event_lineups("sr:sport_event:123"))
+    assert result["status"] == "accessible"
+    assert result["lineups_confirmed"] is True
+    assert result["lineups"][0]["players"][0]["starter"] is True
+
+
+def test_prematch_odds_uses_separate_odds_comparison_host_and_path():
+    def handler(request):
+        assert request.url.host == "api.sportradar.com"
+        assert request.url.path.endswith("/oddscomparison-prematch/trial/v2/en/sport_events/sr:sport_event:123/sport_event_markets.json")
+        assert request.headers.get("x-api-key") == "test-secret"
+        return httpx.Response(200, json={
+            "generated_at": "2026-12-27T00:00:00Z",
+            "markets": [{"id": "sr:market:1", "name": "1x2", "books": []}],
+        }, headers={"content-type": "application/json"})
+    client = SportradarClient(api_key="test-secret", transport=httpx.MockTransport(handler))
+    result = asyncio.run(client.fetch_prematch_odds("sr:sport_event:123"))
+    assert result["status"] == "accessible"
+    assert result["market_count"] == 1
