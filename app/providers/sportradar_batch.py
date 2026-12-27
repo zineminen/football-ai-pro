@@ -1,37 +1,33 @@
-"""Server-started automatic Sportradar validation.
+"""Server-side automatic Sportradar data-access validation.
 
-The runner executes one read-only request at a time with a conservative delay.
-Its progress is in process memory: a Render restart restarts the cycle. No
-browser tab, localStorage, paid worker, cron service, or database is required.
+One upstream request is issued at a time. State is process-local and resets
+after a Render restart; this is a diagnostic runner, not durable ingestion.
 """
 from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 
 from app.config import settings
-from app.providers.sportradar_checks import (
-    TARGETS,
-    teams_check,
-    season_info_check,
-)
+from app.providers.sportradar import SportradarAPIError, SportradarClient
+from app.providers.sportradar_checks import TARGETS, teams_check, season_info_check
 
 router = APIRouter()
 AUTO_LEAGUES = list(TARGETS)
-AUTO_CHECKS = (("teams", teams_check), ("season_info", season_info_check))
 REQUEST_GAP_SECONDS = 61
 CYCLE_GAP_SECONDS = 24 * 60 * 60
 MISSING_KEY_RETRY_SECONDS = 5 * 60
+CHECKS_PER_LEAGUE = 5
 
 _state: dict[str, Any] = {
     "status": "starting",
     "enabled": True,
     "completed": 0,
-    "total": len(AUTO_LEAGUES) * len(AUTO_CHECKS),
+    "total": len(AUTO_LEAGUES) * CHECKS_PER_LEAGUE,
     "current": None,
     "results": [],
     "started_at": None,
@@ -46,7 +42,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _record_result(league: str, check_name: str, status: str, data: Any = None) -> None:
+def _record(league: str, check_name: str, status: str, data: Any = None) -> None:
     _state["results"].append({
         "league_key": league,
         "league_name": TARGETS[league]["name"],
@@ -57,6 +53,122 @@ def _record_result(league: str, check_name: str, status: str, data: Any = None) 
     })
     _state["completed"] = len(_state["results"])
     _state["updated_at"] = _now()
+
+
+async def _invoke(league: str, check_name: str, fn: Callable[[], Awaitable[Any]]) -> Any:
+    _state["current"] = {"league_key": league, "check": check_name}
+    _state["updated_at"] = _now()
+    try:
+        result = await fn()
+        status = result.get("status", "accessible") if isinstance(result, dict) else "accessible"
+        _record(league, check_name, status, result)
+        return result
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
+        status = detail.get("status", "failed")
+        _record(league, check_name, status, {"http_status": exc.status_code, **detail})
+        if detail.get("category") == "authentication_or_entitlement":
+            _state["last_error"] = detail
+        return None
+    except SportradarAPIError as exc:
+        data = {"category": exc.category, "upstream_status": exc.status_code, "message": str(exc)}
+        _record(league, check_name, "failed", data)
+        if exc.category == "authentication_or_entitlement":
+            _state["last_error"] = data
+        return None
+    except Exception as exc:
+        _record(league, check_name, "failed", {
+            "error": type(exc).__name__,
+            "message": str(exc),
+        })
+        return None
+
+
+async def _skip(league: str, check_name: str, reason: str) -> None:
+    _record(league, check_name, "skipped", {"reason": reason})
+
+
+async def _run_league(league: str) -> bool:
+    """Run five checks for a league; return False on key/entitlement rejection."""
+    teams = await _invoke(league, "teams", lambda: teams_check(league))
+    if _state["last_error"] and _state["last_error"].get("category") == "authentication_or_entitlement":
+        return False
+    await asyncio.sleep(REQUEST_GAP_SECONDS)
+
+    await _invoke(league, "season_info", lambda: season_info_check(league))
+    if _state["last_error"] and _state["last_error"].get("category") == "authentication_or_entitlement":
+        return False
+    await asyncio.sleep(REQUEST_GAP_SECONDS)
+
+    client = SportradarClient()
+    season_id = TARGETS[league]["season_id"]
+    schedule = await _invoke(
+        league,
+        "schedule_sample",
+        lambda: client.fetch_season_schedule(season_id, limit=1000),
+    )
+    if schedule is None:
+        await _skip(league, "match_summary_sample", "Schedule feed did not return a usable sample.")
+        await _skip(league, "lineups_sample", "No verified completed match was available.")
+        return True
+
+    completed = [
+        item for item in schedule.get("matches", [])
+        if isinstance(item, dict)
+        and str(item.get("status") or "").lower() in {"closed", "ended", "finished"}
+        and isinstance(item.get("sport_event_id"), str)
+        and item["sport_event_id"].startswith("sr:sport_event:")
+    ]
+    if not completed:
+        await _skip(league, "match_summary_sample", "No completed match in the returned schedule sample.")
+        await _skip(league, "lineups_sample", "No completed match in the returned schedule sample.")
+        return True
+
+    sample = completed[-1]
+    event_id = sample["sport_event_id"]
+    await asyncio.sleep(REQUEST_GAP_SECONDS)
+
+    summary = await _invoke(
+        league,
+        "match_summary_sample",
+        lambda: client._get_json(f"sport_events/{event_id}/summary"),
+    )
+    if summary is None:
+        await _skip(league, "lineups_sample", "Summary request failed; lineup check not attempted.")
+        return True
+    stats = summary.get("statistics")
+    _state["results"][-1]["data"] = {
+        "sport_event_id": event_id,
+        "schedule_status": sample.get("status"),
+        "generated_at": summary.get("generated_at"),
+        "statistics_present": isinstance(stats, dict),
+        "statistics_top_level_fields": sorted(stats.keys()) if isinstance(stats, dict) else [],
+        "top_level_fields": sorted(summary.keys()),
+        "validation_scope": "one completed match summary; empty statistics are not counted as statistical coverage",
+    }
+    await asyncio.sleep(REQUEST_GAP_SECONDS)
+
+    lineups = await _invoke(
+        league,
+        "lineups_sample",
+        lambda: client._get_json(f"sport_events/{event_id}/lineups"),
+    )
+    if lineups is not None:
+        rows = lineups.get("lineups")
+        rows = rows if isinstance(rows, list) else []
+        player_count = sum(
+            len(row.get("players", []))
+            for row in rows if isinstance(row, dict) and isinstance(row.get("players"), list)
+        )
+        _state["results"][-1]["data"] = {
+            "sport_event_id": event_id,
+            "lineup_team_count": len(rows),
+            "player_count": player_count,
+            "generated_at": lineups.get("generated_at"),
+            "top_level_fields": sorted(lineups.keys()),
+            "validation_scope": "one completed match lineup feed; an empty lineup does not prove lineup coverage",
+        }
+    return True
 
 
 async def _automatic_runner() -> None:
@@ -75,7 +187,7 @@ async def _automatic_runner() -> None:
         _state.update({
             "status": "running",
             "completed": 0,
-            "total": len(AUTO_LEAGUES) * len(AUTO_CHECKS),
+            "total": len(AUTO_LEAGUES) * CHECKS_PER_LEAGUE,
             "current": None,
             "results": [],
             "started_at": _now(),
@@ -84,60 +196,15 @@ async def _automatic_runner() -> None:
             "next_run_at": None,
         })
 
-        stop_cycle = False
+        blocked = False
         for league in AUTO_LEAGUES:
-            for check_name, check_fn in AUTO_CHECKS:
-                _state["current"] = {"league_key": league, "check": check_name}
-                _state["updated_at"] = _now()
-                try:
-                    result = await check_fn(league)
-                    _record_result(league, check_name, result.get("status", "unknown"), result)
-                except HTTPException as exc:
-                    detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
-                    category = detail.get("category")
-                    if exc.status_code == 429:
-                        wait_seconds = max(
-                            REQUEST_GAP_SECONDS,
-                            int(detail.get("retry_after_seconds") or 0),
-                            300 if category == "rate_limit" else 0,
-                        )
-                        _state.update({
-                            "status": "rate_limited_waiting",
-                            "last_error": detail,
-                            "updated_at": _now(),
-                        })
-                        await asyncio.sleep(wait_seconds)
-                        # Retry the same check; it is not counted as completed.
-                        try:
-                            result = await check_fn(league)
-                            _record_result(league, check_name, result.get("status", "unknown"), result)
-                        except Exception as retry_exc:
-                            _record_result(league, check_name, "failed", {
-                                "error": type(retry_exc).__name__,
-                                "message": str(retry_exc),
-                            })
-                    else:
-                        _record_result(league, check_name, "failed", {
-                            "http_status": exc.status_code,
-                            **detail,
-                        })
-                        if category == "authentication_or_entitlement":
-                            _state["last_error"] = detail
-                            stop_cycle = True
-                except Exception as exc:
-                    _record_result(league, check_name, "failed", {
-                        "error": type(exc).__name__,
-                        "message": str(exc),
-                    })
-                if stop_cycle:
-                    break
-                if _state["completed"] < _state["total"]:
-                    await asyncio.sleep(REQUEST_GAP_SECONDS)
-            if stop_cycle:
+            can_continue = await _run_league(league)
+            if not can_continue:
+                blocked = True
                 break
 
         _state.update({
-            "status": "blocked_by_entitlement" if stop_cycle else "completed",
+            "status": "blocked_by_entitlement" if blocked else "completed",
             "current": None,
             "updated_at": _now(),
             "next_run_at": datetime.fromtimestamp(
@@ -150,7 +217,6 @@ async def _automatic_runner() -> None:
 
 @router.on_event("startup")
 async def start_automatic_validation() -> None:
-    """Start validation automatically when the API process starts."""
     global _runner_task
     if _runner_task is None or _runner_task.done():
         _runner_task = asyncio.create_task(_automatic_runner())
@@ -158,30 +224,25 @@ async def start_automatic_validation() -> None:
 
 @router.get("/v1/providers/sportradar/auto-check/status")
 async def automatic_validation_status():
-    """Return the current automatic validation state without triggering a request."""
     return dict(_state)
 
 
 @router.get("/v1/providers/sportradar/batch-check/page", response_class=HTMLResponse)
 def automatic_validation_page():
-    """Read-only monitor; validation itself runs on the server."""
     return """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Football AI Pro 自动验证</title>
 <style>body{font:16px system-ui;max-width:850px;margin:24px auto;padding:0 16px;background:#101827;color:#edf2fa}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#1c293b;padding:14px;border-radius:9px}
 small{color:#bdc8d8}</style></head><body><h1>Football AI Pro 3.10</h1>
 <h2>服务端自动验证状态</h2>
-<p>验证由服务器自动执行，无需点击启动、无需保持本页面打开。覆盖七个成年男子联赛的球队目录和赛季覆盖声明。</p>
-<p><small>每次只发起一个只读请求，至少间隔65秒；完成一轮后每日复查。当前进度由运行中的服务进程保存；Render 重启或免费实例休眠后会重新启动验证，页面显示的是当前进程状态。</small></p>
+<p>服务器自动检查七个联赛的球队目录、赛季覆盖、赛程，以及抽样已结束比赛的统计摘要和阵容接口。</p>
+<p><small>每次只发起一个只读请求，至少间隔61秒；完成一轮后每日复查。免费实例休眠或重启后会重新开始，状态保存在当前服务进程内存中。</small></p>
 <pre id="out">正在读取服务端状态…</pre>
 <script>
 const out=document.getElementById('out');
 async function refresh(){
- try{
-  const r=await fetch('/v1/providers/sportradar/auto-check/status',{cache:'no-store'});
-  const data=await r.json();
-  out.textContent=JSON.stringify(data,null,2);
- }catch(e){out.textContent='暂时无法读取服务端状态：'+e.message}
+ try{const r=await fetch('/v1/providers/sportradar/auto-check/status',{cache:'no-store'});out.textContent=JSON.stringify(await r.json(),null,2)}
+ catch(e){out.textContent='暂时无法读取服务端状态：'+e.message}
 }
 refresh();setInterval(refresh,15000);
 </script></body></html>"""
