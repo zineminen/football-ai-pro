@@ -1,5 +1,10 @@
 name: daily-sportradar-collection
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/daily-sportradar-collection.yml"
   schedule:
     - cron: "30 6 * * *"
   workflow_dispatch:
