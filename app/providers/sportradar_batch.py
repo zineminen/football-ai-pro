@@ -21,7 +21,10 @@ from app.database import SessionLocal
 from app.models_history import HistoricalMatchRecord
 from app.models import Match, DataSnapshot, ModelRun
 from app.models_trained import LeagueModelArtifact
-from app.providers.sportradar_normalizer import normalize_sportradar_summary
+from app.providers.sportradar_normalizer import (
+    normalize_sportradar_summary,
+    merge_verified_extended_summary,
+)
 from app.services.historical_repository import persist_historical_import
 from app.services.league_model import MIN_TRAINING_MATCHES, MODEL_VERSION, TRAINING_EPOCHS, train_league_model
 from app.services.prediction import run_prediction
@@ -640,6 +643,25 @@ async def _backfill_half_time_history(league: str, client: SportradarClient) -> 
     )
     if normalized.get("status") != "accepted" or not identity_matches:
         return {"status": "summary_identity_or_result_mismatch", "event_id": event_id}
+    coverage = row.get("coverage_properties") if isinstance(row.get("coverage_properties"), dict) else {}
+    extended_coverage = bool(
+        coverage.get("extended_team_stats") or coverage.get("extended_player_stats")
+    )
+    if extended_coverage:
+        extended_payload = await _invoke(
+            league,
+            "historical_extended_statistics_backfill",
+            lambda: client.fetch_event_extended_summary(event_id),
+        )
+        if isinstance(extended_payload, dict):
+            extended_status = merge_verified_extended_summary(row, extended_payload)
+        else:
+            extended_status = "unavailable_or_entitlement_blocked"
+    else:
+        extended_status = "not_covered_for_event"
+    normalized["record"]["extended_statistics_status"] = extended_status
+    normalized["record"]["extended_statistics_backfill_checked_at"] = _now()
+
     has_half_time = _has_verified_half_time(row)
     stats_status = row.get("team_statistics_status")
     has_team_statistics = stats_status in {"available", "partial"}
@@ -680,6 +702,7 @@ async def _backfill_half_time_history(league: str, client: SportradarClient) -> 
         "half_time_away_score": row.get("half_time_away_score"),
         "team_statistics_status": stats_status,
         "player_statistics_status": player_stats_status,
+        "extended_statistics_status": extended_status,
         "player_statistics_fields": {
             side: len(values)
             for side, values in (row.get("player_statistics") or {}).items()
