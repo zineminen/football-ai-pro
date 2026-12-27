@@ -84,6 +84,17 @@ def test_league_model_trains_and_returns_probabilities_from_verified_history():
     assert abs(prediction["score_prediction"]["scoreline_total_probability"] - 100) < 0.1
     assert prediction["totals_prediction"]["consistency_status"] in {"close", "review_required"}
     assert 0 <= prediction["totals_prediction"]["consistency_difference_percentage_points"] <= 100
+    assert set(prediction["market_quality"]) == {
+        "one_x_two", "handicap_1x2", "home_goal_bands", "away_goal_bands", "goal_totals"
+    }
+    assert prediction["market_quality"]["handicap_1x2"] in {
+        "validated_better_than_prevalence_baseline",
+        "below_or_not_proven_better_than_prevalence_baseline",
+    }
+    assert "prevalence_baseline_brier_score" in status["metrics"]["goal_margin_validation"]
+    assert "prevalence_baseline_brier_score" in status["metrics"]["home_goal_validation"]
+    assert "prevalence_baseline_brier_score" in status["metrics"]["away_goal_validation"]
+    assert "prevalence_baseline_brier_score" in status["metrics"]["total_goal_validation"]
     assert prediction["market_module_status"]["half_time_full_time"] == "unavailable_no_verified_half_time_history"
     assert prediction["market_module_status"]["corners"] == "unavailable_no_verified_corner_history"
     db.close()
