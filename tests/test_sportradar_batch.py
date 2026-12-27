@@ -182,3 +182,39 @@ def test_collection_reuses_ready_model_when_history_is_unchanged(monkeypatch):
     assert result["status"] == "already_ready"
     assert result["model_version"] == "fapro-softmax-1.1-handicap"
     assert result["sample_count"] == 167
+
+
+def test_upcoming_only_refresh_runs_without_historical_backfill(monkeypatch):
+    import app.providers.sportradar_batch as automatic
+
+    monkeypatch.setattr(settings, "sportradar_test_token", "expected-secret")
+    monkeypatch.setattr(settings, "sportradar_api_key", "configured-provider-key")
+    monkeypatch.setattr(automatic, "AUTO_LEAGUES", ["EPL", "LALIGA"])
+
+    class FakeClient:
+        async def fetch_season_schedule(self, season_id, limit=1000, start=0):
+            return {"matches": [], "returned_match_count": 0}
+
+    monkeypatch.setattr(automatic, "SportradarClient", FakeClient)
+    monkeypatch.setattr(
+        automatic,
+        "_persist_upcoming_predictions",
+        lambda league, schedule: {
+            "fixtures_considered": 3,
+            "baseline_snapshots_created": 1,
+            "model_runs_completed": 1,
+            "model_runs_blocked": 0,
+        },
+    )
+    response = client.post(
+        "/v1/providers/sportradar/auto-check/upcoming/run",
+        headers={"X-Collection-Token": "expected-secret"},
+    )
+    body = response.json()
+    assert response.status_code == 200
+    assert body["status"] == "completed"
+    assert body["leagues_processed"] == 2
+    assert body["upcoming_fixtures_considered"] == 6
+    assert body["baseline_snapshots_created"] == 2
+    assert body["model_runs_completed"] == 2
+    assert "does not fetch historical event summaries" in body["note"]
