@@ -14,13 +14,13 @@ _last_feed_check_at = -1_000_000.0
 FEED_CHECK_COOLDOWN_SECONDS = 60
 
 TARGETS = {
-    "EPL": {"name": "Premier League", "season_id": "sr:season:140756"},
-    "LALIGA": {"name": "LaLiga", "season_id": "sr:season:142176"},
-    "SERIE_A": {"name": "Serie A", "season_id": "sr:season:140782"},
-    "BUNDESLIGA": {"name": "Bundesliga", "season_id": "sr:season:140768"},
-    "LIGUE_1": {"name": "Ligue 1", "season_id": "sr:season:140780"},
-    "J_LEAGUE": {"name": "J1 League", "season_id": "sr:season:142740"},
-    "A_LEAGUE_MEN": {"name": "A-League Men", "season_id": "sr:season:144174"},
+    "EPL": {"name": "Premier League", "competition_id": "sr:competition:17", "season_id": "sr:season:140756"},
+    "LALIGA": {"name": "LaLiga", "competition_id": "sr:competition:8", "season_id": "sr:season:142176"},
+    "SERIE_A": {"name": "Serie A", "competition_id": "sr:competition:23", "season_id": "sr:season:140782"},
+    "BUNDESLIGA": {"name": "Bundesliga", "competition_id": "sr:competition:35", "season_id": "sr:season:140768"},
+    "LIGUE_1": {"name": "Ligue 1", "competition_id": "sr:competition:34", "season_id": "sr:season:140780"},
+    "J_LEAGUE": {"name": "J1 League", "competition_id": "sr:competition:196", "season_id": "sr:season:142740"},
+    "A_LEAGUE_MEN": {"name": "A-League Men", "competition_id": "sr:competition:136", "season_id": "sr:season:144174"},
 }
 
 
