@@ -86,3 +86,51 @@ def test_one_shot_collection_endpoint_runs_leagues_and_reports_failures(monkeypa
     assert body["status"] == "completed"
     assert body["leagues_processed"] == 2
     assert body["failed_checks"] == []
+
+
+
+def test_upcoming_fixture_candidates_require_confirmed_future_adult_schedule_rows():
+    from datetime import datetime, timezone
+    import app.providers.sportradar_batch as automatic
+
+    now = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
+    schedule = {
+        "generated_at": "2026-12-27T11:59:00Z",
+        "matches": [
+            {
+                "sport_event_id": "sr:sport_event:1001",
+                "start_time": "2026-12-27T14:00:00Z",
+                "start_time_confirmed": True,
+                "status": "not_started",
+                "competitors": [
+                    {"id": "sr:competitor:1", "name": "Home A", "qualifier": "home"},
+                    {"id": "sr:competitor:2", "name": "Away A", "qualifier": "away"},
+                ],
+            },
+            {
+                "sport_event_id": "sr:sport_event:1002",
+                "start_time": "2026-12-27T15:00:00Z",
+                "start_time_confirmed": False,
+                "status": "not_started",
+                "competitors": [
+                    {"id": "sr:competitor:3", "name": "Home B", "qualifier": "home"},
+                    {"id": "sr:competitor:4", "name": "Away B", "qualifier": "away"},
+                ],
+            },
+            {
+                "sport_event_id": "sr:sport_event:1003",
+                "start_time": "2026-12-27T10:00:00Z",
+                "start_time_confirmed": True,
+                "status": "not_started",
+                "competitors": [
+                    {"id": "sr:competitor:5", "name": "Home C", "qualifier": "home"},
+                    {"id": "sr:competitor:6", "name": "Away C", "qualifier": "away"},
+                ],
+            },
+        ],
+    }
+    result = automatic._upcoming_fixture_candidates(schedule, now=now)
+    assert len(result) == 1
+    assert result[0]["sport_event_id"] == "sr:sport_event:1001"
+    assert result[0]["home_team_id"] == "sr:competitor:1"
+    assert result[0]["away_team_id"] == "sr:competitor:2"
