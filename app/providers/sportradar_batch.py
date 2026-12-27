@@ -190,6 +190,7 @@ async def _run_league(league: str) -> bool:
         season_index = _season_cursors[league] % len(season_ids)
         season_id = season_ids[season_index]
         _season_cursors[league] = (_season_cursors[league] + 1) % len(season_ids)
+    _pinned_seasons[league] = season_id
     offset_key = (league, season_id)
     page_start = _schedule_offsets.get(offset_key, 0)
     schedule = await _invoke(
