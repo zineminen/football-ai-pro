@@ -323,3 +323,30 @@ def test_durable_quota_ledger_reserves_then_blocks():
     assert first["remaining"] == 0
     assert second["allowed"] is False
     assert second["used"] == 1
+
+
+def test_extended_summary_uses_soccer_extended_endpoint_and_quota_guarded_client():
+    def handler(request):
+        assert request.url.path == (
+            "/soccer-extended/trial/v4/en/sport_events/"
+            "sr:sport_event:123/extended_summary.json"
+        )
+        assert request.headers.get("x-api-key") == "test-secret"
+        return httpx.Response(
+            200, json={"sport_event": {"id": "sr:sport_event:123"}, "statistics": {}},
+            headers={"content-type": "application/json"},
+        )
+
+    client = SportradarClient(
+        api_key="test-secret",
+        access_level="trial",
+        transport=httpx.MockTransport(handler),
+    )
+    result = asyncio.run(client.fetch_event_extended_summary("sr:sport_event:123"))
+    assert result["sport_event"]["id"] == "sr:sport_event:123"
+
+
+def test_extended_summary_rejects_invalid_event_id_before_network():
+    client = SportradarClient(api_key="test-secret")
+    with pytest.raises(ValueError):
+        asyncio.run(client.fetch_event_extended_summary("not-an-event"))
