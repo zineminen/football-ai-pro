@@ -58,6 +58,11 @@ def test_league_model_trains_and_returns_probabilities_from_verified_history():
         "below_or_not_proven_better_than_prevalence_baseline",
     }
     assert "prevalence_baseline_brier_score" in status["metrics"]
+    walk_forward = status["metrics"]["walk_forward_validation"]
+    assert walk_forward["fold_count"] == 4
+    assert walk_forward["validation_matches"] == 48
+    assert walk_forward["improved_folds"] <= 4
+    assert status["quality_status"] == walk_forward["quality_status"]
     prediction = predict_from_league_model(db, "EPL", "team-1", "team-2")
     assert prediction["status"] == "completed"
     assert prediction["model_quality"] == status["quality_status"]
