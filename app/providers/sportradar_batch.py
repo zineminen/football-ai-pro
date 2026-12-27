@@ -498,12 +498,14 @@ async def run_one_shot_collection(x_collection_token: str | None = Header(defaul
             "last_error": None,
         })
         failures = []
+        leagues_processed = 0
         for league in AUTO_LEAGUES:
             try:
                 ok = await _run_league(league)
                 if not ok:
                     failures.append({"league": league, "reason": "provider_entitlement_or_authentication"})
                     break
+                leagues_processed += 1
             except Exception as exc:
                 logging.exception("one_shot_collection_failed league=%s", league)
                 failures.append({"league": league, "reason": type(exc).__name__})
@@ -517,7 +519,7 @@ async def run_one_shot_collection(x_collection_token: str | None = Header(defaul
         })
         return {
             "status": _state["status"],
-            "leagues_processed": len(AUTO_LEAGUES) - len(failures),
+            "leagues_processed": leagues_processed,
             "leagues_total": len(AUTO_LEAGUES),
             "historical_results_count": len(_state.get("historical_results", [])),
             "failures": failures,
