@@ -128,8 +128,8 @@ def _already_imported_event_ids(league: str) -> set[str]:
         return set()
 
 
-def _persist_and_train(league: str, event_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """Persist an evidence-validated match audit row and train only if thresholds pass."""
+def _persist_history(league: str, event_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Persist one evidence-validated row; defer model fitting until the league batch ends."""
     normalized = normalize_sportradar_summary(league, payload)
     normalized_id = (normalized.get("record") or {}).get("provider_match_id")
     if normalized_id != event_id:
@@ -137,13 +137,12 @@ def _persist_and_train(league: str, event_id: str, payload: dict[str, Any]) -> d
         normalized.setdefault("reasons", []).append("summary_event_id_mismatch")
     with SessionLocal() as db:
         persistence = persist_historical_import(db, [normalized])
-        training = train_league_model(db, league)
     print(
         f"historical_ingestion league={league} event={event_id} "
         f"validation={normalized.get('status')} "
         f"inserted={persistence.get('inserted', 0)} "
         f"duplicates={persistence.get('already_present', 0)} "
-        f"training={training.get('status')}",
+        f"training=deferred_to_batch",
         flush=True,
     )
     return {
@@ -151,7 +150,6 @@ def _persist_and_train(league: str, event_id: str, payload: dict[str, Any]) -> d
         "normalization_status": normalized.get("status"),
         "quarantine_reasons": normalized.get("reasons", []),
         "persistence": persistence,
-        "training": training,
     }
 
 
@@ -250,6 +248,7 @@ async def _run_league(league: str) -> bool:
     _state["current"] = {"league_key": league, "check": "historical_summary_sample", "schedule_start": page_start, "schedule_returned": returned_count}
     page_complete = True
     summary_fallback_count = 0
+    batch_inserted = 0
     for index, sample in enumerate(pending):
         event_id = sample["sport_event_id"]
         if isinstance(sample.get("home_score"), int) and isinstance(sample.get("away_score"), int):
@@ -289,7 +288,8 @@ async def _run_league(league: str) -> bool:
             evidence_source = "official_event_summary"
 
         try:
-            ingestion = _persist_and_train(league, event_id, evidence_payload)
+            ingestion = _persist_history(league, event_id, evidence_payload)
+            batch_inserted += int((ingestion.get("persistence") or {}).get("inserted", 0))
             history_status = ingestion["normalization_status"]
         except Exception as exc:
             page_complete = False
@@ -307,8 +307,23 @@ async def _run_league(league: str) -> bool:
             "generated_at": evidence_payload.get("generated_at"),
             "evidence_source": evidence_source,
             "historical_ingestion": ingestion,
-            "validation_scope": "official completed fixture and score evidence normalized, audited in PostgreSQL, and model retraining attempted only when evidence and sample thresholds pass",
+            "validation_scope": "official completed fixture and score evidence normalized and audited in PostgreSQL; model fitting is deferred until the league batch ends",
         }
+    if batch_inserted:
+        try:
+            with SessionLocal() as db:
+                training = train_league_model(db, league)
+            print(
+                f"historical_batch_training league={league} inserted={batch_inserted} "
+                f"training={training.get('status')}",
+                flush=True,
+            )
+        except Exception as exc:
+            print(
+                f"historical_batch_training league={league} inserted={batch_inserted} "
+                f"status=failed error={type(exc).__name__}",
+                flush=True,
+            )
     if page_complete and len(unimported) <= len(pending):
         _schedule_offsets[offset_key] = page_start + returned_count
         _pinned_seasons.pop(league, None)
