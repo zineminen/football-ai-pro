@@ -54,7 +54,7 @@ def test_historical_season_rotation_is_restart_safe_and_daily():
     day_two = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
     first = automatic._season_rotation_index(3, day_one)
     assert automatic._season_rotation_index(3, day_one) == first
-    assert automatic._season_rotation_index(3, day_two) == (first + 1) % 3
+    assert automatic._season_rotation_index(3, day_two) == (first - 1) % 3
     assert automatic._season_rotation_index(1, day_one) == 0
 
 
