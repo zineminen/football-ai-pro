@@ -12,6 +12,54 @@ from typing import Any
 from app.leagues import get_league
 from app.services.historical_dataset import validate_historical_record
 
+
+TEAM_STAT_FIELDS = {
+    "ball_possession", "cards_given", "chances_created", "clearances",
+    "corner_kicks", "crosses_successful", "crosses_total", "defensive_blocks",
+    "diving_saves", "fouls", "free_kicks", "goal_kicks", "injuries",
+    "interceptions", "offsides", "red_cards", "shots_blocked",
+    "shots_off_target", "shots_on_target", "shots_saved", "shots_total",
+    "substitutions", "throw_ins", "yellow_cards", "yellow_red_cards",
+}
+COVERAGE_FIELDS = {
+    "basic_team_stats", "deeper_team_stats", "extended_team_stats",
+    "basic_player_stats", "deeper_player_stats", "extended_player_stats",
+    "basic_play_by_play", "deeper_play_by_play", "extended_play_by_play",
+    "lineups", "formations", "venue", "lineups_availability",
+}
+
+
+def _verified_team_statistics(payload: dict[str, Any], home_id: Any, away_id: Any) -> dict[str, dict[str, int | float]]:
+    """Keep only documented numeric team totals, matched to verified event team IDs."""
+    statistics = payload.get("statistics")
+    totals = statistics.get("totals") if isinstance(statistics, dict) else None
+    competitors = totals.get("competitors") if isinstance(totals, dict) else None
+    if not isinstance(competitors, list):
+        return {}
+    expected_ids = {"home": home_id, "away": away_id}
+    result: dict[str, dict[str, int | float]] = {}
+    for row in competitors:
+        if not isinstance(row, dict):
+            continue
+        qualifier = row.get("qualifier")
+        if qualifier not in expected_ids or row.get("id") != expected_ids[qualifier]:
+            continue
+        values = row.get("statistics")
+        if not isinstance(values, dict):
+            continue
+        clean: dict[str, int | float] = {}
+        for name, value in values.items():
+            if name not in TEAM_STAT_FIELDS or isinstance(value, bool) or not isinstance(value, (int, float)):
+                continue
+            if not math.isfinite(float(value)) or value < 0:
+                continue
+            if name == "ball_possession" and value > 100:
+                continue
+            clean[name] = value
+        if clean:
+            result[qualifier] = clean
+    return result
+
 # These flags are grounded in the previously checked Sportradar competition
 # catalog (gender=men for each configured competition), not inferred from clubs.
 VERIFIED_COMPETITION_METADATA = {
@@ -84,6 +132,16 @@ def normalize_sportradar_summary(
             result["record"]["half_time_home_score"] = half_home
         if isinstance(half_away, int) and not isinstance(half_away, bool) and half_away >= 0:
             result["record"]["half_time_away_score"] = half_away
+    team_statistics = _verified_team_statistics(payload, home.get("id"), away.get("id"))
+    result["record"]["team_statistics_status"] = "available" if len(team_statistics) == 2 else "partial" if team_statistics else "unavailable"
+    if team_statistics:
+        result["record"]["team_statistics"] = team_statistics
+    coverage = event.get("coverage") if isinstance(event.get("coverage"), dict) else {}
+    coverage_properties = coverage.get("sport_event_properties") if isinstance(coverage.get("sport_event_properties"), dict) else {}
+    result["record"]["coverage_properties"] = {
+        name: value for name, value in coverage_properties.items()
+        if name in COVERAGE_FIELDS and (isinstance(value, bool) or isinstance(value, str))
+    }
     result["record"]["provider_generated_at"] = payload.get("generated_at")
     result["record"]["source_competition_id"] = (
         event.get("sport_event_context", {}).get("competition", {}).get("id")

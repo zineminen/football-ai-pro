@@ -73,3 +73,37 @@ def test_normalizes_verified_first_period_scores_for_half_time_training():
     assert result["status"] == "accepted"
     assert result["record"]["half_time_home_score"] == 1
     assert result["record"]["half_time_away_score"] == 0
+
+
+def test_preserves_verified_team_statistics_and_coverage_for_future_training():
+    payload = summary_payload()
+    payload["sport_event"]["coverage"] = {"sport_event_properties": {
+        "basic_team_stats": True, "lineups": True, "unrelated_field": "ignore"
+    }}
+    payload["statistics"] = {"totals": {"competitors": [
+        {"id": "sr:competitor:1", "qualifier": "home", "statistics": {
+            "shots_total": 14, "shots_on_target": 6, "corner_kicks": 7,
+            "ball_possession": 58, "unknown_metric": 999, "fouls": -1,
+        }},
+        {"id": "sr:competitor:2", "qualifier": "away", "statistics": {
+            "shots_total": 8, "shots_on_target": 2, "corner_kicks": 3,
+            "ball_possession": 42,
+        }},
+        # Wrong team identity must never be attached to either side.
+        {"id": "sr:competitor:999", "qualifier": "home", "statistics": {"shots_total": 100}},
+    ]}}
+    result = normalize_sportradar_summary("EPL", payload)
+    assert result["status"] == "accepted"
+    assert result["record"]["team_statistics_status"] == "available"
+    assert result["record"]["team_statistics"] == {
+        "home": {"shots_total": 14, "shots_on_target": 6, "corner_kicks": 7, "ball_possession": 58},
+        "away": {"shots_total": 8, "shots_on_target": 2, "corner_kicks": 3, "ball_possession": 42},
+    }
+    assert result["record"]["coverage_properties"] == {"basic_team_stats": True, "lineups": True}
+
+
+def test_marks_missing_statistics_unavailable_instead_of_zero():
+    result = normalize_sportradar_summary("EPL", summary_payload())
+    assert result["status"] == "accepted"
+    assert result["record"]["team_statistics_status"] == "unavailable"
+    assert "team_statistics" not in result["record"]
