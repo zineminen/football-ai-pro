@@ -10,6 +10,8 @@ class Settings(BaseSettings):
     sportradar_access_level: str = "trial"
     sportradar_language: str = "en"
     sportradar_timeout_seconds: float = 12.0
+    # Keep long-running ingestion out of the web process by default.
+    sportradar_auto_collection_enabled: bool = False
     api_football_api_key: str | None = Field(default=None, repr=False)
     require_verified_data: bool = True
 
