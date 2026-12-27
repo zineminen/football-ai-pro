@@ -552,6 +552,8 @@ def test_backfill_skips_events_already_checked_without_period_coverage(monkeypat
         raw_record={
             "half_time_backfill_checked_at": "2026-12-27T00:00:00Z",
             "team_statistics_backfill_checked_at": "2026-12-27T00:00:00Z",
+            "player_statistics_backfill_checked_at": "2026-12-27T00:00:00Z",
+            "match_context_backfill_checked_at": "2026-12-27T00:00:00Z",
         },
     )
     class FakeSession:
