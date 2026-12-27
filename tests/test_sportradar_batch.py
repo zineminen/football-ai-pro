@@ -55,3 +55,34 @@ def test_one_shot_collection_endpoint_rejects_invalid_token(monkeypatch):
     )
     assert response.status_code == 401
     assert response.json()["detail"]["status"] == "unauthorized"
+
+
+
+def test_one_shot_collection_endpoint_runs_leagues_and_reports_failures(monkeypatch):
+    import app.providers.sportradar_batch as automatic
+
+    monkeypatch.setattr(settings, "sportradar_test_token", "expected-secret")
+    monkeypatch.setattr(settings, "sportradar_api_key", "configured-provider-key")
+    monkeypatch.setattr(automatic, "AUTO_LEAGUES", ["EPL", "LALIGA"])
+    processed = []
+
+    async def fake_run_league(league):
+        processed.append(league)
+        automatic._state["results"].append({
+            "league_key": league,
+            "check": "schedule_sample",
+            "status": "accessible",
+        })
+        return True
+
+    monkeypatch.setattr(automatic, "_run_league", fake_run_league)
+    response = client.post(
+        "/v1/providers/sportradar/auto-check/run",
+        headers={"X-Collection-Token": "expected-secret"},
+    )
+    body = response.json()
+    assert response.status_code == 200
+    assert processed == ["EPL", "LALIGA"]
+    assert body["status"] == "completed"
+    assert body["leagues_processed"] == 2
+    assert body["failed_checks"] == []
