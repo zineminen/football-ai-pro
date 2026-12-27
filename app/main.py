@@ -2,12 +2,12 @@ import time
 import secrets
 from datetime import datetime, timezone
 
-from fastapi import FastAPI, Depends, HTTPException, Header
+from fastapi import FastAPI, Depends, HTTPException, Header, BackgroundTasks
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import inspect, text, func
 from app.config import settings
-from app.database import Base, engine, get_db
+from app.database import Base, engine, get_db, SessionLocal
 from app.models import Match, DataSnapshot, ModelRun
 from app.models_history import HistoricalMatchRecord  # register history table before create_all
 from app.models_trained import LeagueModelArtifact  # register trained model artifacts
@@ -628,22 +628,53 @@ def model_status(db: Session = Depends(get_db)):
     }
 
 
+def _retrain_all_models_background():
+    """Train all league artifacts in a background task, committing each league independently."""
+    global _model_retrain_all_running
+    try:
+        with SessionLocal() as training_db:
+            for key in LEAGUES:
+                try:
+                    train_league_model(training_db, key)
+                except Exception:
+                    training_db.rollback()
+    finally:
+        _model_retrain_all_running = False
+
+
 @app.get("/v1/models/retrain-all")
-def retrain_all_models_status():
-    """Deployment readiness probe for the protected all-league retraining route."""
+def retrain_all_models_status(db: Session = Depends(get_db)):
+    """Deployment readiness and durable per-league progress for provider-free retraining."""
+    statuses = {key: get_league_model_status(db, key) for key in LEAGUES}
+    ready = [
+        key for key, item in statuses.items()
+        if item.get("model_version") == "fapro-softmax-1.2-multimarket"
+        and item.get("multi_market_ready") is True
+    ]
+    state = (
+        "running" if _model_retrain_all_running
+        else "completed" if len(ready) == len(LEAGUES)
+        else "partial" if ready
+        else "not_started"
+    )
     return {
-        "status": "ready",
+        "deployment_ready": True,
+        "status": state,
         "target_model_version": "fapro-softmax-1.2-multimarket",
+        "multi_market_ready_leagues": len(ready),
+        "total_leagues": len(LEAGUES),
+        "ready_leagues": ready,
+        "models": statuses,
         "provider_requests_made": 0,
     }
 
 
-@app.post("/v1/models/retrain-all")
+@app.post("/v1/models/retrain-all", status_code=202)
 def retrain_all_models(
+    background_tasks: BackgroundTasks,
     x_collection_token: str | None = Header(default=None),
-    db: Session = Depends(get_db),
 ):
-    """Authenticated, provider-free retraining of every league artifact to the current model version."""
+    """Start authenticated provider-free model training without holding an HTTP request open."""
     global _model_retrain_all_running
     expected_token = settings.sportradar_test_token
     if not expected_token or not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
@@ -651,22 +682,13 @@ def retrain_all_models(
     if _model_retrain_all_running:
         raise HTTPException(status_code=409, detail={"status": "training_already_running"})
     _model_retrain_all_running = True
-    results = {}
-    try:
-        for key in LEAGUES:
-            try:
-                results[key] = train_league_model(db, key)
-            except Exception as exc:
-                db.rollback()
-                results[key] = {"status": "failed", "error_type": type(exc).__name__}
-        return {
-            "status": "completed" if all(item.get("status") == "trained" for item in results.values()) else "partial",
-            "provider_requests_made": 0,
-            "model_version_target": "fapro-softmax-1.2-multimarket",
-            "results": results,
-        }
-    finally:
-        _model_retrain_all_running = False
+    background_tasks.add_task(_retrain_all_models_background)
+    return {
+        "status": "started",
+        "target_model_version": "fapro-softmax-1.2-multimarket",
+        "provider_requests_made": 0,
+        "note": "Training runs in the background and commits each league separately.",
+    }
 
 
 _model_retrain_all_running = False
