@@ -25,7 +25,7 @@ jobs:
             code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
             echo "Retraining route HTTP: $code"
             cat readiness.json || true
-            if [ "$code" = "200" ] && grep -q "fapro-softmax-1.2-multimarket" readiness.json; then exit 0; fi
+            if [ "$code" = "200" ] && grep -q "\"deployment_ready\": true" readiness.json; then exit 0; fi
             sleep 15
           done
           echo "Render API did not become healthy."
@@ -40,10 +40,23 @@ jobs:
             exit 1
           fi
           code=$(curl -sS -o response.json -w "%{http_code}" \
-            --connect-timeout 15 --max-time 720 \
+            --connect-timeout 15 --max-time 45 \
             -X POST \
             -H "X-Collection-Token: $COLLECTION_TOKEN" \
             https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-          echo "HTTP status: $code"
+          echo "Start HTTP status: $code"
           cat response.json || true
-          if [ "$code" -lt 200 ] || [ "$code" -ge 300 ]; then exit 1; fi
+          if [ "$code" != "202" ]; then exit 1; fi
+          for attempt in {1..48}; do
+            status_code=$(curl -sS -o status.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+            echo "Training status HTTP: $status_code"
+            cat status.json || true
+            if [ "$status_code" = "200" ] && grep -q "\"status\": \"completed\"" status.json; then exit 0; fi
+            if [ "$status_code" = "200" ] && grep -q "\"status\": \"partial\"" status.json; then
+              echo "At least one league model could not be trained."
+              exit 1
+            fi
+            sleep 15
+          done
+          echo "Multi-market retraining did not complete within 12 minutes."
+          exit 1
