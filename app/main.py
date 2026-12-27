@@ -59,7 +59,8 @@ small{color:#aebbd0}
 <p><small>安全规则：缺少已核验赛前数据或有效联赛模型时，系统会拒绝预测，不会展示模拟概率。</small></p>
 <script>
 const box=document.getElementById('status'),sel=document.getElementById('league'),out=document.getElementById('result'),btn=document.getElementById('submit'),srBtn=document.getElementById('srTest'),srOut=document.getElementById('srResult');
-async function init(){try{const s=await (await fetch('/v1/system/status')).json();box.textContent=JSON.stringify(s,null,2);const l=await (await fetch('/v1/leagues')).json();sel.innerHTML=Object.entries(l).map(([k,v])=>'<option value="'+k+'">'+v.name+'</option>').join('')}catch(e){box.textContent='状态检查失败：'+e.message}}
+async function fetchJson(url,timeoutMs=12000){const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),timeoutMs);try{const r=await fetch(url,{signal:controller.signal,cache:'no-store'});const body=await r.json();if(!r.ok)throw new Error('HTTP '+r.status+'：'+JSON.stringify(body));return body}catch(e){if(e.name==='AbortError')throw new Error(url+' 请求超时（12秒）');throw e}finally{clearTimeout(timer)}}
+async function init(){box.textContent='正在连接后端…';try{const [s,l]=await Promise.all([fetchJson('/v1/system/status'),fetchJson('/v1/leagues')]);box.textContent=JSON.stringify(s,null,2);sel.innerHTML=Object.entries(l).map(([k,v])=>'<option value="'+k+'">'+v.name+'</option>').join('')}catch(e){box.textContent='系统状态加载失败：'+e.message+'。可刷新页面重试；连接测试与比赛登记暂不可用。'}}
 document.getElementById('matchForm').addEventListener('submit',async e=>{e.preventDefault();btn.disabled=true;try{
 const p={league_key:sel.value,home_team:document.getElementById('home').value.trim(),away_team:document.getElementById('away').value.trim(),is_adult_competition:true};
 const k=document.getElementById('kickoff').value;if(k)p.kickoff_utc=new Date(k).toISOString();
