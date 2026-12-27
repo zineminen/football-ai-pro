@@ -9,7 +9,7 @@ import asyncio
 import logging
 import secrets
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
 from fastapi import APIRouter, HTTPException, Header
@@ -220,6 +220,19 @@ def _upcoming_fixture_candidates(schedule: dict[str, Any], now: datetime | None 
     return candidates[:MAX_UPCOMING_PREDICTIONS_PER_LEAGUE]
 
 
+def _has_recent_baseline_snapshot(snapshots: list[DataSnapshot], event_id: str) -> bool:
+    """Return true when this exact fixture already has a fresh baseline snapshot."""
+    for snapshot in snapshots:
+        payload = snapshot.payload if isinstance(snapshot.payload, dict) else {}
+        fixture = payload.get("fixture") if isinstance(payload.get("fixture"), dict) else {}
+        if (
+            payload.get("snapshot_scope") == "pre_match_baseline"
+            and (payload.get("sport_event_id") == event_id or fixture.get("sport_event_id") == event_id)
+        ):
+            return True
+    return False
+
+
 def _persist_upcoming_predictions(league: str, schedule: dict[str, Any]) -> dict[str, Any]:
     """Create verified limited-baseline snapshots and real model runs from the same schedule call."""
     candidates = _upcoming_fixture_candidates(schedule)
@@ -231,6 +244,7 @@ def _persist_upcoming_predictions(league: str, schedule: dict[str, Any]) -> dict
         "model_runs_completed": 0,
         "model_runs_blocked": 0,
         "fixtures_without_sufficient_form": 0,
+        "fixtures_skipped_recent_snapshot": 0,
         "runs": [],
         "prediction_scope": "limited_1x2_historical_baseline_only",
     }
@@ -281,6 +295,20 @@ def _persist_upcoming_predictions(league: str, schedule: dict[str, Any]) -> dict
                 match.is_adult_competition = True
                 summary["matches_updated"] += 1
             db.flush()
+
+            # GitHub Actions may retry the authenticated request. Reuse a fresh
+            # verified baseline rather than creating duplicate snapshots/runs.
+            freshness_cutoff = datetime.now(timezone.utc) - timedelta(hours=6)
+            recent_snapshots = db.scalars(
+                select(DataSnapshot).where(
+                    DataSnapshot.match_id == match.id,
+                    DataSnapshot.source_status == "verified",
+                    DataSnapshot.captured_at >= freshness_cutoff,
+                ).order_by(DataSnapshot.captured_at.desc())
+            ).all()
+            if _has_recent_baseline_snapshot(recent_snapshots, fixture["sport_event_id"]):
+                summary["fixtures_skipped_recent_snapshot"] += 1
+                continue
 
             form_sections: dict[str, Any] = {}
             team_statistics: dict[str, Any] = {}
