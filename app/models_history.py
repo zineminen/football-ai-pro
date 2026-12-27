@@ -14,8 +14,8 @@ class HistoricalMatchRecord(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     league_key: Mapped[str] = mapped_column(String(32), index=True)
-    dataset_key: Mapped[str] = mapped_column(String(40), index=True)
-    provider_match_id: Mapped[str] = mapped_column(String(128), index=True)
+    dataset_key: Mapped[str | None] = mapped_column(String(40), index=True, nullable=True)
+    provider_match_id: Mapped[str | None] = mapped_column(String(128), index=True, nullable=True)
     kickoff_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     home_team_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     home_team: Mapped[str | None] = mapped_column(String(160), nullable=True)
