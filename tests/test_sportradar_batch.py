@@ -218,3 +218,72 @@ def test_upcoming_only_refresh_runs_without_historical_backfill(monkeypatch):
     assert body["baseline_snapshots_created"] == 2
     assert body["model_runs_completed"] == 2
     assert "does not fetch historical event summaries" in body["note"]
+
+
+def test_scheduled_enrichment_returns_without_provider_calls_when_no_fixtures(monkeypatch):
+    import app.providers.sportradar_batch as automatic
+
+    monkeypatch.setattr(settings, "sportradar_test_token", "expected-secret")
+    monkeypatch.setattr(settings, "sportradar_api_key", "configured-provider-key")
+    monkeypatch.setattr(automatic, "_upcoming_enrichment_matches", lambda: [])
+    class UnexpectedClient:
+        def __init__(self):
+            raise AssertionError("No fixtures means no upstream requests")
+    monkeypatch.setattr(automatic, "SportradarClient", UnexpectedClient)
+
+    response = client.post(
+        "/v1/providers/sportradar/enrichment/run",
+        headers={"X-Collection-Token": "expected-secret"},
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "no_upcoming_fixtures"
+    assert response.json()["snapshots_created"] == 0
+
+
+def test_scheduled_enrichment_collects_three_feeds_for_one_verified_fixture(monkeypatch):
+    import app.providers.sportradar_batch as automatic
+
+    monkeypatch.setattr(settings, "sportradar_test_token", "expected-secret")
+    monkeypatch.setattr(settings, "sportradar_api_key", "configured-provider-key")
+    monkeypatch.setattr(automatic, "REQUEST_GAP_SECONDS", 0)
+    monkeypatch.setattr(automatic, "_upcoming_enrichment_matches", lambda: [{
+        "match_id": 987654,
+        "league_key": "EPL",
+        "sport_event_id": "sr:sport_event:72221518",
+        "home_team": "Home",
+        "away_team": "Away",
+        "kickoff_utc": "2026-12-28T14:00:00+00:00",
+    }])
+
+    calls = []
+    class FakeClient:
+        async def fetch_season_missing_players(self, season_id):
+            calls.append(("injuries", season_id))
+            return {"status": "accessible", "generated_at": "2026-12-27T00:00:00Z", "record_count": 2}
+        async def fetch_event_lineups(self, event_id):
+            calls.append(("lineups", event_id))
+            return {"status": "accessible", "generated_at": "2026-12-27T00:00:00Z", "lineups_confirmed": False}
+        async def fetch_prematch_odds(self, event_id):
+            calls.append(("odds", event_id))
+            return {"status": "accessible", "generated_at": "2026-12-27T00:00:00Z", "market_count": 3}
+
+    monkeypatch.setattr(automatic, "SportradarClient", FakeClient)
+    saved = []
+    def persist(match_id, source, payload):
+        saved.append((match_id, source))
+        return len(saved)
+    monkeypatch.setattr(automatic, "_persist_match_enrichment", persist)
+
+    response = client.post(
+        "/v1/providers/sportradar/enrichment/run",
+        headers={"X-Collection-Token": "expected-secret"},
+    )
+    body = response.json()
+    assert response.status_code == 200
+    assert body["fixtures_selected"] == 1
+    assert body["fixtures_enriched"] == 1
+    assert body["snapshots_created"] == 3
+    assert [x[0] for x in calls] == ["injuries", "lineups", "odds"]
+    assert len(saved) == 3
+    assert body["results"][0]["sections"]["event_lineups"]["lineups_confirmed"] is False
+    assert "audit-only" in body["prediction_scope"]
