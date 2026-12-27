@@ -134,3 +134,21 @@ def test_upcoming_fixture_candidates_require_confirmed_future_adult_schedule_row
     assert result[0]["sport_event_id"] == "sr:sport_event:1001"
     assert result[0]["home_team_id"] == "sr:competitor:1"
     assert result[0]["away_team_id"] == "sr:competitor:2"
+
+
+def test_recent_baseline_snapshot_prevents_duplicate_model_runs():
+    from types import SimpleNamespace
+    from app.providers.sportradar_batch import _has_recent_baseline_snapshot
+
+    snapshots = [
+        SimpleNamespace(payload={
+            "snapshot_scope": "pre_match_baseline",
+            "sport_event_id": "sr:sport_event:1001",
+        }),
+    ]
+    assert _has_recent_baseline_snapshot(snapshots, "sr:sport_event:1001") is True
+    assert _has_recent_baseline_snapshot(snapshots, "sr:sport_event:1002") is False
+    assert _has_recent_baseline_snapshot(
+        [SimpleNamespace(payload={"snapshot_scope": "partial_match_feeds"})],
+        "sr:sport_event:1001",
+    ) is False
