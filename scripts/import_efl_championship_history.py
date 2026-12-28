@@ -7,7 +7,7 @@ import os
 import sys
 import time
 import urllib.request
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -30,11 +30,37 @@ def post_batch(records):
         },
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=180) as response:
-        result = json.loads(response.read().decode("utf-8"))
-    if result.get("status") != "imported" or result.get("accepted") != len(records) or result.get("quarantined") != 0:
-        raise RuntimeError(f"Import batch failed acceptance: {result}")
-    return result
+    transient_http_statuses = {408, 425, 429, 500, 502, 503, 504}
+    for attempt in range(1, 7):
+        try:
+            with urllib.request.urlopen(request, timeout=180) as response:
+                result = json.loads(response.read().decode("utf-8"))
+            if result.get("status") != "imported" or result.get("accepted") != len(records) or result.get("quarantined") != 0:
+                raise RuntimeError(f"Import batch failed acceptance: {result}")
+            return result
+        except HTTPError as exc:
+            if exc.code not in transient_http_statuses or attempt == 6:
+                raise
+            delay = min(60, 5 * (2 ** (attempt - 1)))
+            print(json.dumps({
+                "batch_retry": attempt,
+                "http_status": exc.code,
+                "retry_in_seconds": delay,
+                "idempotent_retry": True,
+            }), flush=True)
+            time.sleep(delay)
+        except (TimeoutError, URLError) as exc:
+            if attempt == 6:
+                raise
+            delay = min(60, 5 * (2 ** (attempt - 1)))
+            print(json.dumps({
+                "batch_retry": attempt,
+                "network_error": str(exc),
+                "retry_in_seconds": delay,
+                "idempotent_retry": True,
+            }), flush=True)
+            time.sleep(delay)
+    raise RuntimeError("Import batch exhausted retry attempts.")
 
 
 def main():

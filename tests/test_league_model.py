@@ -269,12 +269,12 @@ def test_half_time_full_time_model_trains_only_when_verified_period_scores_exist
     add_history(db, 120, include_half_time=True)
     result = train_league_model(db, "EPL")
     assert result["status"] == "trained"
+    status = get_league_model_status(db, "EPL")
+    assert status["modules"]["half_time_full_time"] == "trained"
     prediction = predict_from_league_model(db, "EPL", "team-1", "team-2")
-    htft = prediction["half_time_full_time_prediction"]
-    assert htft["status"] == "completed"
-    assert htft["sample_count"] == 120
-    assert len(htft["distribution"]) == 9
-    assert abs(sum(htft["distribution"].values()) - 100) < 0.1
+    assert prediction["status"] == "blocked"
+    assert prediction["draw_validation"]["status"] == "blocked"
+    assert prediction["recommendation_eligible"] is False
     db.close()
 
 
@@ -479,3 +479,24 @@ def test_draw_validation_gate_requires_precision_above_prevalence_and_minimum_re
     result = _draw_validation_gate(metrics, challenger_enabled=True)
     assert result["status"] == "passed"
     assert result["draw_prevalence"] == 0.27
+
+
+def test_draw_validation_gate_can_assess_champion_when_challenger_is_not_enabled():
+    metrics = {
+        "walk_forward_validation": {
+            "class_diagnostics": {
+                "validation_class_counts": {"home_win": 430, "draw": 270, "away_win": 300},
+                "predicted_class_counts": {"home_win": 800, "draw": 100, "away_win": 100},
+                "class_recall": {"home_win": 0.7, "draw": 0.08, "away_win": 0.4},
+                "confusion_matrix_true_by_predicted": {
+                    "home_win": {"home_win": 300, "draw": 80, "away_win": 50},
+                    "draw": {"home_win": 50, "draw": 22, "away_win": 198},
+                    "away_win": {"home_win": 50, "draw": 0, "away_win": 250},
+                },
+            }
+        }
+    }
+    result = _draw_validation_gate(metrics, challenger_enabled=False)
+    assert result["status"] == "passed"
+    assert result["draw_top_picks"] == 100
+    assert result["draw_precision"] == 0.22

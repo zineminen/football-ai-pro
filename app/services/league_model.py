@@ -899,6 +899,21 @@ def _draw_validation_gate(metrics: dict[str, Any], challenger_enabled: bool) -> 
     diagnostics = expanded.get("class_diagnostics") or {}
     selected_name = "challenger" if challenger_enabled else "champion"
     selected = diagnostics.get(selected_name) or {}
+    if not challenger_enabled:
+        # Champion diagnostics are stored on the primary walk-forward report.
+        walk = ((metrics or {}).get("walk_forward_validation") or {}).get("class_diagnostics") or {}
+        actual = walk.get("validation_class_counts") or {}
+        predicted = walk.get("predicted_class_counts") or {}
+        confusion = walk.get("confusion_matrix_true_by_predicted") or {}
+        draw_hits = int((confusion.get("draw") or {}).get("draw", 0) or 0)
+        draw_picks_from_matrix = int(predicted.get("draw", 0) or 0)
+        selected = {
+            "actual_counts": actual,
+            "predicted_counts": predicted,
+            "draw_top_picks": draw_picks_from_matrix,
+            "draw_recall": (walk.get("class_recall") or {}).get("draw"),
+            "draw_precision": draw_hits / draw_picks_from_matrix if draw_picks_from_matrix else None,
+        }
     actual = selected.get("actual_counts") or {}
     predicted = selected.get("predicted_counts") or {}
     actual_draws = int(actual.get("draw", 0) or 0)
