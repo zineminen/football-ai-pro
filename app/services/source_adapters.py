@@ -1,0 +1,598 @@
+"""Multi-format public-source adapters for Football AI Pro.
+
+Sources are explicitly registered per existing league through FAP_CRAWLER_SOURCES_JSON.
+Supported formats: CSV, JSON, XML, RSS/Atom and HTML tables. Parsing never promotes
+records into model datasets; callers must validate and quarantine them.
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import os
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from app.leagues import LEAGUES
+import re
+import xml.etree.ElementTree as ET
+from html.parser import HTMLParser
+from typing import Any
+
+
+class SourceConfigError(ValueError):
+    pass
+
+
+EXCLUDED_PROVIDER_MARKERS = ("sportradar", "api_football", "api-football", "football-data.co.uk", "oddsportal", "betexplorer", "oddschecker")
+
+_PUBLIC_SOURCE_BASE = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/data"
+_OPENFOOTBALL_BASE = "https://raw.githubusercontent.com/openfootball/football.json/master/2026-27"
+_LEAGUE_FEEDS = {
+    "EPL": ("ENG_1_premier-league", "en.1.json", "Europe/London", "E0"),
+    "EFL_CHAMPIONSHIP": ("ENG_2_championship", "en.2.json", "Europe/London", "E1"),
+    "LALIGA": ("ESP_1_la-liga", "es.1.json", "Europe/Madrid", "SP"),
+    "SERIE_A": ("ITA_1_serie-a", "it.1.json", "Europe/Rome", "I1"),
+    "BUNDESLIGA": ("GER_1_bundesliga", "de.1.json", "Europe/Berlin", "D1"),
+    "LIGUE_1": ("FRA_1_ligue-1", "fr.1.json", "Europe/Paris", "F1"),
+    "J_LEAGUE": ("JPN_1_j1-league", None, "Asia/Tokyo", None),
+    "A_LEAGUE_MEN": ("AUS_1_a-league", None, "Australia/Sydney", None),
+}
+
+
+def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
+    registry: dict[str, list[dict[str, Any]]] = {}
+    for league, (folder, json_file, tz, fd_code) in _LEAGUE_FEEDS.items():
+        if league not in LEAGUES or LEAGUES[league].get("provider_collection_enabled") is not True:
+            continue
+        feeds = [{
+            "name": "open-matchday",
+            "provider": "open-matchday",
+            "refresh_interval_minutes": 60,
+            "data_categories": ["01_match_basics", "02_team_identity"],
+            "provided_fields": {"01_match_basics": ["match_id", "competition_name", "kickoff_utc", "match_status"], "02_team_identity": ["home_team_name_en", "away_team_name_en"]},
+            "required_fields": ["home_team", "away_team", "kickoff_utc"],
+            "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/fixtures_2627.csv",
+            "format": "csv",
+            "timezone": tz,
+            "competition_scope": "adult_men_first_team",
+        }, {
+            "name": "open-matchday-results",
+            "provider": "open-matchday",
+            "refresh_interval_minutes": 15,
+            "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/results_2627.csv",
+            "format": "csv",
+            "timezone": tz,
+            "competition_scope": "adult_men_first_team",
+        }]
+        if json_file:
+            feeds.append({
+                "name": "openfootball",
+                "provider": "openfootball",
+                "refresh_interval_minutes": 360,
+                "data_categories": ["01_match_basics", "05_result_labels"],
+                "provided_fields": {"01_match_basics": ["match_id", "competition_name", "kickoff_utc", "match_status"], "05_result_labels": ["full_time_score", "half_time_score"]},
+                "url": f"{_OPENFOOTBALL_BASE}/{json_file}",
+                "format": "json",
+                "timezone": tz,
+                "competition_scope": "adult_men_first_team",
+            })
+        espn_slugs = {
+            "EPL": "eng.1", "EFL_CHAMPIONSHIP": "eng.2",
+            "LALIGA": "esp.1", "SERIE_A": "ita.1",
+            "BUNDESLIGA": "ger.1", "LIGUE_1": "fra.1",
+            "J_LEAGUE": "jpn.1", "A_LEAGUE_MEN": "aus.1",
+        }
+        if league in espn_slugs:
+            feeds.append({
+                "name": "ESPN",
+                "provider": "espn",
+                "refresh_interval_minutes": 15,
+                "data_categories": ["01_match_basics", "02_team_identity", "05_result_labels"],
+                "provided_fields": {"01_match_basics": ["match_id", "competition_name", "kickoff_utc", "match_status"], "02_team_identity": ["home_team_name_en", "away_team_name_en"], "05_result_labels": ["full_time_score", "half_time_score"]},
+                "required_fields": ["home_team", "away_team", "kickoff_utc"],
+                "url": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/scoreboard",
+                "format": "json",
+                "timezone": tz,
+                "competition_scope": "adult_men_first_team",
+                "record_kind": "fixture_and_result",
+            })
+        if league == "J_LEAGUE":
+            feeds.append({
+                "name": "openfootball-world-japan",
+                "provider": "openfootball-world",
+                "refresh_interval_minutes": 1440,
+                "data_categories": ["05_result_labels"],
+                "provided_fields": {"05_result_labels": ["full_time_score", "half_time_score"]},
+                "url": "https://raw.githubusercontent.com/openfootball/world/master/asia/japan/2025_jp1.txt",
+                "format": "footballtxt",
+                "timezone": tz,
+                "competition_scope": "adult_men_first_team",
+                "historical_only": True,
+                "season_code": "2025",
+            })
+        if league == "A_LEAGUE_MEN":
+            feeds.append({
+                "name": "openfootball-world-australia",
+                "provider": "openfootball-world",
+                "refresh_interval_minutes": 1440,
+                "url": "https://raw.githubusercontent.com/openfootball/world/master/pacific/australia/2024-25_au1.txt",
+                "format": "footballtxt",
+                "timezone": tz,
+                "competition_scope": "adult_men_first_team",
+                "historical_only": True,
+                "season_code": "2024-25",
+            })
+        if league == "EPL":
+            feeds.append({
+                "name": "Odds History Pinnacle", "provider": "oddshistory",
+                "refresh_interval_minutes": 5,
+                "data_categories": ["14_odds", "15_market_movement"],
+                "provided_fields": {
+                    "14_odds": ["european_1x2_odds", "asian_handicap_odds", "opening_odds", "bookmaker"],
+                    "15_market_movement": ["opening_line", "current_line", "opening_water", "current_water", "water_movement", "line_direction"],
+                },
+                "required_fields": ["home_team", "away_team", "kickoff_utc"],
+                "url": "https://oddshistory.io/league/premier-league",
+                "format": "oddshistory_html", "timezone": tz,
+                "competition_scope": "adult_men_first_team",
+            })
+        if league == "EFL_CHAMPIONSHIP":
+            feeds.append({
+                "name": "Odds History Pinnacle", "provider": "oddshistory",
+                "refresh_interval_minutes": 5,
+                "data_categories": ["14_odds", "15_market_movement"],
+                "provided_fields": {
+                    "14_odds": ["european_1x2_odds", "asian_handicap_odds", "opening_odds", "bookmaker"],
+                    "15_market_movement": ["opening_line", "current_line", "opening_water", "current_water", "water_movement", "line_direction"],
+                },
+                "required_fields": ["home_team", "away_team", "kickoff_utc"],
+                "url": "https://oddshistory.io/league/championship",
+                "format": "oddshistory_html", "timezone": tz,
+                "competition_scope": "adult_men_first_team",
+            })
+        if league == "LALIGA":
+            feeds.append({
+                "name": "Odds History Pinnacle", "provider": "oddshistory",
+                "refresh_interval_minutes": 5,
+                "data_categories": ["14_odds", "15_market_movement"],
+                "provided_fields": {
+                    "14_odds": ["european_1x2_odds", "asian_handicap_odds", "opening_odds", "bookmaker"],
+                    "15_market_movement": ["opening_line", "current_line", "opening_water", "current_water", "water_movement", "line_direction"],
+                },
+                "required_fields": ["home_team", "away_team", "kickoff_utc"],
+                "url": "https://oddshistory.io/league/la-liga",
+                "format": "oddshistory_html", "timezone": tz,
+                "competition_scope": "adult_men_first_team",
+            })
+        if league == "SERIE_A":
+            feeds.append({
+                "name": "Odds History Pinnacle", "provider": "oddshistory",
+                "refresh_interval_minutes": 5,
+                "data_categories": ["14_odds", "15_market_movement"],
+                "provided_fields": {
+                    "14_odds": ["european_1x2_odds", "asian_handicap_odds", "opening_odds", "bookmaker"],
+                    "15_market_movement": ["opening_line", "current_line", "opening_water", "current_water", "water_movement", "line_direction"],
+                },
+                "required_fields": ["home_team", "away_team", "kickoff_utc"],
+                "url": "https://oddshistory.io/league/serie-a",
+                "format": "oddshistory_html", "timezone": tz,
+                "competition_scope": "adult_men_first_team",
+            })
+        if league == "BUNDESLIGA":
+            feeds.append({
+                "name": "Odds History Pinnacle", "provider": "oddshistory",
+                "refresh_interval_minutes": 5,
+                "data_categories": ["14_odds", "15_market_movement"],
+                "provided_fields": {
+                    "14_odds": ["european_1x2_odds", "asian_handicap_odds", "opening_odds", "bookmaker"],
+                    "15_market_movement": ["opening_line", "current_line", "opening_water", "current_water", "water_movement", "line_direction"],
+                },
+                "required_fields": ["home_team", "away_team", "kickoff_utc"],
+                "url": "https://oddshistory.io/league/bundesliga",
+                "format": "oddshistory_html", "timezone": tz,
+                "competition_scope": "adult_men_first_team",
+            })
+        if league == "LIGUE_1":
+            feeds.append({
+                "name": "Odds History Pinnacle", "provider": "oddshistory",
+                "refresh_interval_minutes": 5,
+                "data_categories": ["14_odds", "15_market_movement"],
+                "provided_fields": {
+                    "14_odds": ["european_1x2_odds", "asian_handicap_odds", "opening_odds", "bookmaker"],
+                    "15_market_movement": ["opening_line", "current_line", "opening_water", "current_water", "water_movement", "line_direction"],
+                },
+                "required_fields": ["home_team", "away_team", "kickoff_utc"],
+                "url": "https://oddshistory.io/league/ligue-1",
+                "format": "oddshistory_html", "timezone": tz,
+                "competition_scope": "adult_men_first_team",
+            })
+        registry[league] = feeds
+    return registry
+
+
+def load_source_registry() -> dict[str, list[dict[str, Any]]]:
+    """Load explicit per-league source definitions; no arbitrary URL discovery."""
+    raw = os.getenv("FAP_CRAWLER_SOURCES_JSON", "")
+    if not raw:
+        return _default_public_registry()
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise SourceConfigError("FAP_CRAWLER_SOURCES_JSON is not valid JSON") from exc
+    if not isinstance(value, dict):
+        raise SourceConfigError("source registry must be an object keyed by league")
+    registry: dict[str, list[dict[str, Any]]] = {}
+    enabled_leagues = {key for key, cfg in LEAGUES.items() if cfg.get("dataset") and cfg.get("provider_collection_enabled") is True}
+    for league, sources in value.items():
+        league_key = str(league).upper()
+        if league_key not in enabled_leagues:
+            raise SourceConfigError(f"league {league_key} is not an enabled existing target league")
+        if not isinstance(sources, list):
+            raise SourceConfigError(f"sources for {league} must be a list")
+        clean = []
+        for source in sources:
+            if not isinstance(source, dict):
+                raise SourceConfigError(f"source entry for {league} must be an object")
+            if not source.get("name") or not source.get("url") or source.get("format") not in {
+                "csv", "json", "xml", "rss", "atom", "html", "footballtxt"
+            }:
+                raise SourceConfigError(f"source for {league} requires name, url and supported format")
+            provider_identity = " ".join((str(source.get("provider", "")), str(source.get("name", "")), str(source.get("url", "")))).casefold().replace(" ", "")
+            if any(marker.replace("_", "") .replace("-", "") in provider_identity.replace("_", "").replace("-", "") for marker in EXCLUDED_PROVIDER_MARKERS):
+                # Excluded provider registrations are silently omitted from the active registry.
+                continue
+            if not isinstance(source.get("field_map", {}), dict):
+                raise SourceConfigError(f"field_map for {league}/{source['name']} must be an object")
+            clean.append(source)
+        registry[league_key] = clean
+    # Provider APIs are deliberately excluded. Only independent public feeds
+    # explicitly registered per league may be collected.
+    return registry
+
+
+class _TableParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.rows: list[list[str]] = []
+        self._row: list[str] | None = None
+        self._cell: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() == "tr":
+            self._row = []
+        elif tag.lower() in {"td", "th"} and self._row is not None:
+            self._cell = []
+
+    def handle_data(self, data: str) -> None:
+        if self._cell is not None:
+            self._cell.append(data.strip())
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in {"td", "th"} and self._cell is not None and self._row is not None:
+            self._row.append(" ".join(x for x in self._cell if x))
+            self._cell = None
+        elif tag.lower() == "tr" and self._row is not None:
+            if self._row:
+                self.rows.append(self._row)
+            self._row = None
+
+
+def _xml_records(payload: bytes) -> list[dict[str, Any]]:
+    root = ET.fromstring(payload)
+    items = []
+    for node in root.iter():
+        if node.tag.split("}")[-1].lower() in {"item", "entry", "event", "match", "fixture"}:
+            item = {child.tag.split("}")[-1]: (child.text or "").strip() for child in list(node)}
+            if item:
+                items.append(item)
+    return items
+
+
+def _footballtxt_records(payload: bytes, season: str | None = None) -> list[dict[str, Any]]:
+    """Parse OpenFootball's plain-text schedule format without guessing kickoff times."""
+    text = payload.decode("utf-8-sig", errors="replace")
+    records: list[dict[str, Any]] = []
+    current_date = None
+    current_year = int(season[:4]) if season and season[:4].isdigit() else None
+    previous_month = None
+    date_re = re.compile(r"^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+([A-Z][a-z]{2})\s+(\d{1,2})(?:\s+(\d{4}))?$")
+    months = {name: index for index, name in enumerate(
+        ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("#", "=", "▪")):
+            continue
+        dm = date_re.match(line)
+        if dm:
+            month = months[dm.group(1)]
+            day = int(dm.group(2))
+            if dm.group(3):
+                current_year = int(dm.group(3))
+            elif current_year is not None and previous_month is not None and month < previous_month:
+                current_year += 1
+            previous_month = month
+            if current_year is not None:
+                try:
+                    current_date = datetime(current_year, month, day).date().isoformat()
+                except ValueError:
+                    current_date = None
+            continue
+        if current_date is None or " v " not in line:
+            continue
+        time_value = None
+        tm = re.match(r"^(\d{1,2}:\d{2})\s+(.+)$", line)
+        if tm:
+            time_value, line = tm.group(1), tm.group(2).strip()
+        score_match = re.search(r"\s+(\d{1,2})-(\d{1,2})(?:\s+\((\d{1,2})-(\d{1,2})\))?$", line)
+        score_values = [None, None, None, None]
+        if score_match:
+            score_values = [score_match.group(i) for i in range(1, 5)]
+            line = line[:score_match.start()].strip()
+        teams = line.split(" v ", 1)
+        if len(teams) != 2:
+            continue
+        home, away = teams[0].strip(), teams[1].strip()
+        if not home or not away:
+            continue
+        records.append({
+            "date": current_date, "time": time_value, "home": home, "away": away,
+            "ft_home": score_values[0], "ft_away": score_values[1],
+            "ht_home": score_values[2], "ht_away": score_values[3],
+        })
+    return records
+
+
+def _extract_odds_quotes(record: dict[str, Any], source_config: dict[str, Any]) -> list[dict[str, Any]]:
+    """Extract only explicitly mapped bookmaker quotes; never infer market or bookmaker."""
+    odds_field = source_config.get("odds_field")
+    if not odds_field:
+        return []
+    raw_quotes = record.get(odds_field)
+    if isinstance(raw_quotes, dict):
+        raw_quotes = [raw_quotes]
+    if not isinstance(raw_quotes, list):
+        return []
+    output = []
+    for quote in raw_quotes:
+        if not isinstance(quote, dict):
+            continue
+        bookmaker = quote.get(source_config.get("odds_bookmaker_field", "bookmaker"))
+        market_type = quote.get(source_config.get("odds_market_field", "market_type"))
+        odds = quote.get(source_config.get("odds_values_field", "decimal_odds"))
+        if not bookmaker or market_type not in {"european_1x2", "asian_handicap"} or not isinstance(odds, dict):
+            continue
+        output.append({
+            "bookmaker": str(bookmaker),
+            "market_type": str(market_type),
+            "handicap_line": quote.get(source_config.get("odds_line_field", "handicap_line")),
+            "decimal_odds": odds,
+            "captured_at": quote.get(source_config.get("odds_timestamp_field", "captured_at")),
+            "source_marks_opening": quote.get(source_config.get("odds_opening_field", "is_opening")) is True,
+            "raw": quote,
+        })
+    return output
+
+
+
+def _parse_oddshistory_html(payload: bytes, source_config: dict[str, Any],
+                            league_key: str | None) -> list[dict[str, Any]]:
+    """Parse Odds History public upcoming-fixture table; keep opening and live prices distinct."""
+    if not league_key:
+        return []
+    parser = _TableParser()
+    parser.feed(payload.decode("utf-8", errors="replace"))
+    tz = ZoneInfo(source_config.get("timezone", "UTC"))
+    now = datetime.now(timezone.utc)
+    month_numbers = {name: i for i, name in enumerate(
+        ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)}
+    output: list[dict[str, Any]] = []
+    for cells in parser.rows:
+        if len(cells) < 5:
+            continue
+        kickoff_text = str(cells[0]).strip()
+        match_text = str(cells[1]).strip()
+        date_match = re.search(
+            r"(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\\s+)?(\\d{1,2})\\s+([A-Z][a-z]{2})\\s+(\\d{1,2}):(\\d{2})",
+            kickoff_text,
+        )
+        if not date_match or " v " not in match_text:
+            continue
+        day, month_name, hour, minute = date_match.groups()
+        month = month_numbers.get(month_name)
+        if not month:
+            continue
+        local_now = now.astimezone(tz)
+        year = local_now.year
+        try:
+            local_kickoff = datetime(year, month, int(day), int(hour), int(minute), tzinfo=tz)
+            if local_kickoff < local_now - timedelta(days=180):
+                local_kickoff = local_kickoff.replace(year=year + 1)
+            elif local_kickoff > local_now + timedelta(days=180):
+                local_kickoff = local_kickoff.replace(year=year - 1)
+        except ValueError:
+            continue
+        teams = re.split(r"\\s+v\\s+", match_text, maxsplit=1, flags=re.I)
+        if len(teams) != 2:
+            continue
+        home, away = (part.strip() for part in teams)
+        if not home or not away:
+            continue
+        captured_at = now.isoformat()
+        quotes: list[dict[str, Any]] = []
+
+        # Each market cell presents opening values -> latest observed values.
+        ah_parts = re.split(r"→|->", str(cells[2]))
+        ah_values = []
+        for part in ah_parts[:2]:
+            found = re.search(r"([+-]?\\d+(?:\\.\\d+)?)\\s+(\\d+(?:\\.\\d+)?)\\s*/\\s*(\\d+(?:\\.\\d+)?)", part)
+            ah_values.append(found.groups() if found else None)
+        if len(ah_values) == 2 and all(ah_values):
+            for idx, (line, home_price, away_price) in enumerate(ah_values):
+                quotes.append({
+                    "bookmaker": "Pinnacle", "market_type": "asian_handicap",
+                    "handicap_line": line, "decimal_odds": {"home": home_price, "away": away_price},
+                    "captured_at": captured_at, "source_marks_opening": idx == 0,
+                    "raw": {"market_cell": cells[2], "price_role": "opening" if idx == 0 else "current"},
+                })
+
+        # The 1X2 cell likewise contains opening H/D/A followed by latest H/D/A.
+        euro_parts = re.split(r"→|->", str(cells[4]))
+        euro_values = [re.findall(r"\\d+(?:\\.\\d+)?", part)[:3] for part in euro_parts[:2]]
+        if len(euro_values) == 2 and all(len(values) == 3 for values in euro_values):
+            for idx, values in enumerate(euro_values):
+                quotes.append({
+                    "bookmaker": "Pinnacle", "market_type": "european_1x2",
+                    "handicap_line": None,
+                    "decimal_odds": {"home": values[0], "draw": values[1], "away": values[2]},
+                    "captured_at": captured_at, "source_marks_opening": idx == 0,
+                    "raw": {"market_cell": cells[4], "price_role": "opening" if idx == 0 else "current"},
+                })
+        if not quotes:
+            continue
+        kickoff_utc = local_kickoff.astimezone(timezone.utc).isoformat()
+        match_date = local_kickoff.date().isoformat()
+        output.append({
+            "source_record_id": f"oddshistory:{league_key}:{match_date}:{home}:{away}",
+            "match_id": f"oddshistory:{league_key}:{match_date}:{home}:{away}",
+            "competition": league_key, "match_date": match_date,
+            "home_team": home, "away_team": away, "kickoff_utc": kickoff_utc,
+            "match_status": "scheduled", "is_adult_competition": True,
+            "competition_category": "adult_men_first_team",
+            "timezone": source_config.get("timezone", "UTC"),
+            "_odds_quotes": quotes,
+            "_data_categories": ["14_odds", "15_market_movement"],
+            "_provider_fields": ["kickoff", "match", "asian_handicap", "over_under", "european_1x2"],
+        })
+    return output
+
+def parse_source_payload(payload: bytes, content_type: str, fmt: str,
+                         field_map: dict[str, str] | None = None,
+                         source_config: dict[str, Any] | None = None,
+                         league_key: str | None = None) -> list[dict[str, Any]]:
+    """Parse a registered public feed into strict, pre-match-safe canonical records."""
+    field_map = field_map or {}
+    source_config = source_config or {}
+    fmt = fmt.lower()
+    if fmt == "footballtxt":
+        records = _footballtxt_records(payload, source_config.get("season_code"))
+    elif fmt == "csv":
+        text = payload.decode("utf-8-sig")
+        records = list(csv.DictReader(io.StringIO(text)))
+    elif fmt == "json":
+        obj = json.loads(payload.decode("utf-8-sig"))
+        if isinstance(obj, list):
+            records = obj
+        elif isinstance(obj, dict):
+            candidates = obj.get("events") if isinstance(obj.get("events"), list) else None
+            if candidates is None:
+                candidates = next((v for v in obj.values() if isinstance(v, list)), None)
+            records = candidates if candidates is not None else [obj]
+        else:
+            records = []
+    elif fmt in {"xml", "rss", "atom"}:
+        records = _xml_records(payload)
+    elif fmt == "html":
+        parser = _TableParser()
+        parser.feed(payload.decode("utf-8", errors="replace"))
+        records = []
+        if parser.rows:
+            headers = parser.rows[0]
+            records = [dict(zip(headers, row)) for row in parser.rows[1:] if len(row) == len(headers)]
+    else:
+        raise SourceConfigError(f"unsupported format: {fmt}")
+    normalized = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        row = {canonical: record.get(provider) for provider, canonical in field_map.items()}
+        espn_competition = (record.get("competitions") or [{}])[0] if record.get("competitions") else {}
+        espn_competitors = espn_competition.get("competitors", []) if isinstance(espn_competition, dict) else []
+        espn_home = next((x for x in espn_competitors if x.get("homeAway") == "home"), {})
+        espn_away = next((x for x in espn_competitors if x.get("homeAway") == "away"), {})
+        home = (record.get("team1") or record.get("home") or
+                record.get(source_config.get("home_field", "")) or
+                (espn_home.get("team", {}).get("displayName") if espn_home else None) or row.get("home_team"))
+        away = (record.get("team2") or record.get("away") or
+                record.get(source_config.get("away_field", "")) or
+                (espn_away.get("team", {}).get("displayName") if espn_away else None) or row.get("away_team"))
+        date_value = record.get("date") or record.get(source_config.get("date_field", "")) or row.get("match_date")
+        time_value = record.get("time") or record.get(source_config.get("time_field", "")) or row.get("match_time")
+        if home and away:
+            row["home_team"], row["away_team"] = str(home).strip(), str(away).strip()
+        if date_value and source_config.get("historical_only"):
+            row["match_date"] = str(date_value).strip()
+        if date_value:
+            try:
+                date_text = str(date_value).strip()
+                if "T" in date_text:
+                    parsed_dt = datetime.fromisoformat(date_text.replace("Z", "+00:00"))
+                    if parsed_dt.tzinfo is None:
+                        parsed_dt = parsed_dt.replace(tzinfo=ZoneInfo(source_config.get("timezone", "UTC")))
+                elif time_value:
+                    parsed_dt = None
+                    for date_format in ("%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y"):
+                        try:
+                            parsed_dt = datetime.strptime(f"{date_text} {str(time_value).strip()}", f"{date_format} %H:%M")
+                            break
+                        except ValueError:
+                            continue
+                    if parsed_dt is None:
+                        raise ValueError("unsupported date/time")
+                    parsed_dt = parsed_dt.replace(tzinfo=ZoneInfo(source_config.get("timezone", "UTC")))
+                else:
+                    parsed_dt = None
+                if parsed_dt is not None:
+                    row["kickoff_utc"] = parsed_dt.astimezone(timezone.utc).isoformat()
+            except (ValueError, KeyError):
+                pass
+        if league_key and source_config.get("competition_scope") == "adult_men_first_team":
+            row["competition"] = LEAGUES[league_key]["name"]
+            row["is_adult_competition"] = True
+            row["competition_category"] = "adult_men_first_team"
+        if source_config.get("timezone"):
+            row["timezone"] = source_config["timezone"]
+        score = record.get("score") if isinstance(record.get("score"), dict) else {}
+        ft = score.get("ft") if isinstance(score, dict) else None
+        home_score = record.get("ft_home") if record.get("ft_home") is not None else record.get(source_config.get("full_time_home_field", ""))
+        away_score = record.get("ft_away") if record.get("ft_away") is not None else record.get(source_config.get("full_time_away_field", ""))
+        if espn_home or espn_away:
+            home_score, away_score = espn_home.get("score"), espn_away.get("score")
+        if isinstance(ft, list) and len(ft) == 2:
+            home_score, away_score = ft[0], ft[1]
+        ht = score.get("ht") if isinstance(score, dict) else None
+        half_home = record.get("ht_home") if record.get("ht_home") is not None else record.get(source_config.get("half_time_home_field", ""))
+        half_away = record.get("ht_away") if record.get("ht_away") is not None else record.get(source_config.get("half_time_away_field", ""))
+        if isinstance(ht, list) and len(ht) == 2:
+            half_home, half_away = ht[0], ht[1]
+        finished = home_score not in (None, "") and away_score not in (None, "")
+        if espn_competition:
+            espn_status = espn_competition.get("status", {}).get("type", {})
+            finished = espn_status.get("completed") is True
+            if not finished:
+                home_score, away_score = None, None
+        row["match_status"] = "finished" if finished else "scheduled"
+        row["feature_scope"] = "historical_label_only" if source_config.get("historical_only") else "outcome_label_only"
+        season_value = record.get(source_config.get("season_field", "")) or source_config.get("season_code")
+        if source_config.get("historical_only"):
+            row["historical_only"] = True
+            row["season"] = season_value
+        row["result_label"] = {
+            "home_score": int(home_score) if finished else None,
+            "away_score": int(away_score) if finished else None,
+            "half_home_score": int(half_home) if half_home not in (None, "") else None,
+            "half_away_score": int(half_away) if half_away not in (None, "") else None,
+        }
+        if league_key and date_value and home and away:
+            season_part = f":{season_value}" if season_value else ""
+            row["source_record_id"] = str(record.get("id") or f"{league_key}{season_part}:{date_value}:{home}:{away}")
+            row["match_id"] = row["source_record_id"]
+        if record.get("source"):
+            row["_upstream_source"] = str(record.get("source"))
+        row["_provider_fields"] = sorted(str(k) for k in record.keys())
+        row["_data_categories"] = list(source_config.get("data_categories") or [])
+        odds_quotes = _extract_odds_quotes(record, source_config)
+        if odds_quotes:
+            row["_odds_quotes"] = odds_quotes
+        normalized.append(row)
+    return normalized
