@@ -129,9 +129,13 @@ def test_report_marks_market_as_reference_only_and_reports_coverage():
     ]
 
     report = build_report(rows)
-    reference = report["groups"]["EPL::v1"]["market_reference"]
+    group = report["groups"]["EPL::v1"]
+    reference = group["market_reference"]
 
+    assert group["model_on_market_covered_subset"]["prediction_count"] == 1
+    assert group["model_on_market_covered_subset"]["same_events_as_market_reference"] is True
     assert reference["reference_only_not_model_input"] is True
+    assert "no later than the model prediction timestamp" in reference["timestamp_policy"]
     assert reference["available_snapshot_count"] == 2
     assert reference["calculated_snapshot_count"] == 1
     assert reference["prediction_count"] == 1
