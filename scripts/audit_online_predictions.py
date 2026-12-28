@@ -235,7 +235,7 @@ def build_report(rows: list[dict[str, Any]]) -> dict[str, Any]:
         }
         metrics["market_reference"] = {
             **market_metrics,
-            "available_snapshot_count": sum(row.get("market_consensus") is not None for row in group_rows),
+            "snapshot_present_count": sum(row.get("market_consensus") is not None for row in group_rows),
             "calculated_snapshot_count": len(market_covered_rows),
             "reference_only_not_model_input": True,
             "timestamp_policy": "latest complete de-vig market snapshot captured no later than the model prediction timestamp and before kickoff",
