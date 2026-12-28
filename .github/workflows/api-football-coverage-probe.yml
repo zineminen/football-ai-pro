@@ -62,6 +62,10 @@ jobs:
                   print("Sanitized probe status:", detail.get("status", "failed"))
                   print("Sanitized category:", detail.get("category", "not_available"))
                   print("Sanitized message:", detail.get("message", "No diagnostic message."))
+                  diagnostics = detail.get("diagnostics") or {}
+                  print("Provider error shape:", diagnostics.get("provider_error_shape", "not_available"))
+                  print("Provider error fields:", ", ".join(diagnostics.get("provider_error_fields") or []))
+                  print("Provider error count:", diagnostics.get("provider_error_count", "not_available"))
           except Exception:
               print("No valid sanitized diagnostic response was returned.")
           PY
