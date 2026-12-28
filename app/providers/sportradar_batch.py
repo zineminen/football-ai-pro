@@ -988,20 +988,7 @@ async def _run_league(league: str, season_step: int = 0) -> bool:
     for index, sample in enumerate(pending):
         event_id = sample["sport_event_id"]
         if isinstance(sample.get("home_score"), int) and isinstance(sample.get("away_score"), int):
-            evidence_payload = {
-                "generated_at": schedule.get("generated_at"),
-                "sport_event": {
-                    "id": event_id,
-                    "start_time": sample.get("start_time"),
-                    "competitors": sample.get("competitors", []),
-                },
-                "sport_event_status": {
-                    "status": sample.get("status"),
-                    "home_score": sample.get("home_score"),
-                    "away_score": sample.get("away_score"),
-                    "period_scores": sample.get("period_scores", []),
-                },
-            }
+            evidence_payload = _schedule_evidence_payload(schedule, sample)
             evidence_source = "official_season_schedule_with_final_score"
         else:
             # Do not spend an extra Summary call when the schedule omits the final score.
