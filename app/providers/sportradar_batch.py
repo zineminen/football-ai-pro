@@ -1613,7 +1613,7 @@ def _classify_odds_competition_coverage(
 def _filter_odds_schedule_to_adult_competitions(
     odds_events: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Keep only exact configured adult-league competitions; explicitly reject youth age groups."""
+    """Keep only explicitly verified adult events from the seven configured leagues."""
     configured_ids = {
         target["competition_id"]
         for target in TARGETS.values()
@@ -1621,46 +1621,65 @@ def _filter_odds_schedule_to_adult_competitions(
     eligible = []
     excluded = []
     unconfirmed = []
+    adult_labels = {"senior", "adult", "men", "male", "first team"}
+    youth_markers = ("youth", "junior", "academy")
+
+    def _is_youth_age_group(value: str) -> bool:
+        return any(marker in value for marker in youth_markers) or bool(
+            re.search(r"\b(?:u\s*-?\s*\d{1,2}|under\s*-?\s*\d{1,2})\b", value)
+        )
+
     for event in odds_events if isinstance(odds_events, list) else []:
         if not isinstance(event, dict):
             continue
         competition_id = event.get("competition_id")
+        event_id = event.get("sport_event_id")
         if not isinstance(competition_id, str) or competition_id not in configured_ids:
             excluded.append({
-                "sport_event_id": event.get("sport_event_id"),
+                "sport_event_id": event_id,
                 "reason": "competition_not_in_configured_adult_leagues",
             })
             continue
-        competitors = event.get("competitors") if isinstance(event.get("competitors"), list) else []
+
+        competitors = event.get("competitors")
+        if not isinstance(competitors, list) or len(competitors) != 2 or not all(
+            isinstance(item, dict) for item in competitors
+        ):
+            unconfirmed.append({
+                "sport_event_id": event_id,
+                "reason": "competitor_identity_or_age_group_missing",
+            })
+            continue
+
         age_groups = [
-            str(item.get("age_group")).strip().lower()
+            str(item.get("age_group") or "").strip().lower()
             for item in competitors
-            if isinstance(item, dict) and item.get("age_group") not in (None, "")
         ]
-        youth_markers = ("youth", "junior", "academy")
-        def _is_youth_age_group(value: str) -> bool:
-            # Reject every under-age squad label, not just a short hard-coded list.
-            return any(marker in value for marker in youth_markers) or bool(
-                re.search(r"\b(?:u\s*-?\s*\d{1,2}|under\s*-?\s*\d{1,2})\b", value)
-            )
-        if any(_is_youth_age_group(age_group) for age_group in age_groups):
+        if any(_is_youth_age_group(value) for value in age_groups):
             excluded.append({
-                "sport_event_id": event.get("sport_event_id"),
+                "sport_event_id": event_id,
                 "reason": "youth_age_group",
                 "age_groups": age_groups,
             })
             continue
-        unknown_age_groups = [
-            value for value in age_groups
-            if value not in {"senior", "adult", "men", "male", "first team"}
-        ]
-        if unknown_age_groups:
+
+        if any(value not in adult_labels for value in age_groups):
             unconfirmed.append({
-                "sport_event_id": event.get("sport_event_id"),
-                "reason": "unrecognized_age_group",
-                "age_groups": unknown_age_groups,
+                "sport_event_id": event_id,
+                "reason": "adult_age_group_not_confirmed_for_both_competitors",
+                "age_groups": age_groups,
             })
             continue
+
+        genders = [str(item.get("gender") or "").strip().lower() for item in competitors]
+        if any(value not in {"men", "male"} for value in genders):
+            unconfirmed.append({
+                "sport_event_id": event_id,
+                "reason": "mens_gender_not_confirmed_for_both_competitors",
+                "genders": genders,
+            })
+            continue
+
         eligible.append(event)
 
     return {
@@ -1670,7 +1689,7 @@ def _filter_odds_schedule_to_adult_competitions(
         "eligible_events": eligible,
         "excluded_events": excluded,
         "unconfirmed_events": unconfirmed,
-        "eligibility_policy": "exact configured adult competition ID; youth age groups excluded; unknown age groups held out",
+        "eligibility_policy": "exact seven-league competition ID; both competitors must explicitly confirm adult age group and men's gender; youth excluded; missing or unknown identity held out",
     }
 
 
