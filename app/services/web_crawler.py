@@ -82,18 +82,19 @@ def _source_refresh_due(db, league_key: str, source: dict[str, Any], now: dateti
         last = last.replace(tzinfo=timezone.utc)
     if (now - last.astimezone(timezone.utc)).total_seconds() >= interval * 60:
         return True, "refresh_interval_elapsed"
+    payloads = db.scalars(select(CrawlerRecord.payload).where(
+        CrawlerRecord.league_key == league_key,
+        CrawlerRecord.canonical_match_key.is_not(None),
+        CrawlerRecord.status == "quarantined",
+    )).all()
     required = source.get("required_fields") or []
-    if required:
-        payloads = db.scalars(select(CrawlerRecord.payload).where(
-            CrawlerRecord.league_key == league_key,
-            CrawlerRecord.canonical_match_key.is_not(None),
-            CrawlerRecord.status == "quarantined",
-        )).all()
-        for payload in payloads:
-            if payload.get("historical_only") is True:
-                continue
-            if any(payload.get(field) in (None, "", [], {}) for field in required):
-                return True, "required_fields_missing"
+    for payload in payloads:
+        if payload.get("historical_only") is True:
+            continue
+        if required and any(payload.get(field) in (None, "", [], {}) for field in required):
+            return True, "required_fields_missing"
+        if source_category_gaps(payload, source):
+            return True, "20_block_fields_missing"
     return False, "fresh_and_complete"
 
 
@@ -262,7 +263,7 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
     if not already_seen:
         observations.append({'source': source_name, 'source_url': source_url,
                              'source_record_id': source_record_id, 'observed_at': observed_at})
-    protected = {'_source_observations', '_field_conflicts', '_odds_quotes'}
+    protected = {'_source_observations', '_field_conflicts', '_odds_quotes', '_block_payloads'}
     for field, value in incoming.items():
         if field in protected or value in (None, '', [], {}):
             continue
@@ -479,6 +480,7 @@ def review_quarantine_record(
 # discovered from arbitrary pages. Each source fails independently.
 from app.services.source_adapters import load_source_registry, parse_source_payload, SourceConfigError
 from app.services.odds_math import classify_snapshot_stage, validate_market_snapshot
+from app.services.data_catalog import build_block_payloads, source_category_gaps
 
 
 @router.get("/v1/crawler/sources")
@@ -581,9 +583,15 @@ async def collect_registered_sources(
                                 prior.payload or {}, legacy.payload or {}, legacy.source_name,
                                 legacy.source_url, legacy.source_record_id)
                             prior.quality_score = max(prior.quality_score or 0, legacy.quality_score or 0)
+                            prior.payload["_block_payloads"] = build_block_payloads(
+                                prior.payload, prior.source_name, prior.pulled_at or now_utc,
+                                "quarantined", "deduplicated")
                             db.delete(legacy)
                         else:
                             legacy.canonical_match_key = legacy_key
+                            legacy.payload["_block_payloads"] = build_block_payloads(
+                                legacy.payload or {}, legacy.source_name, legacy.pulled_at or now_utc,
+                                legacy.status, "backfilled")
                     for row in rows:
                         row.setdefault("competition", key)
                         if not row.get("source_record_id"):
@@ -601,16 +609,26 @@ async def collect_registered_sources(
                         if existing:
                             existing.payload = _merge_source_observation(
                                 existing.payload or {}, row, name, url, record_id)
+                            existing.payload["_block_payloads"] = build_block_payloads(
+                                existing.payload, existing.source_name, now_utc,
+                                "pending_review", "enriched")
                             score, reasons = validate_record(key, existing.payload, existing.source_url, existing.source_name)
                             existing.quality_score, existing.reasons = score, reasons
                             existing.status = "quarantined" if not reasons else "rejected"
+                            existing.payload["_block_payloads"] = build_block_payloads(
+                                existing.payload, existing.source_name, now_utc,
+                                existing.status, "enriched")
                             odds_stored += _store_odds_quotes(db, key, match_key, row, name, now_utc)
                             continue
                         row["_source_observations"] = [{
                             "source": name, "source_url": url, "source_record_id": record_id,
                             "observed_at": datetime.now(timezone.utc).isoformat(),
                         }]
+                        row["_block_payloads"] = build_block_payloads(
+                            row, name, now_utc, "pending_review", "new")
                         score, reasons = validate_record(key, row, url, name)
+                        row["_block_payloads"] = build_block_payloads(
+                            row, name, now_utc, "quarantined" if not reasons else "rejected", "new")
                         db.add(CrawlerRecord(
                             league_key=key, source_name=name, source_url=url,
                             source_record_id=record_id, canonical_match_key=match_key,
