@@ -340,6 +340,31 @@ def _train_existing_league_history(league: str, trigger: str) -> dict[str, Any]:
         return {"status": "failed", "error": type(exc).__name__}
 
 
+def _schedule_evidence_payload(schedule: dict[str, Any], sample: dict[str, Any]) -> dict[str, Any]:
+    """Build score evidence without discarding the exact competition identity."""
+    return {
+        "generated_at": schedule.get("generated_at"),
+        "sport_event": {
+            "id": sample.get("sport_event_id"),
+            "start_time": sample.get("start_time"),
+            "sport_event_context": {
+                "competition": {
+                    "id": sample.get("competition_id"),
+                    "name": sample.get("competition"),
+                    "gender": sample.get("competition_gender"),
+                }
+            },
+            "competitors": sample.get("competitors", []),
+        },
+        "sport_event_status": {
+            "status": sample.get("status"),
+            "home_score": sample.get("home_score"),
+            "away_score": sample.get("away_score"),
+            "period_scores": sample.get("period_scores", []),
+        },
+    }
+
+
 def _persist_history(league: str, event_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Persist one evidence-validated row; defer model fitting until the league batch ends."""
     normalized = normalize_sportradar_summary(league, payload)
