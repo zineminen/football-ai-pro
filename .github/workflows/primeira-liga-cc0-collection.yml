@@ -1,0 +1,61 @@
+name: Primeira Liga CC0 history collection
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_season:
+        description: First season start year (e.g. 2010)
+        required: false
+        default: "2010"
+      end_season:
+        description: Last season start year (e.g. 2026)
+        required: false
+        default: "2026"
+  schedule:
+    - cron: "23 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: primeira-liga-history-collection
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Validate required secrets
+        env:
+          BASE_URL: ${{ secrets.RENDER_BASE_URL }}
+          COLLECTION_TOKEN: ${{ secrets.SPORTRADAR_TEST_TOKEN }}
+        run: |
+          test -n "$BASE_URL" || { echo "::error::Missing repository secret RENDER_BASE_URL"; exit 1; }
+          test -n "$COLLECTION_TOKEN" || { echo "::error::Missing repository secret SPORTRADAR_TEST_TOKEN"; exit 1; }
+          case "$BASE_URL" in https://*) ;; *) echo "::error::RENDER_BASE_URL must use HTTPS"; exit 1;; esac
+      - name: Collect available seasons (idempotent, quarantine only)
+        env:
+          BASE_URL: ${{ secrets.RENDER_BASE_URL }}
+          COLLECTION_TOKEN: ${{ secrets.SPORTRADAR_TEST_TOKEN }}
+          START_SEASON: ${{ github.event.inputs.start_season || '2010' }}
+          END_SEASON: ${{ github.event.inputs.end_season || '2026' }}
+        run: |
+          set -euo pipefail
+          for year in $(seq "$START_SEASON" "$END_SEASON"); do
+            season="${year}-$(printf '%02d' $(((year + 1) % 100)))"
+            code=$(curl --silent --show-error --output response.json --write-out '%{http_code}' \
+              --max-time 45 --request POST \
+              --header "X-Collection-Token: $COLLECTION_TOKEN" \
+              "$BASE_URL/v1/history/primeira-liga/collect/$season")
+            echo "season=$season http_status=$code"
+            if [ "$code" = "200" ]; then
+              python -c 'import json; d=json.load(open("response.json")); print({k:d.get(k) for k in ("status","season","records_seen","inserted_quarantined","duplicates","eligible_for_training")})'
+            elif [ "$code" = "404" ]; then
+              echo "Season file unavailable; continuing."
+            else
+              cat response.json
+              exit 1
+            fi
+            sleep 16
+          done
