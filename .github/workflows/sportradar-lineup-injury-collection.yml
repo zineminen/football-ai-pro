@@ -1,89 +1,109 @@
 name: sportradar-lineup-injury-collection
-
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - ".github/workflows/sportradar-lineup-injury-collection.yml"
-  # One fixture per six-hour UTC slot; the API rotates leagues and caps this at two calls.
   schedule:
     - cron: "0 */6 * * *"
   workflow_dispatch:
-
 permissions:
   contents: read
-
 concurrency:
   group: football-ai-pro-lineup-injury-collection
   cancel-in-progress: false
-
 jobs:
   enrich:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 15
     steps:
-      - name: Validate collection token
+      - name: Resolve current production branch commit
+        id: production
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected_commit=$(curl --fail --silent --show-error \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/zineminen/football-ai-pro/branches/feature%2Ffootball-ai-pro-3.10" \
+            | python -c 'import json,sys; print(json.load(sys.stdin)["commit"]["sha"])')
+          if ! [[ "$expected_commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Could not resolve production branch commit."
+            exit 1
+          fi
+          echo "expected_commit=$expected_commit" >> "$GITHUB_OUTPUT"
+          echo "Production branch commit: $expected_commit"
+
+      - name: Wait for the exact Render production commit
+        shell: bash
+        env:
+          EXPECTED_COMMIT: ${{ steps.production.outputs.expected_commit }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..32}; do
+            code=$(curl --silent --show-error -o readiness.json -w "%{http_code}" \
+              --connect-timeout 10 --max-time 20 \
+              https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+            echo "Render readiness HTTP: $code"
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("deployment_commit") == sys.argv[1] else 1)' "$EXPECTED_COMMIT"; then
+              echo "Verified exact deployed production commit: $EXPECTED_COMMIT"
+              exit 0
+            fi
+            if [ "$attempt" -lt 32 ]; then sleep 15; fi
+          done
+          echo "::error::Render did not expose the latest production branch commit; refusing to run against stale code."
+          cat readiness.json || true
+          exit 1
+
+      - name: Collect one rotating fixture's injuries and lineups once
         env:
           COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
         shell: bash
         run: |
+          set -euo pipefail
           if [ -z "$COLLECTION_TOKEN" ]; then
             echo "::error::FAP_COLLECTION_TOKEN is not configured."
             exit 1
           fi
-
-      - name: Collect one rotating fixture's injuries and lineups
-        env:
-          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
-          API_BASE_URL: https://football-ai-pro-api.onrender.com
-        shell: bash
-        run: |
-          for attempt in {1..4}; do
-            code=$(curl --silent --show-error --output response.json --write-out "%{http_code}" \
-              --connect-timeout 15 --max-time 180 \
-              --request POST \
-              --header "X-Collection-Token: $COLLECTION_TOKEN" \
-              --header "Accept: application/json" \
-              "$API_BASE_URL/v1/providers/sportradar/enrichment/run" || true)
-            echo "Lineup/injury collection attempt $attempt HTTP $code"
-            if [ "$code" = "200" ]; then
-              cat response.json
-              python - <<'PY'
+          code=$(curl --silent --show-error --output response.json --write-out "%{http_code}" \
+            --connect-timeout 15 --max-time 180 \
+            --request POST \
+            --header "X-Collection-Token: $COLLECTION_TOKEN" \
+            --header "Accept: application/json" \
+            https://football-ai-pro-api.onrender.com/v1/providers/sportradar/enrichment/run || true)
+          echo "Lineup/injury collection HTTP $code"
+          cat response.json || true
+          if [ "$code" = "409" ]; then
+            echo "Another provider collection is active; this slot is skipped without duplicate requests."
+            exit 0
+          fi
+          if [ "$code" != "200" ]; then
+            echo "::error::Lineup/injury endpoint failed; no retry was issued."
+            exit 1
+          fi
+          python - <<'PY'
           import json
-          from pathlib import Path
-          report = json.loads(Path("response.json").read_text())
-          status = report.get("status")
-          if status == "no_upcoming_fixtures":
-              raise SystemExit(0)
-          if status != "completed":
-              raise SystemExit(f"Unexpected collection status: {status}")
+          import sys
+          with open("response.json", encoding="utf-8") as stream:
+              report = json.load(stream)
+          if report.get("status") == "no_upcoming_fixtures":
+              print("No eligible upcoming fixtures.")
+              sys.exit(0)
+          if report.get("status") != "completed":
+              print("Lineup/injury collection did not complete:", json.dumps(report, ensure_ascii=False))
+              sys.exit(1)
           results = report.get("results") or []
           if not results:
-              raise SystemExit("No fixture result returned by the enrichment endpoint.")
+              print("No fixture result returned.")
+              sys.exit(1)
           sections = list((results[0].get("sections") or {}).values())
           states = [item.get("status") for item in sections]
-          if not states or all(state not in {"accessible", "skipped_fresh"} for state in states):
-              raise SystemExit(f"No accessible injury/lineup feed or fresh snapshot: {states}")
           usable = [item for item in sections if item.get("usable") is True]
           print(
               "snapshots_created=", report.get("snapshots_created", 0),
               "section_statuses=", states,
               "usable_sections=", len(usable),
           )
+          if not sections:
+              sys.exit(1)
           if not usable:
-              print("No usable fixture-specific injury records or confirmed lineups yet; model inputs remain unchanged.")
-          else:
-              print("Usable player-data sections:", [item.get("scope_status") or "confirmed_lineup" for item in usable])
+              print("No usable player-data sections this pass; no player features are added to the model.")
           PY
-              exit $?
-            fi
-            if [ "$code" = "401" ] || [ "$code" = "403" ] || [ "$code" = "404" ]; then
-              cat response.json || true
-              exit 1
-            fi
-            cat response.json || true
-            if [ "$attempt" -lt 4 ]; then sleep 20; fi
-          done
-          echo "Lineup/injury endpoint remained unavailable after retries."
-          exit 1
