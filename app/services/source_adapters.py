@@ -244,9 +244,9 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "14_odds": ["european_1x2_odds", "asian_handicap_odds", "over_under_odds", "bookmaker", "multi_bookmaker_average"],
                 "15_market_movement": ["current_line", "current_water", "line_change_timestamp", "bookmaker_disagreement", "odds_volatility"],
                 "16_postmatch_team_stats": ["possession", "shots", "shots_on_target", "passes", "pass_completion_rate", "fouls", "corners", "offsides", "yellow_cards", "red_cards", "xg"],
-                "17_postmatch_player_stats": ["minutes", "goals", "assists", "shots", "tackles", "interceptions", "clearances", "blocks", "saves", "xg", "xa"],
-                "18_event_timeline": ["goals", "yellow_cards", "red_cards", "substitutions", "var", "penalties", "own_goals", "event_time", "player", "team", "event_sequence"],
-                "19_shot_map": ["shot_location", "goal_location", "shot_scored", "shot_blocked", "shot_zone", "shot_xg"],
+                "17_postmatch_player_stats": ["player_rating", "minutes", "goals", "assists", "shots", "key_passes", "crosses", "tackles", "interceptions", "clearances", "blocks", "saves", "xg", "xa"],
+                "18_event_timeline": ["goals", "yellow_cards", "red_cards", "substitutions", "var", "penalties", "own_goals", "stoppage_time", "event_time", "player", "team", "event_sequence"],
+                "19_shot_map": ["shot_location", "goal_location", "shot_foot_or_head", "shot_scored", "shot_blocked", "shot_zone", "shot_xg", "shot_assist_player"],
             },
         })
         registry[league] = feeds
