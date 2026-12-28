@@ -12,7 +12,7 @@ import ipaddress
 import socket
 import re
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from typing import Any
 from urllib.parse import urlparse
@@ -335,7 +335,10 @@ async def collect_registered_sources(
             if str(source.get("provider", "")).strip().lower() in {"sportradar", "api_football", "api-football"}:
                 source_results.append({"source": source.get("name", "blocked_provider"), "status": "blocked", "reason": "provider_explicitly_excluded"})
                 continue
-            name, url, fmt = source["name"], source["url"], source["format"]
+            name, fmt = source["name"], source["format"]
+            now_utc = datetime.now(timezone.utc)
+            url = str(source["url"]).replace("{today}", now_utc.strftime("%Y%m%d")).replace(
+                "{week_ahead}", (now_utc + timedelta(days=7)).strftime("%Y%m%d"))
             result = {"source": name, "format": fmt, "url": url, "status": "failed",
                       "rows_seen": 0, "stored": 0}
             if not _safe_url(url):
