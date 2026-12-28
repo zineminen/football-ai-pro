@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, Header, HTTPException, Query
-from sqlalchemy import DateTime, Integer, JSON, String, Text, select
+from sqlalchemy import DateTime, Integer, JSON, String, Text, select, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.config import settings
@@ -53,6 +53,69 @@ FOOTBALL_DATA_CODES = {
     "SERIE_A": "I1", "BUNDESLIGA": "D1", "LIGUE_1": "F1",
     "PRIMEIRA_LIGA": "P1",
 }
+
+
+
+class CrawlerSourceState(Base):
+    __tablename__ = "crawler_source_states"
+    __table_args__ = (UniqueConstraint("league_key", "source_name", name="uq_crawler_source_state_league_source"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    league_key: Mapped[str] = mapped_column(String(32), index=True)
+    source_name: Mapped[str] = mapped_column(String(80))
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_status: Mapped[str] = mapped_column(String(24), default="never_run")
+    last_rows_seen: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+def _source_refresh_due(db, league_key: str, source: dict[str, Any], now: datetime) -> tuple[bool, str]:
+    interval = max(0, int(source.get("refresh_interval_minutes", 60)))
+    state = db.scalar(select(CrawlerSourceState).where(
+        CrawlerSourceState.league_key == league_key,
+        CrawlerSourceState.source_name == source["name"],
+    ))
+    if state is None or state.last_success_at is None:
+        return True, "first_collection"
+    last = state.last_success_at
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    if (now - last.astimezone(timezone.utc)).total_seconds() >= interval * 60:
+        return True, "refresh_interval_elapsed"
+    required = source.get("required_fields") or []
+    if required:
+        payloads = db.scalars(select(CrawlerRecord.payload).where(
+            CrawlerRecord.league_key == league_key,
+            CrawlerRecord.canonical_match_key.is_not(None),
+            CrawlerRecord.status == "quarantined",
+        )).all()
+        for payload in payloads:
+            if any(payload.get(field) in (None, "", [], {}) for field in required):
+                return True, "required_fields_missing"
+    return False, "fresh_and_complete"
+
+
+def _record_source_state(league_key: str, source_name: str, *, status: str,
+                         rows_seen: int = 0, error: str | None = None,
+                         success: bool = False, attempted_at: datetime | None = None) -> None:
+    now = attempted_at or datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        state = db.scalar(select(CrawlerSourceState).where(
+            CrawlerSourceState.league_key == league_key,
+            CrawlerSourceState.source_name == source_name,
+        ))
+        if state is None:
+            state = CrawlerSourceState(league_key=league_key, source_name=source_name)
+            db.add(state)
+        state.last_attempt_at = now
+        state.last_status = status
+        state.last_rows_seen = rows_seen
+        state.last_error = error
+        if success:
+            state.last_success_at = now
+        db.commit()
+
+
 class CrawlerRecord(Base):
     __tablename__ = "crawler_quarantine_records"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -400,6 +463,13 @@ async def collect_registered_sources(
             result = {"source": name, "provider": str(source.get("provider") or name),
                       "format": fmt, "url": url, "status": "failed",
                       "rows_seen": 0, "stored": 0}
+            with SessionLocal() as db:
+                due, due_reason = _source_refresh_due(db, key, source, now_utc)
+            if not due:
+                result.update({"status": "skipped_fresh", "skip_reason": due_reason})
+                source_results.append(result)
+                continue
+            _record_source_state(key, name, status="fetching", attempted_at=now_utc)
             if not _safe_url(url):
                 result["reason"] = "source_url_not_public_https"
                 source_results.append(result)
@@ -479,12 +549,16 @@ async def collect_registered_sources(
                         db.commit()
                 result.update({"status": "parsed", "stored": inserted,
                                "identity_rejected": identity_rejected, "dry_run": dry_run})
+                _record_source_state(key, name, status="parsed", rows_seen=len(rows),
+                                     success=True, attempted_at=now_utc)
                 total_stored += inserted
             except httpx.HTTPStatusError as exc:
                 result["reason"] = f"HTTP_{exc.response.status_code}"
                 result["error_detail"] = (exc.response.text or "")[:200]
+                _record_source_state(key, name, status="http_error", error=result["reason"], attempted_at=now_utc)
             except (httpx.HTTPError, UnicodeError, ValueError, TypeError) as exc:
                 result["reason"] = type(exc).__name__
+                _record_source_state(key, name, status="parse_or_fetch_error", error=result["reason"], attempted_at=now_utc)
             source_results.append(result)
     return {"status": "completed", "league_key": key, "sources_attempted": len(sources),
             "sources_parsed": sum(1 for x in source_results if x["status"] == "parsed"),
