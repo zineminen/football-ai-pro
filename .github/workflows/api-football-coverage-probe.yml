@@ -1,0 +1,86 @@
+name: api-football-coverage-probe
+
+on:
+  push:
+    branches:
+      - feature/football-ai-pro-3.10
+    paths:
+      - ".github/workflows/api-football-coverage-probe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: football-ai-pro-api-football-probe
+  cancel-in-progress: false
+
+jobs:
+  coverage-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Wait for the exact Render production commit
+        shell: bash
+        run: |
+          expected_revision="fapro-3.10-multimarket-r16"
+          expected_commit="$GITHUB_SHA"
+          for attempt in {1..32}; do
+            code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("deployment_revision") == sys.argv[1] and d.get("deployment_commit") == sys.argv[2] else 1)' "$expected_revision" "$expected_commit"; then
+              echo "Verified Render deployment for the exact workflow commit."
+              exit 0
+            fi
+            if [ "$attempt" -lt 32 ]; then sleep 15; fi
+          done
+          echo "Render did not expose the exact commit; refusing to probe a stale deployment."
+          exit 1
+
+      - name: Run one protected API-Football coverage request
+        env:
+          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        shell: bash
+        run: |
+          set +x
+          if [ -z "$COLLECTION_TOKEN" ]; then
+            echo "Missing GitHub Actions secret FAP_COLLECTION_TOKEN."
+            exit 1
+          fi
+          code=$(curl -sS -o coverage.json -w "%{http_code}" \
+            --connect-timeout 15 --max-time 60 \
+            -X POST \
+            -H "X-Collection-Token: $COLLECTION_TOKEN" \
+            https://football-ai-pro-api.onrender.com/v1/providers/api-football/coverage-check || true)
+          echo "API-Football probe HTTP status: $code"
+          if [ "$code" != "200" ]; then
+            python - <<'PY'
+          import json
+          try:
+              data = json.load(open("coverage.json", encoding="utf-8"))
+              detail = data.get("detail", data)
+              if isinstance(detail, dict):
+                  print("Sanitized probe status:", detail.get("status", "failed"))
+                  print("Sanitized category:", detail.get("category", "not_available"))
+                  print("Sanitized message:", detail.get("message", "No diagnostic message."))
+          except Exception:
+              print("No valid sanitized diagnostic response was returned.")
+          PY
+            exit 1
+          fi
+          python - <<'PY'
+          import json
+          data = json.load(open("coverage.json", encoding="utf-8"))
+          probe = data.get("probe") or {}
+          print("Provider:", data.get("provider"))
+          print("Probe status:", data.get("status"))
+          print("League:", probe.get("league_name", "not returned"))
+          print("Season:", probe.get("season", "not returned"))
+          print("Coverage fields:", ", ".join(sorted((probe.get("coverage") or {}).keys())))
+          print("All seven leagues verified:", data.get("all_seven_leagues_verified"))
+          print("Fixture collection enabled:", data.get("fixture_collection_enabled"))
+          if data.get("status") != "connected":
+              raise SystemExit("Authentication completed but the EPL 2026 coverage probe did not pass.")
+          if data.get("all_seven_leagues_verified") is not False or data.get("fixture_collection_enabled") is not False:
+              raise SystemExit("Probe returned an unexpected scope; refusing to overstate collection readiness.")
+          print("One authenticated EPL 2026 coverage request passed. No fixtures were collected or written.")
+          PY
