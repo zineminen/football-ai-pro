@@ -483,11 +483,11 @@ def test_espn_event_feed_extracts_venue_and_referee_when_published():
 def test_open_matchday_odds_csv_preserves_multiple_bookmakers_and_opening_prices():
     from app.services.source_adapters import parse_source_payload
 
-    payload = (
-        b"match_id,event_id,bookmaker,home,draw,away,home_open,draw_open,away_open\\n"
-        b"m1,e1,Book A,2.0,3.5,4.0,2.1,3.4,4.1\\n"
-        b"m1,e1,Book B,2.05,3.4,3.9,2.0,3.6,4.2\\n"
-    )
+    payload = "\n".join([
+        "match_id,event_id,bookmaker,home,draw,away,home_open,draw_open,away_open",
+        "m1,e1,Book A,2.0,3.5,4.0,2.1,3.4,4.1",
+        "m1,e1,Book B,2.05,3.4,3.9,2.0,3.6,4.2",
+    ]).encode("utf-8")
     rows = parse_source_payload(payload, "text/csv", "csv",
                                 source_config={"record_kind": "odds_1x2"}, league_key="EPL")
     assert len(rows) == 2
@@ -500,14 +500,14 @@ def test_open_matchday_odds_csv_preserves_multiple_bookmakers_and_opening_prices
 def test_open_matchday_market_csv_groups_bookmaker_market_and_handicap_line():
     from app.services.source_adapters import parse_source_payload
 
-    payload = (
-        b"match_id,event_id,bookmaker,market,scope,line,selection,selection_index,odds,odds_open\\n"
-        b"m1,e1,Book A,asian_handicap,full_time,-0.5,home,0,1.91,1.95\\n"
-        b"m1,e1,Book A,asian_handicap,full_time,-0.5,away,1,1.95,1.91\\n"
-        b"m1,e1,Book A,over_under,full_time,2.5,over,0,1.88,1.92\\n"
-        b"m1,e1,Book A,over_under,full_time,2.5,under,1,1.98,1.90\\n"
-        b"m1,e1,Book A,correct_score,full_time,,1-0,0,8.0,8.0\\n"
-    )
+    payload = "\n".join([
+        "match_id,event_id,bookmaker,market,scope,line,selection,selection_index,odds,odds_open",
+        "m1,e1,Book A,asian_handicap,full_time,-0.5,home,0,1.91,1.95",
+        "m1,e1,Book A,asian_handicap,full_time,-0.5,away,1,1.95,1.91",
+        "m1,e1,Book A,over_under,full_time,2.5,over,0,1.88,1.92",
+        "m1,e1,Book A,over_under,full_time,2.5,under,1,1.98,1.90",
+        "m1,e1,Book A,correct_score,full_time,,1-0,0,8.0,8.0",
+    ]).encode("utf-8")
     rows = parse_source_payload(payload, "text/csv", "csv",
                                 source_config={"record_kind": "odds_markets"}, league_key="EPL")
     assert len(rows) == 2
@@ -517,6 +517,66 @@ def test_open_matchday_market_csv_groups_bookmaker_market_and_handicap_line():
     assert all(row["_odds_quotes"][1]["source_marks_opening"] is False for row in rows)
 
 
+def test_sportmonks_fixture_parser_maps_bookmakers_venue_referee_events_and_shots():
+    import json
+    from datetime import datetime, timedelta, timezone
+    from app.services.source_adapters import parse_source_payload
+
+    now = datetime.now(timezone.utc)
+    kickoff = now + timedelta(days=1)
+    stamp = now.isoformat()
+    lineups = [{"player_id": n, "participant_id": 1, "player": {"data": {"id": n, "name": f"Player {n}"}},
+                "type": {"data": {"name": "Starting XI"}}, "formation_field": f"1:{n}"} for n in range(1, 12)]
+    odds = []
+    for market_id, market_name, labels, line_field, line_value in [
+        (1, "3 Way Result", [("Home", 2.0), ("Draw", 3.5), ("Away", 4.0)], None, None),
+        (28, "Asian Handicap", [("Home", 1.91), ("Away", 1.95)], "handicap", "-0.5"),
+        (12, "Over/Under", [("Over", 1.88), ("Under", 1.98)], "total", "2.5"),
+    ]:
+        for label, price in labels:
+            item = {"market_id": market_id, "market": {"data": {"id": market_id, "name": market_name}},
+                    "bookmaker": {"data": {"id": 7, "name": "Bookmaker A"}}, "label": label,
+                    "dp3": price, "latest_bookmaker_update": stamp}
+            if line_field:
+                item[line_field] = line_value
+            odds.append(item)
+    fixture = {
+        "id": 9001, "starting_at_timestamp": int(kickoff.timestamp()),
+        "league": {"data": {"id": 8, "name": "Premier League"}},
+        "participants": {"data": [{"id": 1, "name": "Home FC", "meta": {"location": "home"}},
+                                   {"id": 2, "name": "Away FC", "meta": {"location": "away"}}]},
+        "odds": {"data": odds}, "lineups": {"data": lineups},
+        "venue": {"data": {"id": 5, "name": "Test Stadium", "city_name": "London", "capacity": 60000,
+                           "country": {"data": {"name": "England"}}}},
+        "referees": {"data": [{"type": {"data": {"name": "Referee"}},
+                              "referee": {"data": {"id": 99, "name": "Referee A",
+                                                  "country": {"data": {"name": "England"}}}}}]},
+        "statistics": {"data": [{"participant_id": 1, "type": {"data": {"name": "Ball Possession"}}, "data": {"value": 54}},
+                                {"participant_id": 2, "type": {"data": {"name": "Ball Possession"}}, "data": {"value": 46}}]},
+        "events": {"data": [{"minute": 25, "participant_id": 1, "type": {"data": {"name": "Goal"}},
+                            "player": {"data": {"name": "Scorer"}}}]},
+        "ballCoordinates": {"data": [{"type": {"data": {"name": "Shot"}}, "x": 50, "y": 20,
+                                     "is_goal": True, "xg": 0.31, "body_part": "right foot"}]},
+        "scores": {"data": [{"participant_id": 1, "description": "CURRENT", "score": {"goals": 1}},
+                            {"participant_id": 2, "description": "CURRENT", "score": {"goals": 0}}]},
+    }
+    payload = json.dumps({"data": [fixture]}).encode("utf-8")
+    rows = parse_source_payload(payload, "application/json", "json",
+                                source_config={"record_kind": "sportmonks_fixture_odds",
+                                               "league_name": "Premier League", "league_aliases": ["Premier League"]},
+                                league_key="EPL")
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["venue_name"] == "Test Stadium"
+    assert row["referee_name"] == "Referee A"
+    assert row["lineup_confirmed"] is True
+    assert len(row["_odds_quotes"]) == 3
+    assert {q["market_type"] for q in row["_odds_quotes"]} == {"european_1x2", "asian_handicap", "over_under"}
+    assert row["postmatch_team_stats"]["possession"] == {"home": 54.0, "away": 46.0}
+    assert row["goal_events"][0]["type"] == "Goal"
+    assert row["shot_map"][0]["shot_location"] == {"x": 50.0, "y": 20.0}
+
+
 def test_generic_market_validator_accepts_totals_and_btts_with_market_lines():
     from app.services.odds_math import validate_market_snapshot
 
@@ -524,7 +584,6 @@ def test_generic_market_validator_accepts_totals_and_btts_with_market_lines():
     btts = validate_market_snapshot("both_teams_to_score", None, {"yes": 1.8, "no": 2.0}, True)
     assert abs(sum(totals["no_vig_probabilities"].values()) - 1.0) < 1e-9
     assert abs(sum(btts["no_vig_probabilities"].values()) - 1.0) < 1e-9
-
 
 def test_historical_postmatch_blocks_use_match_date_for_time_validity():
     from app.services.web_crawler import audit_data_blocks
