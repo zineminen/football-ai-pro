@@ -625,6 +625,14 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     league = get_league(key)
     if league is None:
         return {"status": "unsupported_league", "league_key": key}
+    if league.get("activation_status"):
+        return {
+            "status": "league_activation_blocked",
+            "league_key": key,
+            "activation_status": league["activation_status"],
+            "reason": "This competition is not activated: verified provider competition identity and league-specific historical coverage are required before training.",
+            "model_created": False,
+        }
 
     records = list(db.scalars(
         select(HistoricalMatchRecord)
@@ -992,6 +1000,17 @@ def predict_from_league_model(
     kickoff_utc: datetime | None = None,
 ) -> dict[str, Any]:
     key = league_key.upper()
+    league = get_league(key)
+    if league is None:
+        return {"status": "blocked", "reason": "Unsupported league."}
+    if league.get("activation_status"):
+        return {
+            "status": "blocked",
+            "league_key": key,
+            "activation_status": league["activation_status"],
+            "reason": "This competition is not activated; cross-league model fallback is prohibited.",
+            "recommendation_eligible": False,
+        }
     artifact_row = db.scalar(select(LeagueModelArtifact).where(
         LeagueModelArtifact.league_key == key, LeagueModelArtifact.status == "ready"
     ))
