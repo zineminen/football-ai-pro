@@ -141,7 +141,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "required_fields": ["home_team", "away_team", "kickoff_utc"],
                 "url": f"https://oddshistory.io/league/{odds_slugs[league]}",
                 "format": "oddshistory_html", "timezone": tz,
-                "competition_scope": "adult_men_first_team",
+                "competition_scope": "adult_men_first_team", "pre_match_only": True,
             })
         registry[league] = feeds
     return registry
