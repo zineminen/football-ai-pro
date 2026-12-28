@@ -6,6 +6,7 @@ all requested leagues/feeds are licensed or that match collection is complete.
 from __future__ import annotations
 
 import asyncio
+import math
 from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
 from statistics import median, pstdev
