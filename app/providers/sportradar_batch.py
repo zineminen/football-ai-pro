@@ -815,7 +815,7 @@ def _within_detailed_history_window(
     row: HistoricalMatchRecord, now: datetime | None = None
 ) -> bool:
     """Only request match-level detail while the provider still retains it."""
-    kickoff = row.kickoff_utc
+    kickoff = getattr(row, "kickoff_utc", None)
     if kickoff is None:
         return False
     if kickoff.tzinfo is None:
