@@ -381,7 +381,19 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
                     block["line_change_timestamp"] = max((q.get("captured_at") for q in quotes if q.get("captured_at")), default=None)
                 bookmakers = sorted({str(q.get("bookmaker")) for q in quotes if q.get("bookmaker")})
                 if bookmakers:
-                    block["bookmaker_disagreement"] = bookmakers
+                    block["bookmaker_disagreement"] = {"bookmakers": bookmakers, "bookmaker_count": len(bookmakers)}
+                euro_now = [q for q in current if q.get("market_type") == "european_1x2" and isinstance(q.get("decimal_odds"), dict)]
+                probability_samples = {"home": [], "draw": [], "away": []}
+                for quote in euro_now:
+                    inverse = {side: 1.0 / float(quote["decimal_odds"][side]) for side in ("home", "draw", "away") if quote["decimal_odds"].get(side) and float(quote["decimal_odds"][side]) > 1}
+                    total_inverse = sum(inverse.values())
+                    if total_inverse > 0:
+                        for side in inverse:
+                            probability_samples[side].append(inverse[side] / total_inverse)
+                if euro_now:
+                    block["bookmaker_disagreement"]["no_vig_probability_spread"] = {
+                        side: round(max(values) - min(values), 4) for side, values in probability_samples.items() if len(values) >= 2
+                    }
                 asian_open = [q for q in opening if q.get("market_type") == "asian_handicap"]
                 asian_now = [q for q in current if q.get("market_type") == "asian_handicap"]
                 if asian_open:
@@ -398,6 +410,7 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
                         price_changes = {selection: round(float(new_prices[selection]) - float(old_prices[selection]), 4)
                                           for selection in old_prices if selection in new_prices}
                         movement.append({"bookmaker": old.get("bookmaker"), "market": old.get("market_type"),
+                                         "opening_line": old.get("handicap_line"), "current_line": new.get("handicap_line"),
                                          "line": old.get("handicap_line"), "opening_water": old_prices,
                                          "current_water": new_prices, "water_movement": price_changes})
                 market_quotes = row.get("_market_quotes") if isinstance(row.get("_market_quotes"), list) else []
