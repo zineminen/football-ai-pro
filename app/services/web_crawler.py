@@ -1385,12 +1385,7 @@ async def collect_registered_sources(
                                 row["competition_category"] = "adult_men_first_team"
                                 row["is_adult_competition"] = True
                                 row["odds_update_utc"] = ref_payload.get("odds_update_utc")
-                                for quote in row.get("_odds_quotes") or []:
-                                    if isinstance(quote, dict) and not quote.get("captured_at"):
-                                        quote["captured_at"] = ref_payload.get("odds_update_utc")
-                                for quote in row.get("_market_quotes") or []:
-                                    if isinstance(quote, dict) and not quote.get("captured_at"):
-                                        quote["captured_at"] = ref_payload.get("odds_update_utc")
+                                # Source file update time is preserved separately; crawler capture time is assigned below.
                         # Keep crawler capture time separate from the bookmaker/provider quote timestamp.
                         for quote in row.get("_odds_quotes") or []:
                             if not isinstance(quote, dict):
