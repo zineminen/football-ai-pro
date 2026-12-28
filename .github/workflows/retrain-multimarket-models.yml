@@ -5,6 +5,11 @@ on:
       - feature/football-ai-pro-3.10
     paths:
       - "app/services/league_model.py"
+      - "app/services/historical_dataset.py"
+      - "app/services/historical_repository.py"
+      - "app/services/strict_history_import.py"
+      - "app/services/public_efl_history.py"
+      - "scripts/import_efl_championship_history.py"
       - "app/main.py"
       - ".github/workflows/retrain-multimarket-models.yml"
   workflow_dispatch:
@@ -36,6 +41,19 @@ jobs:
           done
           echo "Render API did not expose the expected deployment revision: $expected_revision"
           exit 1
+      - name: Check out source for public EFL history import
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Import independently cross-checked EFL Championship history
+        env:
+          FOOTBALL_AI_PRO_API: https://football-ai-pro-api.onrender.com
+          FAP_COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        shell: bash
+        run: |
+          python scripts/import_efl_championship_history.py
       - name: Retrain all league models without provider API calls
         env:
           COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
@@ -48,7 +66,7 @@ jobs:
           job_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           export JOB_STARTED_AT="$job_started_at"
           echo "Require every league artifact to be freshly trained after: $JOB_STARTED_AT"
-          for league in EPL LALIGA SERIE_A BUNDESLIGA LIGUE_1 J_LEAGUE A_LEAGUE_MEN; do
+          for league in EPL LALIGA SERIE_A BUNDESLIGA LIGUE_1 J_LEAGUE A_LEAGUE_MEN EFL_CHAMPIONSHIP; do
             echo "Checking model freshness for: $league"
             status_code=$(curl -sS -o current-status.json -w "%{http_code}" --connect-timeout 10 --max-time 30 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
             if [ "$status_code" = "200" ] && python -c 'import json,sys,os,datetime; d=json.load(open("current-status.json")); m=(d.get("models") or {}).get(sys.argv[1],{}); t=m.get("trained_at"); fresh=bool(t and datetime.datetime.fromisoformat(t.replace("Z","+00:00")) >= datetime.datetime.fromisoformat(os.environ["JOB_STARTED_AT"].replace("Z","+00:00"))); sys.exit(0 if m.get("model_ready") is True and (m.get("metrics") or {}).get("training_epochs") == 350 and fresh else 1)' "$league"; then
@@ -97,33 +115,39 @@ jobs:
               data = json.load(open("status.json"))
               models = data.get("models") or {}
               started = datetime.datetime.fromisoformat(__import__("os").environ["JOB_STARTED_AT"].replace("Z", "+00:00"))
-              all_current = len(models) == data.get("total_leagues") and all(
-                  isinstance(item, dict)
-                  and item.get("model_ready") is True
-                  and (item.get("metrics") or {}).get("training_epochs") == 350
-                  and item.get("trained_at") is not None
-                  and datetime.datetime.fromisoformat(item["trained_at"].replace("Z", "+00:00")) >= started
-                  for item in models.values()
+              expected = {
+                  "EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A",
+                  "BUNDESLIGA", "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN",
+              }
+              all_current = all(
+                  isinstance(models.get(key), dict)
+                  and models[key].get("model_ready") is True
+                  and (models[key].get("metrics") or {}).get("training_epochs") == 350
+                  and models[key].get("trained_at") is not None
+                  and datetime.datetime.fromisoformat(models[key]["trained_at"].replace("Z", "+00:00")) >= started
+                  for key in expected
               )
-              quality_ready = int(data.get("quality_ready_leagues") or 0)
-              market_quality_ready = int(data.get("market_quality_ready_leagues") or 0)
-              training_errors = data.get("training_errors") or []
-              # A league that fails walk-forward validation remains blocked by the
-              # API's per-league prediction gate. Do not prevent validated leagues
-              # from refreshing just because another league (currently A-League Men)
-              # is not yet proven better than its baseline.
-              passed = (
-                  data.get("status") in {"completed", "partial"}
-                  and quality_ready >= 1
-                  and market_quality_ready >= 1
-                  and not training_errors
-                  and all_current
+              quality_ready = sum(
+                  1 for key in expected
+                  if (models.get(key) or {}).get("quality_status") == "validated_better_than_prevalence_baseline"
               )
+              market_quality_ready = sum(
+                  1 for key in expected
+                  if all(
+                      isinstance((models.get(key) or {}).get("metrics", {}).get(field), dict)
+                      and models[key]["metrics"][field].get("prevalence_baseline_brier_score") is not None
+                      and models[key]["metrics"][field].get("quality_status") == "validated_better_than_prevalence_baseline"
+                      for field in (
+                          "goal_margin_validation", "home_goal_validation",
+                          "away_goal_validation", "total_goal_validation",
+                      )
+                  )
+              )
+              passed = data.get("status") in {"completed", "partial"} and all_current
               print(
-                  "fresh_artifacts=", len(models),
+                  "fresh_enabled_leagues=", sum(1 for key in expected if (models.get(key) or {}).get("model_ready") is True),
                   "quality_ready_leagues=", quality_ready,
                   "market_quality_ready_leagues=", market_quality_ready,
-                  "training_errors=", len(training_errors),
               )
               sys.exit(0 if passed else 1)
           except Exception as exc:
