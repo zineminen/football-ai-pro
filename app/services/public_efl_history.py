@@ -117,13 +117,13 @@ def parse_matchday_nightly_results(content: str) -> dict[tuple[str, str, str], d
     """Parse licensed Matchday Nightly result rows; scheduled fixtures are ignored."""
     results: dict[tuple[str, str, str], dict[str, Any]] = {}
     for row in csv.DictReader(io.StringIO(content)):
-        if row.get("competition", "").strip().casefold() != "championship":
+        if (row.get("competition") or "").strip().casefold() != "championship":
             continue
-        status = row.get("status", "").strip().casefold()
+        status = (row.get("status") or "").strip().casefold()
         if status and status not in {"played", "finished", "complete", "completed"}:
             continue
         date = (row.get("date_uk") or row.get("date") or "").strip()
-        home, away = row.get("home", "").strip(), row.get("away", "").strip()
+        home, away = (row.get("home") or "").strip(), (row.get("away") or "").strip()
         try:
             home_score, away_score = int(row.get("home_score", "")), int(row.get("away_score", ""))
         except (TypeError, ValueError):
@@ -160,11 +160,11 @@ def collect_cross_checked_efl_history() -> tuple[list[dict[str, Any]], dict[str,
     primary_rows = list(csv.DictReader(io.StringIO(primary_text)))
     eligible = [
         row for row in primary_rows
-        if row.get("Tier", "").strip() == "2"
-        and row.get("Division", "").strip() in ALLOWED_DIVISIONS
-        and row.get("Expunged", "0").strip() != "1"
-        and row.get("Date", "").strip() >= "2004-07-01"
-        and row.get("Season", "").strip()
+        if (row.get("Tier") or "").strip() == "2"
+        and (row.get("Division") or "").strip() in ALLOWED_DIVISIONS
+        and (row.get("Expunged") or "0").strip() != "1"
+        and (row.get("Date") or "").strip() >= "2004-07-01"
+        and (row.get("Season") or "").strip()
     ]
     if not eligible:
         raise RuntimeError("No EFL Championship tier-2 records were found.")
@@ -276,7 +276,11 @@ def collect_cross_checked_efl_history() -> tuple[list[dict[str, Any]], dict[str,
                     "upstream_feed_identity": "Matchday Nightly upstream feed not disclosed; publisher-level corroboration recorded.",
                 },
                 "source_urls": {"primary": CSV_URL, **source_urls},
-                "source_licenses": report["source_licenses"],
+                "source_licenses": {
+                    "england_football_results": "CC BY 4.0",
+                    **({"openfootball": "Public domain"} if openfootball_match else {}),
+                    **({"matchday_nightly": "CC BY 4.0"} if matchday_match else {}),
+                },
             }
             half_time_home = half_time_away = None
             if openfootball_match:
