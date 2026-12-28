@@ -21,6 +21,8 @@ TARGETS = {
     "LIGUE_1": {"name": "Ligue 1", "competition_id": "sr:competition:34", "season_id": "sr:season:140780"},
     "J_LEAGUE": {"name": "J1 League", "competition_id": "sr:competition:196", "season_id": "sr:season:142740"},
     "A_LEAGUE_MEN": {"name": "A-League Men", "competition_id": "sr:competition:136", "season_id": "sr:season:144174"},
+    # Championship competition ID is stable; season catalog is refreshed dynamically.
+    "EFL_CHAMPIONSHIP": {"name": "EFL Championship", "competition_id": "sr:competition:18", "season_id": "sr:season:118699"},
 }
 
 
