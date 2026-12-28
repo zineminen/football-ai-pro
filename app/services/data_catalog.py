@@ -249,8 +249,18 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
                 opening = row.get("odds_opening") if isinstance(row.get("odds_opening"), dict) else {}
                 if field == "opening_timestamp":
                     value = opening.get("opening_timestamp")
-                elif field == "opening_odds" and opening:
-                    value = opening
+                elif field == "opening_odds":
+                    opening_quotes = [{
+                        "bookmaker": q.get("bookmaker"),
+                        "european_1x2": (q.get("raw") or {}).get("opening"),
+                        "opening_timestamp": None,
+                    } for q in (row.get("_odds_quotes") or [])
+                        if isinstance(q, dict) and q.get("market_type") == "european_1x2"
+                        and isinstance(q.get("raw"), dict) and q["raw"].get("opening")]
+                    if opening_quotes:
+                        value = opening_quotes
+                    elif opening:
+                        value = opening
                 elif field == "bookmaker" and opening.get("bookmaker"):
                     value = [opening.get("bookmaker")]
                 elif field == "over_under_odds":
@@ -323,13 +333,13 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
                 if bookmakers:
                     block["bookmaker"] = bookmakers
             else:
-                if open_asian:
+                if open_asian and not row.get("_market_quotes"):
                     block["opening_line"] = open_asian.get("handicap_line")
                     block["opening_water"] = open_asian.get("decimal_odds")
-                if now_asian:
+                if now_asian and not row.get("_market_quotes"):
                     block["current_line"] = now_asian.get("handicap_line")
                     block["current_water"] = now_asian.get("decimal_odds")
-                if open_asian and now_asian:
+                if open_asian and now_asian and not row.get("_market_quotes"):
                     block["water_movement"] = {
                         side: round(float(now_asian["decimal_odds"][side]) - float(open_asian["decimal_odds"][side]), 4)
                         for side in ("home", "away")
