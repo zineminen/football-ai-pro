@@ -1549,6 +1549,66 @@ def _classify_odds_response(data: Any) -> dict[str, Any]:
     }
 
 
+def _classify_odds_competition_coverage(
+    competitions: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Map Odds Comparison coverage flags to configured adult leagues by exact competition URN."""
+    configured_by_id = {
+        target["competition_id"]: league_key
+        for league_key, target in TARGETS.items()
+    }
+    observed: dict[str, dict[str, Any]] = {}
+    for item in competitions if isinstance(competitions, list) else []:
+        if not isinstance(item, dict):
+            continue
+        competition_id = item.get("id")
+        if isinstance(competition_id, str) and competition_id in configured_by_id:
+            observed[competition_id] = item
+
+    leagues = {}
+    for competition_id, league_key in configured_by_id.items():
+        item = observed.get(competition_id)
+        if item is None:
+            leagues[league_key] = {
+                "competition_id": competition_id,
+                "coverage_status": "not_listed",
+                "markets": None,
+            }
+            continue
+        gender = str(item.get("gender") or "").strip().lower()
+        if gender not in {"men", "male"}:
+            leagues[league_key] = {
+                "competition_id": competition_id,
+                "coverage_status": "gender_unconfirmed_or_not_mens",
+                "markets": item.get("markets") if isinstance(item.get("markets"), bool) else None,
+                "observed_gender": item.get("gender"),
+            }
+            continue
+        markets = item.get("markets")
+        if not isinstance(markets, bool):
+            status = "markets_flag_missing"
+            markets_value = None
+        else:
+            status = "covered" if markets else "not_covered"
+            markets_value = markets
+        leagues[league_key] = {
+            "competition_id": competition_id,
+            "coverage_status": status,
+            "markets": markets_value,
+            "observed_gender": item.get("gender"),
+            "competition_name": item.get("name"),
+        }
+
+    return {
+        "league_count": len(leagues),
+        "covered_leagues": sorted(k for k, v in leagues.items() if v["coverage_status"] == "covered"),
+        "not_covered_leagues": sorted(k for k, v in leagues.items() if v["coverage_status"] == "not_covered"),
+        "unconfirmed_leagues": sorted(k for k, v in leagues.items() if v["coverage_status"] not in {"covered", "not_covered"}),
+        "leagues": leagues,
+        "match_policy": "exact configured competition_id; require explicit men/male gender; missing flags remain unknown",
+    }
+
+
 def _match_odds_schedule_events(
     fixtures: list[dict[str, Any]],
     odds_events: list[dict[str, Any]],
