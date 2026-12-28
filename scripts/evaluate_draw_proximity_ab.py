@@ -111,6 +111,19 @@ def _summarize(result: dict[str, Any]) -> dict[str, Any]:
         "draw_top_picks": draw_predictions,
         "fold_count": len(folds),
         "improved_folds_vs_prevalence": result.get("improved_folds"),
+        # Preserve the nested chronological draw-bias experiment; it is essential draw-specific evidence.
+        "nested_draw_calibration_experiment": result.get("nested_draw_calibration_experiment"),
+        "fold_details": [
+            {
+                "fold": fold.get("fold"),
+                "validation_matches": fold.get("validation_matches"),
+                "validation_class_counts": fold.get("validation_class_counts"),
+                "predicted_class_counts": fold.get("predicted_class_counts"),
+                "class_recall": fold.get("class_recall"),
+                "nested_draw_calibration": fold.get("nested_draw_calibration"),
+            }
+            for fold in folds
+        ],
     }
 
 
