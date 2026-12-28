@@ -3,16 +3,6 @@ on:
   schedule:
     - cron: "30 6 * * *"
   workflow_dispatch:
-  # After the adult-only identity/backfill code is merged to the production branch,
-  # collect immediately instead of waiting for the next daily UTC schedule.
-  push:
-    branches:
-      - feature/football-ai-pro-3.10
-    paths:
-      - "app/providers/sportradar.py"
-      - "app/providers/sportradar_batch.py"
-      - "app/providers/sportradar_normalizer.py"
-      - ".github/workflows/daily-sportradar-collection.yml"
 permissions:
   contents: read
 concurrency:
@@ -60,7 +50,7 @@ jobs:
             exit 1
           fi
           # HTTP 200 only confirms that the endpoint responded. It does not mean
-          # the seven-league collection/backfill succeeded. Fail closed on any
+          # the configured adult-league collection/backfill succeeded. Fail closed on any
           # partial failure or failed check so monitoring cannot report false success.
           python - <<'PY'
           import json
