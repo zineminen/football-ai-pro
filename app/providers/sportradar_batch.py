@@ -37,7 +37,7 @@ logger = logging.getLogger("football_ai_pro.auto_collection")
 AUTO_LEAGUES = list(TARGETS)
 REQUEST_GAP_SECONDS = 1.1  # Trial default is 1 QPS; keep a small safety margin.
 CYCLE_GAP_SECONDS = 24 * 60 * 60  # Budget the default 1,000-call rolling 30-day trial quota.
-ODDS_LOOKAHEAD_HOURS = 48
+ODDS_LOOKAHEAD_HOURS = 168  # Capture opening odds up to seven days before kickoff.
 MAX_ODDS_REQUESTS_PER_RUN = 2
 ODDS_ROLLING_SOFT_CAP = 400  # Preserve a large quota reserve for core feeds and recovery.
 SEASON_CATALOG_TTL = timedelta(days=7)  # One directory refresh per league per week at most.
