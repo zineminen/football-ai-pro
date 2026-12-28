@@ -236,7 +236,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             "auth_env_var": "SPORTMONKS_API_TOKEN",
             "auth_header": "Authorization",
             "competition_scope": "adult_men_first_team",
-            "data_categories": ["03_venue", "04_referee", "10_lineup", "14_odds", "15_market_movement", "16_postmatch_team_stats", "17_postmatch_player_stats", "18_event_timeline", "19_shot_map"],
+            "data_categories": ["03_venue", "04_referee", "10_lineup", "14_odds", "15_market_movement", "16_postmatch_team_stats", "17_postmatch_player_stats", "18_event_timeline"],
             "provided_fields": {
                 "03_venue": ["venue_name", "venue_city", "venue_country", "venue_capacity"],
                 "04_referee": ["referee_id", "referee_name", "referee_country"],
@@ -246,7 +246,6 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "16_postmatch_team_stats": ["possession", "shots", "shots_on_target", "passes", "pass_completion_rate", "fouls", "corners", "offsides", "yellow_cards", "red_cards", "xg"],
                 "17_postmatch_player_stats": ["player_rating", "minutes", "goals", "assists", "shots", "key_passes", "crosses", "tackles", "interceptions", "clearances", "blocks", "saves", "xg", "xa"],
                 "18_event_timeline": ["goals", "yellow_cards", "red_cards", "substitutions", "var", "penalties", "own_goals", "stoppage_time", "event_time", "player", "team", "event_sequence"],
-                "19_shot_map": ["shot_location", "goal_location", "shot_foot_or_head", "shot_scored", "shot_blocked", "shot_zone", "shot_xg", "shot_assist_player"],
             },
         })
         registry[league] = feeds
