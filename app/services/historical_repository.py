@@ -5,7 +5,7 @@ import hashlib
 import json
 import re
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Iterable
 
 from sqlalchemy import select, func, text
@@ -22,6 +22,12 @@ _EVIDENCE_RANK = {
     "third_party_pending": 1,
     "unverified": 0,
 }
+
+
+def _timestamp(value: datetime) -> float:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.timestamp()
 
 
 def _as_datetime(value: Any) -> datetime | None:
@@ -169,6 +175,7 @@ def _row_identity_conflicts(rows: list[HistoricalMatchRecord]) -> dict[str, list
 def _ensure_identity_unique_constraint(db: Session) -> None:
     if db.get_bind().dialect.name != "postgresql":
         return
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext('football-ai-pro-historical-match-identity'))"))
     db.execute(text(
         "ALTER TABLE historical_match_records "
         "DROP CONSTRAINT IF EXISTS uq_history_league_event_fingerprint"
@@ -326,7 +333,8 @@ def _merge_existing_record(
             | {"duplicate_identity_conflict"}
         )
         existing.raw_record["duplicate_identity_conflicts"] = conflicts
-    elif existing.validation_status != "accepted" and result.get("status") == "accepted":
+    elif (existing.validation_status != "accepted" and result.get("status") == "accepted"
+        and not existing.raw_record.get("duplicate_identity_conflicts")):
         existing.validation_status = "accepted"
         existing.quarantine_reasons = []
     if record.get("dataset_key") and not existing.dataset_key:
@@ -341,7 +349,7 @@ def _merge_existing_record(
     if added and existing.source != record.get("source"):
         existing.source = "multi_source_merged"
     observed = _as_datetime(record.get("observed_at"))
-    if observed and (existing.observed_at is None or observed > existing.observed_at):
+    if observed and (existing.observed_at is None or _timestamp(observed) > _timestamp(existing.observed_at)):
         existing.observed_at = observed
     if added:
         existing.record_fingerprint = fingerprint
