@@ -1,5 +1,12 @@
 name: public-data-crawler
 on:
+  push:
+    branches:
+      - feature/football-ai-pro-3.10
+    paths:
+      - app/main.py
+      - app/services/web_crawler.py
+      - .github/workflows/public-data-crawler.yml
   schedule:
     - cron: "30 12 * * *"
   workflow_dispatch:
