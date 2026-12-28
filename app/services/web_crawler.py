@@ -559,9 +559,24 @@ def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict
                 "red_cards": sum(int(p.get("red") or 0) for _, p in appearances[:5]),
             })
         if workload_rows:
-            derived_workload[side] = workload_rows
+            for field_name in ("appearances_7d", "appearances_14d", "appearances_30d",
+                               "minutes_7d", "minutes_14d", "minutes_30d",
+                               "rest_days", "consecutive_starts"):
+                derived_workload.setdefault(field_name, {})[side] = [
+                    item.get(field_name) for item in workload_rows
+                ]
         if form_rows:
-            derived_player_form[side] = form_rows
+            field_map = {
+                "player_last5_appearances": "last5_appearances",
+                "player_last10_appearances": "last10_appearances",
+                "starts": "starts", "minutes": "minutes", "goals": "goals",
+                "assists": "assists", "shots": "shots",
+                "yellow_cards": "yellow_cards", "red_cards": "red_cards",
+            }
+            for target_field, source_field in field_map.items():
+                derived_player_form.setdefault(target_field, {})[side] = [
+                    item.get(source_field) for item in form_rows
+                ]
 
     output = {}
     if derived_form: output["derived_team_form"] = derived_form
@@ -618,18 +633,27 @@ def audit_data_blocks(payload: dict[str, Any], blocks: dict[str, dict[str, Any]]
             else:
                 time_valid = True
         numeric_issues = []
+        def walk_numeric(field_name: str, value: Any):
+            if isinstance(value, dict):
+                for child_name, child_value in value.items():
+                    yield from walk_numeric(f"{field_name}.{child_name}", child_value)
+            elif isinstance(value, list):
+                for child_value in value:
+                    yield from walk_numeric(field_name, child_value)
+            elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                yield field_name, value
         for field, value in block.items():
-            values = value if isinstance(value, list) else [value]
-            for item in values:
-                if isinstance(item, (int, float)) and not isinstance(item, bool):
-                    if item < 0:
-                        numeric_issues.append(f"{field}:negative")
-                    if ("rate" in field or "possession" in field) and item > 100:
-                        numeric_issues.append(f"{field}:over_100")
-                    if ("odds" in field or "price" in field) and item <= 1:
-                        numeric_issues.append(f"{field}:decimal_odds_not_above_1")
-                    if "minute" in field and item > 130:
-                        numeric_issues.append(f"{field}:minute_out_of_range")
+            for nested_field, item in walk_numeric(field, value):
+                if item < 0:
+                    numeric_issues.append(f"{nested_field}:negative")
+                if ("rate" in nested_field or "possession" in nested_field) and item > 100:
+                    numeric_issues.append(f"{nested_field}:over_100")
+                if ("odds" in nested_field or "price" in nested_field) and item <= 1:
+                    numeric_issues.append(f"{nested_field}:decimal_odds_not_above_1")
+                if "minute" in nested_field and item > 130:
+                    numeric_issues.append(f"{nested_field}:minute_out_of_range")
+                if "minutes" in nested_field and item > 130:
+                    numeric_issues.append(f"{nested_field}:minutes_out_of_range")
         audit[block_key] = {
             "field_completeness": completeness,
             "missing_fields": [field for field in spec["fields"] if field not in block or block.get(field) in (None, "", [], {})],
@@ -1055,6 +1079,7 @@ async def collect_registered_sources(
             payload.update(derive_pre_match_features(payload, league_payloads))
             payload["canonical_match_key"] = record.canonical_match_key
             pulled = record.pulled_at or datetime.now(timezone.utc)
+            payload["pulled_at"] = pulled.isoformat()
             blocks = build_block_payloads(
                 payload, record.source_name, pulled,
                 record.status, "derived_refresh",
