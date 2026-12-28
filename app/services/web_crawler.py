@@ -127,12 +127,14 @@ def _store_odds_quotes(db, league_key: str, match_key: str, row: dict[str, Any],
         if not bookmaker or not isinstance(odds, dict):
             continue
         captured_raw = quote.get("captured_at")
+        source_timestamp_present = bool(captured_raw)
         captured = observed_at
         if captured_raw:
             try:
                 captured = datetime.fromisoformat(str(captured_raw).replace("Z", "+00:00"))
             except ValueError:
                 continue
+        source_age_minutes = max(0.0, (observed_at - captured).total_seconds() / 60.0)
         stage = classify_snapshot_stage(
             kickoff, captured,
             source_marks_opening=quote.get("source_marks_opening") is True,
@@ -170,8 +172,20 @@ def _store_odds_quotes(db, league_key: str, match_key: str, row: dict[str, Any],
         snapshot.no_vig_probabilities = normalized["no_vig_probabilities"]
         snapshot.overround = normalized["overround"]
         snapshot.is_pre_kickoff = captured < kickoff
-        snapshot.quality_status = "accessible"
-        snapshot.raw_payload = quote.get("raw") or {}
+        if quote.get("source_marks_opening") is True:
+            snapshot.quality_status = "opening_observed" if source_timestamp_present else "opening_ts_missing"
+        elif not source_timestamp_present:
+            snapshot.quality_status = "timestamp_missing"
+        elif source_age_minutes <= 30:
+            snapshot.quality_status = "accessible"
+        else:
+            snapshot.quality_status = "stale_source_timestamp"
+        snapshot.raw_payload = dict(quote.get("raw") or {})
+        snapshot.raw_payload.update({
+            "source_capture_timestamp": captured_raw,
+            "source_timestamp_present": source_timestamp_present,
+            "source_age_minutes": round(source_age_minutes, 2),
+        })
         stored += 1
     return stored
 
@@ -602,11 +616,19 @@ def audit_data_blocks(payload: dict[str, Any], blocks: dict[str, dict[str, Any]]
     captured_dt = None
     try:
         kickoff_dt = datetime.fromisoformat(str(kickoff).replace("Z", "+00:00")) if kickoff else None
+        if kickoff_dt is None and payload.get("match_date"):
+            kickoff_dt = datetime.fromisoformat(str(payload.get("match_date"))[:10] + "T00:00:00+00:00")
         captured_dt = datetime.fromisoformat(str(captured).replace("Z", "+00:00")) if captured else None
     except ValueError:
         pass
     identity_ok = bool(payload.get("home_team") and payload.get("away_team")
                        and payload.get("match_date") and payload.get("canonical_match_key"))
+    identity_conflicts = payload.get("_field_conflicts") if isinstance(payload.get("_field_conflicts"), list) else []
+    for conflict in identity_conflicts:
+        if conflict.get("field") == "match_date" and str(conflict.get("existing_value"))[:10] != str(conflict.get("incoming_value"))[:10]:
+            identity_ok = False
+        if conflict.get("field") in {"home_team", "away_team"} and _identity_team(conflict.get("existing_value")) != _identity_team(conflict.get("incoming_value")):
+            identity_ok = False
     for block_key, spec in DATA_BLOCKS.items():
         block = blocks.get(block_key) or {}
         present_fields = [field for field in spec["fields"] if block.get(field) not in (None, "", [], {})]
@@ -668,6 +690,8 @@ def audit_data_blocks(payload: dict[str, Any], blocks: dict[str, dict[str, Any]]
             "match_identity_valid": identity_ok,
             "numeric_anomaly_checks": "failed" if numeric_issues else "passed",
             "numeric_anomalies": numeric_issues,
+            "data_origin": "derived" if block_key in {"06_team_form", "07_team_technical_trends", "08_player_form", "09_player_workload", "12_schedule_density", "13_table_pressure"} else "source_observed",
+            "derived_as_of_match_date": payload.get("derived_as_of_match_date") if block_key in {"06_team_form", "07_team_technical_trends", "08_player_form", "09_player_workload", "12_schedule_density", "13_table_pressure"} else None,
             "acceptance_status": "accepted" if completeness == 1 and len(independent_sources) >= 2 and time_valid is True and identity_ok and not numeric_issues else "incomplete_or_unverified",
         }
     return audit
