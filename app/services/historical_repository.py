@@ -364,7 +364,7 @@ def persist_historical_import(
     if not results:
         return {"inserted": 0, "already_present": 0}
     try:
-        deduplicate_historical_match_records(db)
+        deduplication = deduplicate_historical_match_records(db)
         prepared = []
         ids_by_league: dict[str, set[str]] = defaultdict(set)
         for result in results:
@@ -419,7 +419,7 @@ def persist_historical_import(
                 existing_by_identity[(league_key, provider_match_id)] = row
             inserted += 1
         db.commit()
-        return {"inserted": inserted, "already_present": already_present}
+        return {"inserted": inserted, "already_present": already_present, "deduplication": deduplication}
     except IntegrityError:
         db.rollback()
         if _retry:

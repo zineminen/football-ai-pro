@@ -79,15 +79,30 @@ def main():
         raise RuntimeError("FAP_COLLECTION_TOKEN is required.")
     records, report = collect_cross_checked_efl_history()
     inserted = already_present = 0
+    deduplication = {
+        "duplicate_groups_merged": 0,
+        "duplicate_rows_removed": 0,
+        "conflict_groups_quarantined": 0,
+    }
     for start in range(0, len(records), 400):
         result = post_batch(records[start:start + 400])
         inserted += result["persistence"]["inserted"]
         already_present += result["persistence"]["already_present"]
+        batch_deduplication = result["persistence"].get("deduplication") or {}
+        for key in deduplication:
+            deduplication[key] += int(batch_deduplication.get(key, 0) or 0)
+        if deduplication["conflict_groups_quarantined"]:
+            raise RuntimeError(
+                "Canonical history dedupe found conflicting duplicate identities; "
+                "training is blocked pending review."
+            )
         print(json.dumps({
             "batch": start // 400 + 1,
             "accepted": result["accepted"],
             "inserted": result["persistence"]["inserted"],
             "already_present": result["persistence"]["already_present"],
+            "duplicate_groups_merged": batch_deduplication.get("duplicate_groups_merged", 0),
+            "duplicate_rows_removed": batch_deduplication.get("duplicate_rows_removed", 0),
         }))
     train_started_at = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
     training = None
@@ -160,6 +175,7 @@ def main():
         "accepted": len(records),
         "inserted": inserted,
         "already_present": already_present,
+        "deduplication": deduplication,
         "kickoff_precision": "date_only",
         "training": training,
     }, ensure_ascii=False))
