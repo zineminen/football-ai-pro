@@ -405,7 +405,9 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
                     block["current_water"] = [q.get("decimal_odds") for q in asian_now]
                 movement = []
                 for old in opening:
-                    new = next((q for q in current if q.get("bookmaker") == old.get("bookmaker") and q.get("market_type") == old.get("market_type") and q.get("handicap_line") == old.get("handicap_line")), None)
+                    candidates = [q for q in current if q.get("bookmaker") == old.get("bookmaker") and q.get("market_type") == old.get("market_type")]
+                    exact_line = [q for q in candidates if q.get("handicap_line") == old.get("handicap_line")]
+                    new = exact_line[0] if exact_line else candidates[0] if len(candidates) == 1 else None
                     if new:
                         old_prices, new_prices = old.get("decimal_odds") or {}, new.get("decimal_odds") or {}
                         price_changes = {selection: round(float(new_prices[selection]) - float(old_prices[selection]), 4)
