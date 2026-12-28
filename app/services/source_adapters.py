@@ -80,7 +80,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             feeds[1]["data_categories"] = ["05_result_labels", "16_postmatch_team_stats"]
             feeds[1]["provided_fields"] = {
                 "05_result_labels": ["full_time_score", "half_time_score", "result_1x2"],
-                "16_postmatch_team_stats": ["possession", "shots", "shots_on_target", "passes", "pass_completion_rate", "fouls", "corners", "offsides", "yellow_cards", "red_cards", "xg", "xga"],
+                "16_postmatch_team_stats": ["possession", "shots", "shots_on_target", "passes", "pass_completion_rate", "fouls", "corners", "offsides", "yellow_cards", "red_cards", "xg"],
             }
             feeds.append({
                 "name": "open-matchday-goals", "provider": "open-matchday",
@@ -607,7 +607,13 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
                           "goals_conceded", "shots_faced", "key_passes", "crosses",
                           "tackles", "interceptions", "clearances", "blocks", "xg", "xa", "rating"):
                 try:
-                    player[field] = int(record[field]) if record.get(field) not in (None, "") else None
+                    raw_value = record.get(field)
+                    if raw_value in (None, ""):
+                        player[field] = None
+                    elif field in {"rating", "xg", "xa"}:
+                        player[field] = float(raw_value)
+                    else:
+                        player[field] = int(float(raw_value))
                 except (TypeError, ValueError):
                     player[field] = None
             grouped.setdefault((date_value, home, away), []).append(player)
