@@ -84,6 +84,33 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "competition_scope": "adult_men_first_team",
                 "record_kind": "fixture_and_result",
             })
+        if league == "J_LEAGUE":
+            feeds.append({
+                "name": "football-data.co.uk-japan",
+                "provider": "football-data.co.uk",
+                "url": "https://football-data.co.uk/new/JPN.csv",
+                "format": "csv",
+                "timezone": tz,
+                "competition_scope": "adult_men_first_team",
+                "historical_only": True,
+                "season_field": "Season",
+                "date_field": "Date",
+                "home_field": "Home",
+                "away_field": "Away",
+                "full_time_home_field": "HG",
+                "full_time_away_field": "AG",
+            })
+        if league == "A_LEAGUE_MEN":
+            feeds.append({
+                "name": "openfootball-world-australia",
+                "provider": "openfootball-world",
+                "url": "https://raw.githubusercontent.com/openfootball/world/master/pacific/australia/2024-25_au1.txt",
+                "format": "footballtxt",
+                "timezone": tz,
+                "competition_scope": "adult_men_first_team",
+                "historical_only": True,
+                "season_code": "2024-25",
+            })
         if fd_code:
             feeds.append({
                 "name": "football-data.co.uk",
@@ -131,7 +158,7 @@ def load_source_registry() -> dict[str, list[dict[str, Any]]]:
             if not isinstance(source, dict):
                 raise SourceConfigError(f"source entry for {league} must be an object")
             if not source.get("name") or not source.get("url") or source.get("format") not in {
-                "csv", "json", "xml", "rss", "atom", "html"
+                "csv", "json", "xml", "rss", "atom", "html", "footballtxt"
             }:
                 raise SourceConfigError(f"source for {league} requires name, url and supported format")
             provider_identity = " ".join((str(source.get("provider", "")), str(source.get("name", "")))).casefold().replace(" ", "")
@@ -183,6 +210,60 @@ def _xml_records(payload: bytes) -> list[dict[str, Any]]:
             if item:
                 items.append(item)
     return items
+
+
+def _footballtxt_records(payload: bytes, season: str | None = None) -> list[dict[str, Any]]:
+    """Parse OpenFootball's plain-text schedule format without guessing kickoff times."""
+    text = payload.decode("utf-8-sig", errors="replace")
+    records: list[dict[str, Any]] = []
+    current_date = None
+    current_year = int(season[:4]) if season and season[:4].isdigit() else None
+    previous_month = None
+    date_re = re.compile(r"^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\\s+([A-Z][a-z]{2})\\s+(\\d{1,2})(?:\\s+(\\d{4}))?$")
+    months = {name: index for index, name in enumerate(
+        ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("#", "=", "▪")):
+            continue
+        dm = date_re.match(line)
+        if dm:
+            month = months[dm.group(1)]
+            day = int(dm.group(2))
+            if dm.group(3):
+                current_year = int(dm.group(3))
+            elif current_year is not None and previous_month is not None and month < previous_month:
+                current_year += 1
+            previous_month = month
+            if current_year is not None:
+                try:
+                    current_date = datetime(current_year, month, day).date().isoformat()
+                except ValueError:
+                    current_date = None
+            continue
+        if current_date is None or " v " not in line:
+            continue
+        time_value = None
+        tm = re.match(r"^(\\d{1,2}:\\d{2})\\s+(.+)$", line)
+        if tm:
+            time_value, line = tm.group(1), tm.group(2).strip()
+        score_match = re.search(r"\\s+(\\d{1,2})-(\\d{1,2})(?:\\s+\\((\\d{1,2})-(\\d{1,2})\\))?$", line)
+        score_values = [None, None, None, None]
+        if score_match:
+            score_values = [score_match.group(i) for i in range(1, 5)]
+            line = line[:score_match.start()].strip()
+        teams = line.split(" v ", 1)
+        if len(teams) != 2:
+            continue
+        home, away = teams[0].strip(), teams[1].strip()
+        if not home or not away:
+            continue
+        records.append({
+            "date": current_date, "time": time_value, "home": home, "away": away,
+            "ft_home": score_values[0], "ft_away": score_values[1],
+            "ht_home": score_values[2], "ht_away": score_values[3],
+        })
+    return records
 
 
 def parse_source_payload(payload: bytes, content_type: str, fmt: str,
