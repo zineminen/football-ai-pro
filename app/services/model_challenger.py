@@ -143,7 +143,7 @@ def build_challenger_rows(records: list[Any]) -> tuple[list[tuple[list[float], i
 
     state = {
         "team_ratings": ratings,
-        "team_histories": {team: history[-10:] for team, history in histories.items()},
+        "team_histories": {team: history[-30:] for team, history in histories.items()},
         "feature_order": FEATURE_ORDER,
     }
     return rows, state, group_keys
