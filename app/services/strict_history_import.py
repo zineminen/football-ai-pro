@@ -32,7 +32,7 @@ PAGE_SIZE = 1000
 CATALOG_TTL = timedelta(days=7)
 YOUTH_MARKERS = (
     "u17", "u18", "u19", "u20", "u21", "u23", "youth", "women", "female",
-    "reserve", "reserves", "academy", "secondteam",
+    "reserve", "reserves", "academy", "secondteam", "premierleague2", "development", "bteam",
 )
 
 
