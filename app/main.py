@@ -39,6 +39,15 @@ with engine.begin() as connection:
     season_catalog_columns = {column["name"] for column in inspect(connection).get_columns("sportradar_season_catalogs")} if "sportradar_season_catalogs" in inspect(connection).get_table_names() else set()
     if "schedule_offsets" not in season_catalog_columns:
         connection.execute(text("ALTER TABLE sportradar_season_catalogs ADD COLUMN schedule_offsets JSON"))
+    crawler_tables = set(inspect(connection).get_table_names())
+    if "crawler_quarantine_records" in crawler_tables:
+        crawler_columns = {column["name"] for column in inspect(connection).get_columns("crawler_quarantine_records")}
+        if "canonical_match_key" not in crawler_columns:
+            connection.execute(text("ALTER TABLE crawler_quarantine_records ADD COLUMN canonical_match_key VARCHAR(320)"))
+        connection.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_crawler_quarantine_records_canonical_match_key "
+            "ON crawler_quarantine_records (league_key, canonical_match_key)"
+        ))
 app = FastAPI(title="Football AI Pro", version="3.10.0")
 # Legacy provider routers and their startup schedulers are intentionally not mounted.
 # Public multi-source web crawler is the sole collection entry point.
