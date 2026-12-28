@@ -15,6 +15,10 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+# The experiment accepts a dedicated read-only secret and maps it to the app setting.
+if os.getenv("FOOTBALL_AI_PRO_READONLY_DATABASE_URL"):
+    os.environ["DATABASE_URL"] = os.environ["FOOTBALL_AI_PRO_READONLY_DATABASE_URL"]
+
 from app.database import engine
 from app.leagues import LEAGUES
 from app.models_history import HistoricalMatchRecord
