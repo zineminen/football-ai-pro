@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import defaultdict
 from datetime import datetime
 from typing import Any, Iterable
 
@@ -22,16 +23,11 @@ def _as_datetime(value: Any) -> datetime | None:
 
 
 def _fingerprint(result: dict[str, Any]) -> str:
-    # Observation timestamps and provider generation timestamps change on each
-    # poll even when the match facts are identical. Exclude those volatile
-    # fields so re-collecting the same event remains idempotent.
     record = result.get("record") or {}
     stable_record = {
         key: value for key, value in record.items()
         if key not in {"observed_at", "provider_generated_at"}
     }
-    # Sportradar schedule generation timestamps are nested in raw_record;
-    # exclude them too, otherwise every daily refresh creates duplicate rows.
     raw_record = stable_record.get("raw_record")
     if isinstance(raw_record, dict):
         stable_raw_record = dict(raw_record)
@@ -49,29 +45,42 @@ def _fingerprint(result: dict[str, Any]) -> str:
 def persist_historical_import(
     db: Session, validation_results: Iterable[dict[str, Any]]
 ) -> dict[str, int]:
-    """Persist accepted and quarantined outcomes as immutable audit rows.
-
-    Repeating the same import is idempotent. A different version of the same
-    provider event is retained as another audit row, not silently overwritten.
-    """
-    inserted = 0
-    already_present = 0
+    """Persist immutable audit rows; prefetch existing fingerprints in batches."""
+    prepared = []
+    ids_by_league: dict[str, set[str]] = defaultdict(set)
     for result in validation_results:
         record = result.get("record") or {}
-        fingerprint = _fingerprint(result)
-        league_key = record.get("league_key")
+        league_key = str(record.get("league_key") or "UNKNOWN")
         provider_match_id = record.get("provider_match_id")
-        existing = db.scalar(select(HistoricalMatchRecord.id).where(
+        fingerprint = _fingerprint(result)
+        prepared.append((result, record, fingerprint, league_key, provider_match_id))
+        if provider_match_id:
+            ids_by_league[league_key].add(provider_match_id)
+
+    existing_keys: set[tuple[str, str, str]] = set()
+    for league_key, provider_ids in ids_by_league.items():
+        if not provider_ids:
+            continue
+        rows = db.execute(select(
+            HistoricalMatchRecord.provider_match_id,
+            HistoricalMatchRecord.record_fingerprint,
+        ).where(
             HistoricalMatchRecord.league_key == league_key,
-            HistoricalMatchRecord.provider_match_id == provider_match_id,
-            HistoricalMatchRecord.record_fingerprint == fingerprint,
-        )) if league_key and provider_match_id else None
-        if existing is not None:
+            HistoricalMatchRecord.provider_match_id.in_(list(provider_ids)),
+        )).all()
+        existing_keys.update(
+            (league_key, row.provider_match_id, row.record_fingerprint)
+            for row in rows
+        )
+
+    inserted = already_present = 0
+    for result, record, fingerprint, league_key, provider_match_id in prepared:
+        key = (league_key, provider_match_id, fingerprint)
+        if provider_match_id and key in existing_keys:
             already_present += 1
             continue
-
         db.add(HistoricalMatchRecord(
-            league_key=league_key or "UNKNOWN",
+            league_key=league_key,
             dataset_key=record.get("dataset_key"),
             provider_match_id=provider_match_id,
             kickoff_utc=_as_datetime(record.get("kickoff_utc")),
@@ -87,10 +96,12 @@ def persist_historical_import(
             validation_status=result.get("status") or "quarantined",
             quarantine_reasons=list(result.get("reasons") or []),
             record_fingerprint=fingerprint,
-            raw_record=record,
+            raw_record=record.get("raw_record") if isinstance(record.get("raw_record"), dict) else {},
             observed_at=_as_datetime(record.get("observed_at")) or datetime.now().astimezone(),
         ))
         inserted += 1
+        if provider_match_id:
+            existing_keys.add(key)
 
     try:
         db.commit()
