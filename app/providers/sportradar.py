@@ -164,9 +164,16 @@ def _summarize_prematch_markets(markets: list[dict[str, Any]]) -> dict[str, Any]
                     continue
                 if outcome_type and math.isfinite(price) and price > 1:
                     implied[label] = 1.0 / price
-            # Only complete outcome sets are accepted. A single book must not
-            # contribute a partial market or mix different line specifiers.
-            if len(implied) < 2:
+            # Enforce known market cardinalities; generic two-way markets remain
+            # supported without hard-coding a competition or league list.
+            market_name_key = market_name.lower().replace("_", " ").strip()
+            if market_name_key in {"1x2", "three way", "3 way", "handicap 3 way", "european handicap"}:
+                expected_outcomes = 3
+            elif "asian handicap" in market_name_key or "total" in market_name_key or "over under" in market_name_key:
+                expected_outcomes = 2
+            else:
+                expected_outcomes = 2
+            if len(implied) != expected_outcomes:
                 continue
             total = sum(implied.values())
             if total <= 0:
