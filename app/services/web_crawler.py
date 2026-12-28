@@ -1357,6 +1357,7 @@ async def collect_registered_sources(
                     for row in rows:
                         # Resolve bookmaker-only rows against the earlier odds-fixture index.
                         external_match_id = row.get("openmatchday_match_id")
+                        reference = None
                         if external_match_id and not (row.get("home_team") and row.get("away_team")):
                             reference = openmatchday_reference_map.get(str(external_match_id))
                             if reference is not None:
@@ -1391,7 +1392,7 @@ async def collect_registered_sources(
                             continue
                         if not row.get("match_date"):
                             row["match_date"] = match_key.split(":", 2)[1]
-                        existing = db.scalar(select(CrawlerRecord).where(
+                        existing = reference if reference is not None and reference.canonical_match_key == match_key else db.scalar(select(CrawlerRecord).where(
                             CrawlerRecord.league_key == key,
                             CrawlerRecord.canonical_match_key == match_key,
                         ).order_by(CrawlerRecord.id.asc()).limit(1))
