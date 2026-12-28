@@ -286,6 +286,10 @@ class SportradarClient:
             "LIGUE_1": {"country": "FRA", "aliases": {"ligue 1", "league 1"}},
             "J_LEAGUE": {"country": "JPN", "aliases": {"j1 league", "j league", "j.league", "j1"}},
             "A_LEAGUE_MEN": {"country": "AUS", "aliases": {"a league", "a-league", "a league men"}},
+            "PRIMEIRA_LIGA": {
+                "country": "PRT",
+                "aliases": {"primeira liga", "liga portugal", "liga portugal betclic", "liga portugal bwin"},
+            },
         }
 
         def norm(value: Any) -> str:
