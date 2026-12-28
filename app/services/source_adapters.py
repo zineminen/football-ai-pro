@@ -10,6 +10,8 @@ import csv
 import io
 import json
 import os
+
+from app.leagues import LEAGUES
 import re
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
@@ -32,7 +34,11 @@ def load_source_registry() -> dict[str, list[dict[str, Any]]]:
     if not isinstance(value, dict):
         raise SourceConfigError("source registry must be an object keyed by league")
     registry: dict[str, list[dict[str, Any]]] = {}
+    enabled_leagues = {key for key, cfg in LEAGUES.items() if cfg.get("dataset") and cfg.get("provider_collection_enabled") is True}
     for league, sources in value.items():
+        league_key = str(league).upper()
+        if league_key not in enabled_leagues:
+            raise SourceConfigError(f"league {league_key} is not an enabled existing target league")
         if not isinstance(sources, list):
             raise SourceConfigError(f"sources for {league} must be a list")
         clean = []
@@ -46,7 +52,7 @@ def load_source_registry() -> dict[str, list[dict[str, Any]]]:
             if not isinstance(source.get("field_map", {}), dict):
                 raise SourceConfigError(f"field_map for {league}/{source['name']} must be an object")
             clean.append(source)
-        registry[str(league).upper()] = clean
+        registry[league_key] = clean
     return registry
 
 
