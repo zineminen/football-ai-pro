@@ -887,20 +887,25 @@ def _parse_understat_match_records(records: list[dict[str, Any]], source_config:
             shots = shot_groups.get(side_key) if isinstance(shot_groups.get(side_key), list) else []
             for shot in shots:
                 if not isinstance(shot, dict): continue
-                x = _sm_number(shot.get("X") or shot.get("x"))
-                y = _sm_number(shot.get("Y") or shot.get("y"))
+                x_raw = shot.get("X") if shot.get("X") is not None else shot.get("x")
+                y_raw = shot.get("Y") if shot.get("Y") is not None else shot.get("y")
+                x = _sm_number(x_raw)
+                y = _sm_number(y_raw)
                 if x is None or y is None: continue
                 result = str(shot.get("result") or "")
                 end_x = _sm_number(shot.get("endX"))
                 end_y = _sm_number(shot.get("endY"))
                 goal_location = {"x": end_x, "y": end_y} if end_x is not None and end_y is not None else None
+                xg_raw = shot.get("xG") if shot.get("xG") is not None else shot.get("xg")
+                assist_player = shot.get("player_assisted")
+                if str(assist_player or "").strip().casefold() in {"", "none", "null"}: assist_player = None
                 shot_map.append({
                     "x": x, "y": y, "shot_location": {"x": x, "y": y}, "goal_location": goal_location,
                     "shot_foot_or_head": shot.get("shotType"),
                     "shot_scored": result.casefold() == "goal",
                     "shot_blocked": result.casefold() == "blockedshot",
-                    "shot_zone": shot.get("situation"), "shot_xg": _sm_number(shot.get("xG") or shot.get("xg")),
-                    "shot_assist_player": shot.get("player_assisted"),
+                    "shot_zone": shot.get("situation"), "shot_xg": _sm_number(xg_raw),
+                    "shot_assist_player": assist_player,
                     "player": shot.get("player"), "side": side, "minute": shot.get("minute"),
                 })
         if not shot_map:
