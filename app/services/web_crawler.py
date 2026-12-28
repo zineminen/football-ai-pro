@@ -275,8 +275,10 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
         observations.append({'source': source_name, 'source_url': source_url,
                              'source_record_id': source_record_id, 'observed_at': observed_at,
                              'data_categories': list(incoming.get('_data_categories') or []),
-                             'provided_fields': incoming.get('_provided_fields') or {}})
-    protected = {'_source_observations', '_field_conflicts', '_odds_quotes', '_market_quotes', '_block_payloads', '_data_categories', '_provided_fields', 'goal_events', 'postmatch_player_stats', 'postmatch_team_stats', 'odds_opening'}
+                             'provided_fields': incoming.get('_provided_fields') or {},
+                             'provider': incoming.get('_source_provider'),
+                             'domain': incoming.get('_source_domain')})
+    protected = {'_source_observations', '_field_conflicts', '_odds_quotes', '_market_quotes', '_block_payloads', '_data_categories', '_provided_fields', '_source_provider', '_source_domain', 'goal_events', 'postmatch_player_stats', 'postmatch_team_stats', 'odds_opening'}
     incoming_quotes = incoming.get("_odds_quotes") if isinstance(incoming.get("_odds_quotes"), list) else []
     if incoming_quotes:
         merged_quotes = list(merged.get("_odds_quotes") or [])
@@ -620,8 +622,11 @@ def audit_data_blocks(payload: dict[str, Any], blocks: dict[str, dict[str, Any]]
         }
         relevant_categories = {block_key} | derived_support.get(block_key, set())
         independent_sources = sorted({
-            str(item.get("source")) for item in source_observations
-            if item.get("source") and relevant_categories.intersection(set(item.get("data_categories") or []))
+            str(item.get("provider") or item.get("domain") or
+                (urlparse(str(item.get("source_url") or "")).netloc if item.get("source_url") else ""))
+            for item in source_observations
+            if (item.get("provider") or item.get("domain") or item.get("source_url"))
+            and relevant_categories.intersection(set(item.get("data_categories") or []))
         })
         phase = spec["phase"]
         time_valid = None
@@ -999,6 +1004,8 @@ async def collect_registered_sources(
                                         quote["captured_at"] = ref_payload.get("odds_update_utc")
                         row["_data_categories"] = list(source.get("data_categories") or [])
                         row["_provided_fields"] = source.get("provided_fields") or {}
+                        row["_source_provider"] = str(source.get("provider") or name)
+                        row["_source_domain"] = urlparse(url).netloc
                         row.setdefault("competition", key)
                         if not row.get("source_record_id"):
                             identity_rejected += 1
@@ -1031,6 +1038,8 @@ async def collect_registered_sources(
                             "observed_at": datetime.now(timezone.utc).isoformat(),
                             "data_categories": list(source.get("data_categories") or []),
                             "provided_fields": source.get("provided_fields") or {},
+                            "provider": str(source.get("provider") or name),
+                            "domain": urlparse(url).netloc,
                         }]
                         row["_block_payloads"] = build_block_payloads(
                             row, name, now_utc, "pending_review", "new")
