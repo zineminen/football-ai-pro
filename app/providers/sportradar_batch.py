@@ -46,6 +46,7 @@ CHECKS_PER_LEAGUE = 1  # one schedule request; historical summaries are counted 
 MAX_HISTORY_PER_LEAGUE = 1000  # Import every completed fixture with a score in the schedule response.
 MAX_SUMMARY_FALLBACK_PER_LEAGUE = 0  # Skip incomplete schedule scores and retry on the next daily pass.
 MAX_HALFTIME_BACKFILL_PER_LEAGUE = 2  # Two recent summary requests per league per daily pass, bounded by the trial quota.
+MAX_DETAILED_HISTORY_AGE_DAYS = 365  # Older events are archived to basic scores by the provider.
 MAX_UPCOMING_PREDICTIONS_PER_LEAGUE = 3  # Bound daily model runs without extra provider requests.
 _last_upstream_request_at = 0.0
 _season_catalogs: dict[str, list[str]] = {}
@@ -216,12 +217,20 @@ async def _invoke(league: str, check_name: str, fn: Callable[[], Awaitable[Any]]
         detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
         status = detail.get("status", "failed")
         _record(league, check_name, status, {"http_status": exc.status_code, **detail})
+        logger.warning(
+            "auto_collection_http_failure league=%s check=%s http_status=%s category=%s",
+            league, check_name, exc.status_code, detail.get("category", "unknown"),
+        )
         if detail.get("category") == "authentication_or_entitlement":
             _state["last_error"] = detail
         return None
     except SportradarAPIError as exc:
         data = {"category": exc.category, "upstream_status": exc.status_code, "message": str(exc)}
         _record(league, check_name, "failed", data)
+        logger.warning(
+            "auto_collection_provider_failure league=%s check=%s category=%s upstream_status=%s",
+            league, check_name, exc.category, exc.status_code if exc.status_code is not None else "none",
+        )
         if exc.category == "authentication_or_entitlement":
             _state["last_error"] = data
         return None
@@ -230,6 +239,10 @@ async def _invoke(league: str, check_name: str, fn: Callable[[], Awaitable[Any]]
             "error": type(exc).__name__,
             "message": str(exc),
         })
+        logger.warning(
+            "auto_collection_internal_failure league=%s check=%s error_type=%s",
+            league, check_name, type(exc).__name__,
+        )
         return None
 
 
@@ -338,6 +351,145 @@ def _train_existing_league_history(league: str, trigger: str) -> dict[str, Any]:
             flush=True,
         )
         return {"status": "failed", "error": type(exc).__name__}
+
+
+def _schedule_evidence_payload(schedule: dict[str, Any], sample: dict[str, Any]) -> dict[str, Any]:
+    """Build score evidence without discarding the exact competition identity."""
+    return {
+        "generated_at": schedule.get("generated_at"),
+        "sport_event": {
+            "id": sample.get("sport_event_id"),
+            "start_time": sample.get("start_time"),
+            "sport_event_context": {
+                "competition": {
+                    "id": sample.get("competition_id"),
+                    "name": sample.get("competition"),
+                    "gender": sample.get("competition_gender"),
+                }
+            },
+            "competitors": sample.get("competitors", []),
+        },
+        "sport_event_status": {
+            "status": sample.get("status"),
+            "home_score": sample.get("home_score"),
+            "away_score": sample.get("away_score"),
+            "period_scores": sample.get("period_scores", []),
+        },
+    }
+
+
+def _backfill_existing_history_competition_identity(
+    league: str, schedule: dict[str, Any]
+) -> dict[str, Any]:
+    """Append exact competition identity to existing rows using their season schedule.
+
+    Season schedules provide event IDs, competition IDs, team IDs and final scores.
+    This avoids spending one summary request per historical event merely to recover
+    a competition ID that was discarded by an earlier importer.
+    """
+    target = TARGETS.get(league)
+    expected_competition_id = target.get("competition_id") if target else None
+    samples = schedule.get("matches") if isinstance(schedule.get("matches"), list) else []
+    eligible_samples = [
+        sample for sample in samples
+        if isinstance(sample, dict)
+        and isinstance(sample.get("sport_event_id"), str)
+        and sample.get("sport_event_id", "").startswith("sr:sport_event:")
+        and sample.get("competition_id") == expected_competition_id
+        and str(sample.get("status") or "").lower() in {"closed", "ended", "finished"}
+        and isinstance(sample.get("home_score"), int) and not isinstance(sample.get("home_score"), bool)
+        and isinstance(sample.get("away_score"), int) and not isinstance(sample.get("away_score"), bool)
+    ]
+    if not eligible_samples:
+        return {"status": "no_eligible_schedule_events", "checked": 0, "inserted": 0}
+
+    event_ids = {sample["sport_event_id"] for sample in eligible_samples}
+    with SessionLocal() as db:
+        rows = list(db.scalars(
+            select(HistoricalMatchRecord)
+            .where(
+                HistoricalMatchRecord.league_key == league,
+                HistoricalMatchRecord.provider_match_id.in_(event_ids),
+            )
+            .order_by(HistoricalMatchRecord.id.desc())
+        ))
+        latest_by_event: dict[str, HistoricalMatchRecord] = {}
+        for history_row in rows:
+            if history_row.provider_match_id:
+                latest_by_event.setdefault(history_row.provider_match_id, history_row)
+
+        revisions = []
+        conflicts = 0
+        already_verified = 0
+        for sample in eligible_samples:
+            existing = latest_by_event.get(sample["sport_event_id"])
+            if existing is None:
+                continue
+            old_record = existing.raw_record if isinstance(existing.raw_record, dict) else {}
+            old_competition_id = old_record.get("source_competition_id")
+            if old_competition_id == expected_competition_id:
+                already_verified += 1
+                continue
+            if old_competition_id not in (None, ""):
+                conflicts += 1
+                continue
+            if (
+                existing.validation_status != "accepted"
+                or existing.evidence_status not in {"official_confirmed", "user_screenshot_confirmed"}
+                or str(existing.match_status or "").lower() not in {"closed", "ended", "finished"}
+            ):
+                continue
+            competitors = sample.get("competitors") if isinstance(sample.get("competitors"), list) else []
+            home = next((item for item in competitors if isinstance(item, dict) and item.get("qualifier") == "home"), {})
+            away = next((item for item in competitors if isinstance(item, dict) and item.get("qualifier") == "away"), {})
+            if (
+                existing.home_team_id != home.get("id")
+                or existing.away_team_id != away.get("id")
+                or existing.home_score != sample.get("home_score")
+                or existing.away_score != sample.get("away_score")
+            ):
+                conflicts += 1
+                continue
+
+            normalized = normalize_sportradar_summary(
+                league, _schedule_evidence_payload(schedule, sample)
+            )
+            new_record = normalized.get("record") if isinstance(normalized.get("record"), dict) else {}
+            if normalized.get("status") != "accepted" or new_record.get("source_competition_id") != expected_competition_id:
+                conflicts += 1
+                continue
+
+            # Keep richer facts from the old audit row when this basic schedule
+            # response does not contain them; never replace real stats with absence.
+            for field, value in old_record.items():
+                if field not in new_record or new_record[field] in (None, {}, []):
+                    new_record[field] = value
+            for section in ("team_statistics", "player_statistics", "match_context", "coverage_properties"):
+                if not new_record.get(section) and old_record.get(section):
+                    new_record[section] = old_record[section]
+            for status_field in ("team_statistics_status", "player_statistics_status"):
+                if (
+                    new_record.get(status_field) == "unavailable"
+                    and old_record.get(status_field) in {"available", "partial"}
+                ):
+                    new_record[status_field] = old_record[status_field]
+            # These are the facts newly established by the exact season schedule.
+            new_record["source_competition_id"] = expected_competition_id
+            new_record["is_adult_competition"] = True
+            revisions.append(normalized)
+
+        persistence = persist_historical_import(db, revisions) if revisions else {"inserted": 0, "already_present": 0}
+
+    return {
+        "status": "completed",
+        "checked": len(eligible_samples),
+        "matched_existing_events": len(latest_by_event),
+        "already_verified": already_verified,
+        "identity_conflicts": conflicts,
+        "inserted": persistence.get("inserted", 0),
+        "already_present": persistence.get("already_present", 0),
+        "method": "exact_sport_event_id_plus_team_ids_and_final_score",
+    }
 
 
 def _persist_history(league: str, event_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -671,6 +823,19 @@ def _has_verified_half_time(raw_record: Any) -> bool:
     )
 
 
+def _within_detailed_history_window(
+    row: HistoricalMatchRecord, now: datetime | None = None
+) -> bool:
+    """Only request match-level detail while the provider still retains it."""
+    kickoff = getattr(row, "kickoff_utc", None)
+    if kickoff is None:
+        return False
+    if kickoff.tzinfo is None:
+        kickoff = kickoff.replace(tzinfo=timezone.utc)
+    observed = now or datetime.now(timezone.utc)
+    return kickoff >= observed - timedelta(days=MAX_DETAILED_HISTORY_AGE_DAYS)
+
+
 async def _backfill_half_time_history(league: str, client: SportradarClient) -> dict[str, Any]:
     """Backfill one recent missing period-score summary per league pass; append an audit revision."""
     with SessionLocal() as db:
@@ -685,6 +850,19 @@ async def _backfill_half_time_history(league: str, client: SportradarClient) -> 
             )
             .order_by(HistoricalMatchRecord.kickoff_utc.desc(), HistoricalMatchRecord.id.desc())
         ))
+    # History is append-only: every enrichment creates a new audit revision.
+    # The query is newest-first, so retain only the latest revision per provider
+    # event before deciding whether another upstream request is needed. Without
+    # this, an older unchecked revision remains eligible forever and the same
+    # match summary is fetched repeatedly, wasting quota without adding samples.
+    latest_revision_by_event: dict[str, HistoricalMatchRecord] = {}
+    for history_row in records:
+        event_id = history_row.provider_match_id
+        if not isinstance(event_id, str) or not event_id:
+            continue
+        latest_revision_by_event.setdefault(event_id, history_row)
+    records = list(latest_revision_by_event.values())
+
     def raw(row: HistoricalMatchRecord) -> dict[str, Any]:
         return row.raw_record if isinstance(row.raw_record, dict) else {}
 
@@ -695,6 +873,7 @@ async def _backfill_half_time_history(league: str, client: SportradarClient) -> 
     candidate = next((
         row for row in records
         if row.provider_match_id
+        and _within_detailed_history_window(row)
         and (
             (
                 not _has_verified_half_time(raw(row))
@@ -887,6 +1066,19 @@ async def _run_league(league: str, season_step: int = 0) -> bool:
         await _skip(league, "historical_summary_sample", "Schedule feed did not return a usable sample.")
         return True
     try:
+        identity_backfill = await asyncio.to_thread(
+            _backfill_existing_history_competition_identity, league, schedule
+        )
+        _record(
+            league,
+            "historical_competition_identity_backfill",
+            identity_backfill.get("status", "completed"),
+            identity_backfill,
+        )
+    except Exception as exc:
+        logger.exception("historical_competition_identity_backfill_failed league=%s", league)
+        _record(league, "historical_competition_identity_backfill", "failed", {"error_type": type(exc).__name__})
+    try:
         upcoming_result = await asyncio.to_thread(_persist_upcoming_predictions, league, schedule)
         _record(league, "upcoming_prediction", "accessible", upcoming_result)
     except Exception as exc:
@@ -950,20 +1142,7 @@ async def _run_league(league: str, season_step: int = 0) -> bool:
     for index, sample in enumerate(pending):
         event_id = sample["sport_event_id"]
         if isinstance(sample.get("home_score"), int) and isinstance(sample.get("away_score"), int):
-            evidence_payload = {
-                "generated_at": schedule.get("generated_at"),
-                "sport_event": {
-                    "id": event_id,
-                    "start_time": sample.get("start_time"),
-                    "competitors": sample.get("competitors", []),
-                },
-                "sport_event_status": {
-                    "status": sample.get("status"),
-                    "home_score": sample.get("home_score"),
-                    "away_score": sample.get("away_score"),
-                    "period_scores": sample.get("period_scores", []),
-                },
-            }
+            evidence_payload = _schedule_evidence_payload(schedule, sample)
             evidence_source = "official_season_schedule_with_final_score"
         else:
             # Do not spend an extra Summary call when the schedule omits the final score.

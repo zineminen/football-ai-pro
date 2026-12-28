@@ -317,16 +317,24 @@ class SportradarClient:
                         "name": competitor.get("name"),
                         "qualifier": competitor.get("qualifier"),
                     })
+            event_status = item.get("sport_event_status") if isinstance(item.get("sport_event_status"), dict) else {}
+            period_scores = event_status.get("period_scores") if isinstance(event_status.get("period_scores"), list) else []
             safe_matches.append({
                 "sport_event_id": event.get("id"),
                 "start_time": event.get("start_time"),
                 "start_time_confirmed": event.get("start_time_confirmed"),
-                "status": item.get("sport_event_status", {}).get("status") if isinstance(item.get("sport_event_status"), dict) else None,
-                "home_score": item.get("sport_event_status", {}).get("home_score") if isinstance(item.get("sport_event_status"), dict) else None,
-                "away_score": item.get("sport_event_status", {}).get("away_score") if isinstance(item.get("sport_event_status"), dict) else None,
+                "status": event_status.get("status"),
+                "home_score": event_status.get("home_score"),
+                "away_score": event_status.get("away_score"),
+                "period_scores": period_scores,
                 "competitors": safe_competitors,
                 "coverage": item.get("coverage"),
                 "competition": competition.get("name"),
+                # Preserve provider competition identity for downstream adult-league
+                # verification; dropping this field makes every schedule import fail
+                # the exact competition-ID quality gate.
+                "competition_id": competition.get("id"),
+                "competition_gender": competition.get("gender"),
             })
         return {
             "season_id": season_id,
