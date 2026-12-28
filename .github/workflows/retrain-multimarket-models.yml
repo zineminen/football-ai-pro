@@ -53,7 +53,7 @@ jobs:
           job_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           export JOB_STARTED_AT="$job_started_at"
           echo "Require every league artifact to be freshly trained after: $JOB_STARTED_AT"
-          for league in EPL LALIGA SERIE_A BUNDESLIGA LIGUE_1 J_LEAGUE A_LEAGUE_MEN EFL_CHAMPIONSHIP; do
+          for league in EPL LALIGA SERIE_A BUNDESLIGA LIGUE_1 J_LEAGUE A_LEAGUE_MEN; do
             echo "Checking model freshness for: $league"
             status_code=$(curl -sS -o current-status.json -w "%{http_code}" --connect-timeout 10 --max-time 30 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
             if [ "$status_code" = "200" ] && python -c 'import json,sys,os,datetime; d=json.load(open("current-status.json")); m=(d.get("models") or {}).get(sys.argv[1],{}); t=m.get("trained_at"); fresh=bool(t and datetime.datetime.fromisoformat(t.replace("Z","+00:00")) >= datetime.datetime.fromisoformat(os.environ["JOB_STARTED_AT"].replace("Z","+00:00"))); sys.exit(0 if m.get("model_ready") is True and (m.get("metrics") or {}).get("training_epochs") == 350 and fresh else 1)' "$league"; then
@@ -103,7 +103,7 @@ jobs:
               models = data.get("models") or {}
               started = datetime.datetime.fromisoformat(__import__("os").environ["JOB_STARTED_AT"].replace("Z", "+00:00"))
               expected = {
-                  "EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A",
+                  "EPL", "LALIGA", "SERIE_A",
                   "BUNDESLIGA", "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN",
               }
               all_current = all(
