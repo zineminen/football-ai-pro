@@ -1,4 +1,5 @@
 name: import-efl-championship-history
+# Execute only after the parser revision is the exact live Render commit.
 on:
   push:
     branches:
