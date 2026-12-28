@@ -21,8 +21,7 @@ LEAGUES = {
         "name": "EFL Championship (英冠)",
         "country": "England",
         "dataset": "efl_championship",
-        "provider_collection_enabled": False,
-        "activation_status": "blocked_pending_verified_provider_identity_and_history",
+        "provider_collection_enabled": True,
     },
 }
 
