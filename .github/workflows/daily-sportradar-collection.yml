@@ -48,22 +48,44 @@ jobs:
             echo "Missing GitHub Actions secret FAP_COLLECTION_TOKEN."
             exit 1
           fi
-          for attempt in {1..8}; do
-            code=$(curl -sS -o response.json -w "%{http_code}" \
-              --connect-timeout 15 --max-time 240 \
-              -X POST \
-              -H "X-Collection-Token: $COLLECTION_TOKEN" \
-              https://football-ai-pro-api.onrender.com/v1/providers/sportradar/auto-check/run || true)
-            echo "Collection HTTP status: $code"
-            if [ "$code" -ge 200 ] && [ "$code" -lt 300 ]; then
-              cat response.json
-              exit 0
-            fi
-            cat response.json || true
-            if [ "$code" = "401" ] || [ "$code" = "409" ] || [ "$code" = "404" ]; then
-              exit 1
-            fi
-            if [ "$attempt" -lt 8 ]; then sleep 15; fi
-          done
-          echo "Collection endpoint did not complete successfully."
-          exit 1
+          code=$(curl -sS -o response.json -w "%{http_code}" \
+            --connect-timeout 15 --max-time 240 \
+            -X POST \
+            -H "X-Collection-Token: $COLLECTION_TOKEN" \
+            https://football-ai-pro-api.onrender.com/v1/providers/sportradar/auto-check/run || true)
+          echo "Collection HTTP status: $code"
+          cat response.json || true
+          if [ "$code" -lt 200 ] || [ "$code" -ge 300 ]; then
+            echo "Collection HTTP request failed."
+            exit 1
+          fi
+          # HTTP 200 only confirms that the endpoint responded. It does not mean
+          # the seven-league collection/backfill succeeded. Fail closed on any
+          # partial failure or failed check so monitoring cannot report false success.
+          python - <<'PY'
+          import json
+          import sys
+
+          with open("response.json", encoding="utf-8") as stream:
+              result = json.load(stream)
+
+          status = result.get("status")
+          processed = result.get("leagues_processed")
+          total = result.get("leagues_total")
+          failed = result.get("failed_checks") or []
+          failures = result.get("failures") or []
+
+          print(
+              "Collection result:",
+              f"status={status}",
+              f"leagues={processed}/{total}",
+              f"failed_checks={len(failed)}",
+              f"failures={len(failures)}",
+          )
+
+          if status != "completed" or processed != total or failed or failures:
+              print("Collection is partial/failed; refusing to mark this workflow successful.")
+              sys.exit(1)
+
+          print("All configured leagues completed without failed checks.")
+          PY
