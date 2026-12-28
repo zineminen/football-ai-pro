@@ -89,7 +89,7 @@ def test_openfootball_json_is_normalized_without_promoting_postmatch_stats():
 def test_open_matchday_csv_normalizes_fixture_and_preserves_upstream_attribution():
     from app.services.source_adapters import parse_source_payload
 
-    payload = b"date,time,home,away,source,ft_home,ft_away\\n2026-12-30,19:30,Arsenal,Chelsea,ESPN,2,1\\n"
+    payload = b"date,time,home,away,source,ft_home,ft_away\n2026-12-30,19:30,Arsenal,Chelsea,ESPN,2,1\n"
     rows = parse_source_payload(payload, "text/csv", "csv",
                                 source_config={"timezone":"Europe/London","competition_scope":"adult_men_first_team"},
                                 league_key="EPL")
@@ -103,7 +103,7 @@ def test_open_matchday_csv_normalizes_fixture_and_preserves_upstream_attribution
 def test_football_data_csv_parser_maps_date_teams_and_score_labels():
     from app.services.source_adapters import parse_source_payload
 
-    payload = b"Date,Time,HomeTeam,AwayTeam,FTHG,FTAG,HTHG,HTAG\\n27/12/26,15:00,Arsenal,Chelsea,2,1,1,0\\n"
+    payload = b"Date,Time,HomeTeam,AwayTeam,FTHG,FTAG,HTHG,HTAG\n27/12/26,15:00,Arsenal,Chelsea,2,1,1,0\n"
     source = {
         "timezone": "Europe/London", "competition_scope": "adult_men_first_team",
         "date_field": "Date", "time_field": "Time", "home_field": "HomeTeam",
