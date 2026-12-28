@@ -165,13 +165,21 @@ def _walk_forward_validation(
         fold_baseline_brier = 0.0
         fold_log_loss = 0.0
         fold_correct = 0
+        baseline_correct = 0
         validation_class_counts = [0] * class_count
+        predicted_class_counts = [0] * class_count
+        confusion = [[0] * class_count for _ in range(class_count)]
         for features, label in validation_rows:
             validation_class_counts[label] += 1
             probabilities = _softmax([
                 sum(weight * value for weight, value in zip(class_weights, features))
                 for class_weights in weights
             ])
+            predicted_label = max(range(class_count), key=lambda index: probabilities[index])
+            predicted_class_counts[predicted_label] += 1
+            confusion[label][predicted_label] += 1
+            fold_correct += int(predicted_label == label)
+            baseline_correct += int(class_rates.index(max(class_rates)) == label)
             fold_model_brier += sum(
                 (probabilities[index] - (1.0 if label == index else 0.0)) ** 2
                 for index in range(class_count)
@@ -181,9 +189,15 @@ def _walk_forward_validation(
                 for index in range(class_count)
             )
             fold_log_loss -= math.log(max(1e-12, probabilities[label]))
-            fold_correct += int(max(range(class_count), key=lambda index: probabilities[index]) == label)
 
         fold_size = len(validation_rows)
+        class_recall = {
+            CLASS_NAMES[index]: (
+                round(confusion[index][index] / validation_class_counts[index], 6)
+                if validation_class_counts[index] else None
+            )
+            for index in range(class_count)
+        }
         fold_improved = fold_model_brier < fold_baseline_brier
         fold_details.append({
             "fold": fold + 1,
@@ -195,6 +209,19 @@ def _walk_forward_validation(
                 CLASS_NAMES[index]: validation_class_counts[index]
                 for index in range(class_count)
             },
+            "predicted_class_counts": {
+                CLASS_NAMES[index]: predicted_class_counts[index]
+                for index in range(class_count)
+            },
+            "confusion_matrix_true_by_predicted": {
+                CLASS_NAMES[row]: {
+                    CLASS_NAMES[column]: confusion[row][column]
+                    for column in range(class_count)
+                }
+                for row in range(class_count)
+            },
+            "class_recall": class_recall,
+            "baseline_accuracy": baseline_correct / fold_size,
             "train_class_rates": {
                 CLASS_NAMES[index]: round(class_rates[index], 6)
                 for index in range(class_count)
