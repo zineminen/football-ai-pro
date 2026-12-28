@@ -101,7 +101,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             if league in {"EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A", "LIGUE_1"}:
                 feeds.append({
                     "name": "open-matchday-odds-fixtures", "provider": "open-matchday",
-                    "refresh_interval_minutes": 5, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_fixtures_2627.csv",
+                    "refresh_interval_minutes": 15, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_fixtures_2627.csv",
                     "format": "csv", "record_kind": "odds_fixture_index", "timezone": tz,
                     "competition_scope": "adult_men_first_team", "pre_match_only": True,
                     "data_categories": ["15_market_movement"],
@@ -109,7 +109,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 })
                 feeds.append({
                     "name": "open-matchday-odds-1x2", "provider": "open-matchday",
-                    "refresh_interval_minutes": 5, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_1x2_2627.csv",
+                    "refresh_interval_minutes": 15, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_1x2_2627.csv",
                     "format": "csv", "record_kind": "odds_1x2", "timezone": tz,
                     "competition_scope": "adult_men_first_team", "pre_match_only": True,
                     "data_categories": ["14_odds", "15_market_movement"],
@@ -120,7 +120,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 })
                 feeds.append({
                     "name": "open-matchday-odds-markets", "provider": "open-matchday",
-                    "refresh_interval_minutes": 5, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_markets_2627.csv",
+                    "refresh_interval_minutes": 30, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_markets_2627.csv",
                     "format": "csv", "record_kind": "odds_markets", "timezone": tz,
                     "competition_scope": "adult_men_first_team", "pre_match_only": True,
                     "data_categories": ["14_odds", "15_market_movement"],
