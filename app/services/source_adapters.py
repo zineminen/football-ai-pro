@@ -48,6 +48,8 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
         feeds = [{
             "name": "open-matchday",
             "provider": "open-matchday",
+            "refresh_interval_minutes": 60,
+            "required_fields": ["home_team", "away_team", "kickoff_utc"],
             "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/fixtures_2627.csv",
             "format": "csv",
             "timezone": tz,
@@ -55,6 +57,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
         }, {
             "name": "open-matchday-results",
             "provider": "open-matchday",
+            "refresh_interval_minutes": 15,
             "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/results_2627.csv",
             "format": "csv",
             "timezone": tz,
@@ -64,6 +67,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             feeds.append({
                 "name": "openfootball",
                 "provider": "openfootball",
+                "refresh_interval_minutes": 360,
                 "url": f"{_OPENFOOTBALL_BASE}/{json_file}",
                 "format": "json",
                 "timezone": tz,
@@ -79,6 +83,8 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             feeds.append({
                 "name": "ESPN",
                 "provider": "espn",
+                "refresh_interval_minutes": 15,
+                "required_fields": ["home_team", "away_team", "kickoff_utc"],
                 "url": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/scoreboard",
                 "format": "json",
                 "timezone": tz,
@@ -89,6 +95,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             feeds.append({
                 "name": "football-data.co.uk-japan",
                 "provider": "football-data.co.uk",
+                "refresh_interval_minutes": 1440,
                 "url": "https://football-data.co.uk/new/JPN.csv",
                 "format": "csv",
                 "timezone": tz,
@@ -105,6 +112,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             feeds.append({
                 "name": "openfootball-world-australia",
                 "provider": "openfootball-world",
+                "refresh_interval_minutes": 1440,
                 "url": "https://raw.githubusercontent.com/openfootball/world/master/pacific/australia/2024-25_au1.txt",
                 "format": "footballtxt",
                 "timezone": tz,
@@ -116,6 +124,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             feeds.append({
                 "name": "football-data.co.uk",
                 "provider": "football-data.co.uk",
+                "refresh_interval_minutes": 1440,
                 "url": f"https://football-data.co.uk/mmz4281/2526/{fd_code}.csv",
                 "format": "csv",
                 "timezone": tz,
