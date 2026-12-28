@@ -116,8 +116,19 @@ def _summarize(result: dict[str, Any]) -> dict[str, Any]:
         "fold_details": [
             {
                 "fold": fold.get("fold"),
+                "train_matches": fold.get("train_matches"),
                 "validation_matches": fold.get("validation_matches"),
                 "validation_class_counts": fold.get("validation_class_counts"),
+                "validation_draw_count": (fold.get("validation_class_counts") or {}).get("draw", 0),
+                "validation_draw_rate": (
+                    (fold.get("validation_class_counts") or {}).get("draw", 0)
+                    / fold["validation_matches"]
+                    if fold.get("validation_matches") else None
+                ),
+                "draw_sample_status": (
+                    "low_draw_sample" if (fold.get("validation_class_counts") or {}).get("draw", 0) < 10
+                    else "usable_for_fold_diagnostic"
+                ),
                 "predicted_class_counts": fold.get("predicted_class_counts"),
                 "class_recall": fold.get("class_recall"),
                 "nested_draw_calibration": fold.get("nested_draw_calibration"),
