@@ -105,7 +105,7 @@ jobs:
               failed=1
               continue
             fi
-            python - "$league" "crawler-$league.json" <<'PY'
+            if ! python - "$league" "crawler-$league.json" <<'PY'
           import json, sys
           league, path = sys.argv[1:]
           d=json.load(open(path, encoding="utf-8"))
@@ -115,11 +115,18 @@ jobs:
               raise SystemExit(f"No sources registered for enabled league {league}")
           if d.get("training_imported") != 0:
               raise SystemExit("Crawler must never write directly to model training tables")
+          sources = d.get("source_results", [])
+          providers = {x.get("provider") for x in sources if x.get("status") == "parsed" and x.get("provider")}
+          required = 2 if league in {"J_LEAGUE", "A_LEAGUE_MEN"} else 3
+          if len(providers) < required:
+              raise SystemExit(f"{league}: only {len(providers)} independent providers parsed; required {required}")
           if d.get("sources_attempted", 0) < 1:
               raise SystemExit(f"No source attempted for {league}")
           print(json.dumps(d, ensure_ascii=False))
           PY
-            if [ "$?" -ne 0 ]; then failed=1; fi
+            then
+              failed=1
+            fi
           done
           if [ "$failed" -ne 0 ]; then
             echo "::error::One or more target leagues did not complete registered-source collection."
