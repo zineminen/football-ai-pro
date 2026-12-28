@@ -1,0 +1,34 @@
+name: import-efl-championship-history
+on:
+  push:
+    branches:
+      - feature/football-ai-pro-3.10
+    paths:
+      - "app/main.py"
+      - "app/services/public_efl_history.py"
+      - "app/services/public_efl_import.py"
+      - "app/services/historical_dataset.py"
+      - "app/services/historical_repository.py"
+      - "app/services/league_model.py"
+      - "scripts/import_efl_championship_history.py"
+      - ".github/workflows/import-efl-championship-history.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: efl-championship-history-import-training
+  cancel-in-progress: false
+jobs:
+  import-and-train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Import cross-checked Championship archive and train
+        env:
+          FOOTBALL_AI_PRO_API: https://football-ai-pro-api.onrender.com
+          FAP_COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        run: python scripts/import_efl_championship_history.py
