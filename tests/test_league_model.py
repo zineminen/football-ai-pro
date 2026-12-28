@@ -490,7 +490,7 @@ def test_draw_validation_gate_can_assess_champion_when_challenger_is_not_enabled
                 "class_recall": {"home_win": 0.7, "draw": 0.08, "away_win": 0.4},
                 "confusion_matrix_true_by_predicted": {
                     "home_win": {"home_win": 300, "draw": 80, "away_win": 50},
-                    "draw": {"home_win": 50, "draw": 22, "away_win": 198},
+                    "draw": {"home_win": 50, "draw": 42, "away_win": 178},
                     "away_win": {"home_win": 50, "draw": 0, "away_win": 250},
                 },
             }
