@@ -44,6 +44,8 @@ with engine.begin() as connection:
         crawler_columns = {column["name"] for column in inspect(connection).get_columns("crawler_quarantine_records")}
         if "canonical_match_key" not in crawler_columns:
             connection.execute(text("ALTER TABLE crawler_quarantine_records ADD COLUMN canonical_match_key VARCHAR(320)"))
+        if "canonical_identity_checked" not in crawler_columns:
+            connection.execute(text("ALTER TABLE crawler_quarantine_records ADD COLUMN canonical_identity_checked BOOLEAN DEFAULT FALSE"))
         connection.execute(text(
             "CREATE INDEX IF NOT EXISTS ix_crawler_quarantine_records_canonical_match_key "
             "ON crawler_quarantine_records (league_key, canonical_match_key)"
