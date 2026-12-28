@@ -1306,7 +1306,7 @@ async def run_upcoming_refresh(x_collection_token: str | None = Header(default=N
     """Refresh confirmed upcoming fixtures only; keep historical backfill on its daily budget."""
     # This route is called by the GitHub upcoming-fixture workflow. Prefer its
     # dedicated token; retain the legacy token as a backward-compatible fallback.
-    expected_token = settings.fap_collection_token or settings.sportradar_test_token
+    expected_token = settings.fap_collection_token or settings.fap_collection_token or settings.sportradar_test_token
     if not expected_token:
         raise HTTPException(status_code=503, detail={"status": "not_configured"})
     if not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
@@ -1398,7 +1398,7 @@ def _persist_match_enrichment(match_id: int, source: str, payload: dict[str, Any
 @router.post("/v1/matches/{match_id}/data-enrichment/run")
 async def run_match_data_enrichment(match_id: int, x_collection_token: str | None = Header(default=None)):
     """Fetch season availability, match lineups and prematch odds independently for one verified fixture."""
-    expected_token = settings.sportradar_test_token
+    expected_token = settings.fap_collection_token or settings.sportradar_test_token
     if not expected_token:
         raise HTTPException(status_code=503, detail={"status": "not_configured", "message": "SPORTRADAR_TEST_TOKEN is not configured."})
     if not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
@@ -1593,7 +1593,7 @@ def _scope_missing_players_to_fixture(data: dict[str, Any], fixture: dict[str, A
 @router.post("/v1/providers/sportradar/enrichment/run")
 async def run_upcoming_match_enrichment(x_collection_token: str | None = Header(default=None)):
     """Quota-bounded injury/lineup enrichment: one rotating fixture per six-hour slot."""
-    expected_token = settings.sportradar_test_token
+    expected_token = settings.fap_collection_token or settings.sportradar_test_token
     if not expected_token:
         raise HTTPException(status_code=503, detail={"status": "not_configured", "message": "SPORTRADAR_TEST_TOKEN is not configured."})
     if not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
@@ -1999,7 +1999,7 @@ def _odds_snapshot_due(match_id: int, kickoff_utc: datetime, now: datetime | Non
 @router.post("/v1/providers/sportradar/odds-collection/run")
 async def run_scheduled_odds_collection(x_collection_token: str | None = Header(default=None)):
     """Collect only prematch odds for due fixtures; preserve quota for other verified data feeds."""
-    expected_token = settings.sportradar_test_token
+    expected_token = settings.fap_collection_token or settings.sportradar_test_token
     if not expected_token:
         raise HTTPException(status_code=503, detail={"status": "not_configured"})
     if not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
@@ -2160,7 +2160,7 @@ _collection_lock = asyncio.Lock()
 @router.post("/v1/providers/sportradar/auto-check/run")
 async def run_one_shot_collection(x_collection_token: str | None = Header(default=None)):
     """Run one authenticated, bounded collection pass inside the existing web service."""
-    expected_token = settings.sportradar_test_token
+    expected_token = settings.fap_collection_token or settings.sportradar_test_token
     if not expected_token:
         raise HTTPException(status_code=503, detail={
             "status": "not_configured",
