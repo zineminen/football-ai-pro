@@ -1,0 +1,97 @@
+name: a-league-walk-forward-diagnostics
+
+on:
+  workflow_run:
+    workflows:
+      - retrain-multimarket-models
+    types:
+      - completed
+    branches:
+      - feature/football-ai-pro-3.10
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Validate collection token
+        env:
+          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        shell: bash
+        run: |
+          if [ -z "$COLLECTION_TOKEN" ]; then
+            echo "::error::FAP_COLLECTION_TOKEN is not configured."
+            exit 1
+          fi
+
+      - name: Wait for deployed model diagnostics
+        shell: bash
+        run: |
+          for attempt in {1..18}; do
+            code=$(curl --silent --output status.json --write-out "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+            if [ "$code" = "200" ] && grep -q "fapro-softmax-1.3-kickoff-grouped" status.json; then
+              echo "Render API is responding with model status."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Render API did not become ready."
+          exit 1
+
+      - name: Wait for the active training lock, then retrain A-League
+        env:
+          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        shell: bash
+        run: |
+          for attempt in {1..36}; do
+            code=$(curl --silent --show-error --output a-league-diagnostics.json --write-out "%{http_code}" \
+              --connect-timeout 15 --max-time 240 \
+              --request POST \
+              --header "X-Collection-Token: $COLLECTION_TOKEN" \
+              --header "Accept: application/json" \
+              https://football-ai-pro-api.onrender.com/v1/models/retrain/A_LEAGUE_MEN || true)
+            echo "A-League diagnostic retrain attempt $attempt returned HTTP $code"
+            if [ "$code" = "200" ]; then
+              break
+            fi
+            if [ "$code" != "409" ]; then
+              cat a-league-diagnostics.json || true
+              exit 1
+            fi
+            echo "Another model training job owns the training lock; waiting 20 seconds."
+            sleep 20
+          done
+          if [ "$code" != "200" ]; then
+            cat a-league-diagnostics.json || true
+            echo "::error::Timed out waiting for the model training lock."
+            exit 1
+          fi
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path("a-league-diagnostics.json").read_text())
+          model = report.get("model") or {}
+          metrics = model.get("metrics") or report.get("metrics") or {}
+          wf = metrics.get("walk_forward_validation") or {}
+          print(json.dumps({
+              "status": report.get("status"),
+              "sample_count": model.get("sample_count", report.get("sample_count")),
+              "quality_status": metrics.get("quality_status"),
+              "walk_forward_validation": wf,
+          }, ensure_ascii=False, indent=2))
+          if report.get("status") != "trained" or not wf.get("fold_details"):
+              raise SystemExit("Training completed without per-fold diagnostics.")
+          PY
+
+      - name: Preserve fold diagnostics
+        uses: actions/upload-artifact@v4
+        with:
+          name: a-league-walk-forward-diagnostics
+          path: a-league-diagnostics.json
+          if-no-files-found: error
+          retention-days: 30
