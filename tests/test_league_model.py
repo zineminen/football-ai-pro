@@ -213,6 +213,10 @@ def test_walk_forward_validation_never_splits_shared_kickoff_groups():
     assert all(sum(item["predicted_class_counts"].values()) == item["validation_matches"] for item in metrics["fold_details"])
     assert all(sum(sum(row.values()) for row in item["confusion_matrix_true_by_predicted"].values()) == item["validation_matches"] for item in metrics["fold_details"])
     assert all(set(item["class_recall"]) == {"home_win", "draw", "away_win"} for item in metrics["fold_details"])
+    assert all(sum(bucket["matches"] for bucket in item["draw_probability_calibration_bins"]) == item["validation_matches"] for item in metrics["fold_details"])
+    assert all(len(item["draw_probability_calibration_bins"]) == 10 for item in metrics["fold_details"])
+    assert all(bucket["mean_predicted_draw_probability"] is None or 0 <= bucket["mean_predicted_draw_probability"] <= 1 for item in metrics["fold_details"] for bucket in item["draw_probability_calibration_bins"])
+    assert all(bucket["observed_draw_rate"] is None or 0 <= bucket["observed_draw_rate"] <= 1 for item in metrics["fold_details"] for bucket in item["draw_probability_calibration_bins"])
     class_diagnostics = metrics["class_diagnostics"]
     assert sum(class_diagnostics["validation_class_counts"].values()) == metrics["validation_matches"]
     assert sum(class_diagnostics["predicted_class_counts"].values()) == metrics["validation_matches"]
