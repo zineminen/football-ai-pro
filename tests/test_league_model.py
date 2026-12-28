@@ -339,7 +339,7 @@ def test_expanded_challenger_builds_only_pre_kickoff_features_and_serializable_s
     }.issubset(set(CHALLENGER_FEATURE_ORDER))
     # The first fixture has no prior team history; no future/current score can leak into it.
     assert rows[0][0] == [1.0] + [0.0] * 24
-    assert set(state) == {"team_ratings", "team_histories", "feature_order"}
+    assert set(state) == {"team_ratings", "team_histories", "pair_histories", "feature_order"}
     assert state["feature_order"] == CHALLENGER_FEATURE_ORDER
     assert all(len(history) <= 30 for history in state["team_histories"].values())
     db.close()
@@ -538,7 +538,7 @@ def test_binary_draw_probability_head_combines_without_breaking_probability_sum(
 
 def test_head_to_head_draw_features_only_use_prior_matches():
     from types import SimpleNamespace
-    from app.services.model_challenger import build_challenger_rows, CHALLENGER_FEATURE_ORDER
+    from app.services.model_challenger import build_challenger_rows, FEATURE_ORDER as CHALLENGER_FEATURE_ORDER
 
     records = [
         SimpleNamespace(id=i, home_team_id="A", away_team_id="B", home_score=1, away_score=1,
