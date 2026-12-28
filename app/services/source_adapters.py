@@ -240,7 +240,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             "provided_fields": {
                 "03_venue": ["venue_name", "venue_city", "venue_country", "venue_capacity"],
                 "04_referee": ["referee_id", "referee_name", "referee_country"],
-                "10_lineup": ["lineup_confirmed", "lineup_published_at", "formation", "starting_xi", "substitutes", "player_positions", "shirt_numbers", "captain", "absent_players", "injury_suspension_list"],
+                "10_lineup": ["lineup_confirmed", "lineup_published_at", "formation", "starting_xi", "substitutes", "player_positions", "shirt_numbers", "captain", "absent_players", "injury_suspension_list", "expected_starting_xi", "expected_lineup_status"],
                 "14_odds": ["european_1x2_odds", "asian_handicap_odds", "over_under_odds", "bookmaker", "multi_bookmaker_average"],
                 "15_market_movement": ["current_line", "current_water", "line_change_timestamp", "bookmaker_disagreement", "odds_volatility"],
                 "16_postmatch_team_stats": ["possession", "shots", "shots_on_target", "passes", "pass_completion_rate", "fouls", "corners", "offsides", "yellow_cards", "red_cards", "xg"],
@@ -1046,7 +1046,7 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
             "starting_xi": starting_xi or None, "substitutes": substitutes or None,
             "player_positions": player_positions or None, "shirt_numbers": shirt_numbers or None, "captain": captains or None,
             "absent_players": absent or None, "injury_suspension_list": absent or None,
-            "expected_starting_xi": expected_names or None,
+            "expected_starting_xi": expected_names or None, "expected_lineup_status": "provider_expected_not_official" if expected_names else None,
             "odds_update_utc": max((q.get("captured_at") for q in odds_quotes if q.get("captured_at")), default=None),
             "_odds_quotes": odds_quotes, "_market_quotes": raw_market_quotes,
             "_data_categories": list(source_config.get("data_categories") or []),
