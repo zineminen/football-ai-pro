@@ -80,21 +80,27 @@ def _source_refresh_due(db, league_key: str, source: dict[str, Any], now: dateti
     last = state.last_success_at
     if last.tzinfo is None:
         last = last.replace(tzinfo=timezone.utc)
-    if (now - last.astimezone(timezone.utc)).total_seconds() >= interval * 60:
-        return True, "refresh_interval_elapsed"
+    elapsed_minutes = (now - last.astimezone(timezone.utc)).total_seconds() / 60
     payloads = db.scalars(select(CrawlerRecord.payload).where(
         CrawlerRecord.league_key == league_key,
         CrawlerRecord.canonical_match_key.is_not(None),
         CrawlerRecord.status == "quarantined",
     )).all()
+    has_gaps = False
     required = source.get("required_fields") or []
     for payload in payloads:
         if payload.get("historical_only") is True:
             continue
-        if required and any(payload.get(field) in (None, "", [], {}) for field in required):
-            return True, "required_fields_missing"
-        if source_category_gaps(payload, source):
-            return True, "20_block_fields_missing"
+        if (required and any(payload.get(field) in (None, "", [], {}) for field in required)) or source_category_gaps(payload, source):
+            has_gaps = True
+            break
+    if has_gaps:
+        missing_retry = max(interval, int(source.get("missing_retry_interval_minutes", interval)))
+        if elapsed_minutes >= missing_retry:
+            return True, "missing_or_incomplete_fields_retry_due"
+        return False, "missing_fields_retry_backoff"
+    if elapsed_minutes >= interval:
+        return True, "refresh_interval_elapsed"
     return False, "fresh_and_complete"
 
 
@@ -589,8 +595,9 @@ async def collect_registered_sources(
                             db.delete(legacy)
                         else:
                             legacy.canonical_match_key = legacy_key
+                            legacy.payload = legacy.payload or {}
                             legacy.payload["_block_payloads"] = build_block_payloads(
-                                legacy.payload or {}, legacy.source_name, legacy.pulled_at or now_utc,
+                                legacy.payload, legacy.source_name, legacy.pulled_at or now_utc,
                                 legacy.status, "backfilled")
                     for row in rows:
                         row.setdefault("competition", key)
