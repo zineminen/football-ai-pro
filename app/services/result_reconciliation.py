@@ -7,10 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 FINAL_STATUSES = {"closed", "ended", "finished"}
-ALLOWED_LEAGUES = {
-    "EPL", "LALIGA", "SERIE_A", "BUNDESLIGA",
-    "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN",
-}
+ALLOWED_LEAGUES = {"EPL", "EFL_CHAMPIONSHIP"}
 
 
 def _parse_utc(value: Any) -> datetime | None:
@@ -30,6 +27,7 @@ def extract_official_results(
     season_id: str,
     schedule: dict[str, Any],
     *,
+    expected_competition_id: str | None = None,
     observed_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Accept only final, score-complete adult-league events with stable provider identities.
@@ -42,6 +40,13 @@ def extract_official_results(
         raise ValueError("Unsupported adult league.")
     if not isinstance(season_id, str) or not season_id.startswith("sr:season:"):
         raise ValueError("Invalid Sportradar season ID.")
+    if expected_competition_id is not None and (
+        not isinstance(expected_competition_id, str)
+        or not expected_competition_id.startswith("sr:competition:")
+    ):
+        raise ValueError("Invalid expected Sportradar competition ID.")
+    if isinstance(schedule, dict) and schedule.get("season_id") not in (None, season_id):
+        raise ValueError("Schedule season ID does not match the requested season.")
     rows = schedule.get("matches") if isinstance(schedule, dict) else None
     if not isinstance(rows, list):
         raise ValueError("Malformed schedule: matches must be a list.")
@@ -61,6 +66,15 @@ def extract_official_results(
     for row in rows:
         if not isinstance(row, dict):
             exclude("malformed_row")
+            continue
+        if expected_competition_id is None:
+            exclude("competition_identity_unverified")
+            continue
+        if row.get("competition_id") != expected_competition_id:
+            exclude("competition_id_mismatch_or_missing")
+            continue
+        if str(row.get("competition_gender") or "").strip().lower() != "men":
+            exclude("competition_not_verified_adult_men")
             continue
         status = str(row.get("status") or "").strip().lower()
         if status not in FINAL_STATUSES:
@@ -139,6 +153,8 @@ def extract_official_results(
                 "competitors": [home, away],
                 "coverage": row.get("coverage"),
                 "competition": row.get("competition"),
+                "competition_id": row.get("competition_id"),
+                "competition_gender": row.get("competition_gender"),
                 "provider_generated_at": schedule.get("generated_at"),
             },
         }
