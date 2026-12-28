@@ -32,7 +32,9 @@ DATA_BLOCKS: dict[str, dict[str, Any]] = {
         "avg_goals_for", "avg_goals_against", "home_away_form", "away_fatigue", "form_cycle"]},
     "07_team_technical_trends": {"name": "赛前球队技术趋势", "phase": "pre", "fields": [
         "rolling_possession", "shots", "shots_on_target", "pass_completion_rate",
-        "tackles", "interceptions", "fouls", "corners", "xg", "xga", "transition_efficiency"]},
+        "tackles", "interceptions", "fouls", "corners", "blocked_shots", "saves",
+        "crosses", "cross_completion_rate", "offsides", "yellow_cards", "red_cards",
+        "xg", "xga", "xgot", "xa", "big_chances", "box_shots", "box_touches", "transition_efficiency"]},
     "08_player_form": {"name": "赛前球员状态", "phase": "pre", "fields": [
         "player_last5_appearances", "player_last10_appearances", "starts", "minutes",
         "goals", "assists", "ratings", "shots", "passes", "tackles", "xg", "xa",
@@ -67,7 +69,9 @@ DATA_BLOCKS: dict[str, dict[str, Any]] = {
         "bookmaker_disagreement", "odds_volatility"]},
     "16_postmatch_team_stats": {"name": "赛后球队统计", "phase": "post", "fields": [
         "possession", "shots", "shots_on_target", "passes", "pass_completion_rate",
-        "fouls", "corners", "offsides", "yellow_cards", "red_cards", "xg", "xga"]},
+        "fouls", "corners", "offsides", "yellow_cards", "red_cards", "blocked_shots", "saves",
+        "crosses", "cross_completion_rate", "tackles", "interceptions", "xg", "xga", "xgot", "xa",
+        "big_chances", "box_shots", "box_touches"]},
     "17_postmatch_player_stats": {"name": "赛后球员统计", "phase": "post", "fields": [
         "player_rating", "minutes", "goals", "assists", "shots", "key_passes",
         "crosses", "tackles", "interceptions", "clearances", "blocks", "saves", "xg", "xa"]},
