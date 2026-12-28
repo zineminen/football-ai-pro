@@ -17,7 +17,7 @@ concurrency:
 jobs:
   retrain:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - name: Wait for latest Render API deployment
         shell: bash
@@ -57,9 +57,9 @@ jobs:
             fi
 
             trained=0
-            for attempt in {1..4}; do
+            for attempt in {1..8}; do
               code=$(curl -sS -o "league-$league.json" -w "%{http_code}" \
-                --connect-timeout 15 --max-time 180 \
+                --connect-timeout 15 --max-time 600 \
                 -X POST \
                 -H "X-Collection-Token: $COLLECTION_TOKEN" \
                 "https://football-ai-pro-api.onrender.com/v1/models/retrain/$league" || true)
@@ -75,7 +75,7 @@ jobs:
                   trained=1
                   break
                 fi
-                sleep 15
+                sleep 30
                 continue
               fi
               cat "league-$league.json" || true

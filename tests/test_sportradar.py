@@ -442,3 +442,17 @@ def test_prematch_daily_schedules_rejects_invalid_date_and_bounds_before_network
         asyncio.run(client.fetch_prematch_daily_schedules("2026-12-28", limit=51))
     with pytest.raises(ValueError):
         asyncio.run(client.fetch_prematch_daily_schedules("2026-12-28", start=-1))
+
+def test_sportradar_quota_ledger_reserves_globally_spaced_slots():
+    from datetime import datetime
+    from app.services.provider_quota import reserve_provider_request
+
+    first = reserve_provider_request("soccer/test-one", provider="sportradar", limit=900)
+    second = reserve_provider_request("oddscomparison/test-two", provider="sportradar", limit=900)
+
+    assert first["allowed"] is True
+    assert second["allowed"] is True
+    first_slot = datetime.fromisoformat(first["scheduled_at"])
+    second_slot = datetime.fromisoformat(second["scheduled_at"])
+    assert (second_slot - first_slot).total_seconds() >= 1.09
+    assert second["wait_seconds"] >= 1.0
