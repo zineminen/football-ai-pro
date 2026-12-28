@@ -39,7 +39,10 @@ def add_history(db, count=120, include_half_time=False):
             home_score=hs, away_score=aws, match_status="closed",
             source="Sportradar Soccer v4", evidence_status="official_confirmed",
             validation_status="accepted", quarantine_reasons=[],
-            record_fingerprint=f"{i:064x}", raw_record=({"half_time_home_score": max(0, hs - 1), "half_time_away_score": min(aws, max(0, hs - 1))} if include_half_time else {}),
+            record_fingerprint=f"{i:064x}", raw_record={
+                "source_competition_id": "sr:competition:17",
+                **({"half_time_home_score": max(0, hs - 1), "half_time_away_score": min(aws, max(0, hs - 1))} if include_half_time else {}),
+            },
             observed_at=start + timedelta(days=i),
         ))
     db.commit()
@@ -224,6 +227,18 @@ def test_training_blocks_when_verified_sample_is_too_small():
     assert result["status"] == "insufficient_verified_history"
     assert result["model_created"] is False
     assert get_league_model_status(db, "EPL")["model_ready"] is False
+    db.close()
+
+
+def test_training_excludes_legacy_rows_without_exact_whitelisted_competition_id():
+    db = make_db()
+    add_history(db, 120)
+    for record in db.query(HistoricalMatchRecord).all():
+        record.raw_record = {"source_competition_id": None}
+    db.commit()
+    result = train_league_model(db, "EPL")
+    assert result["status"] == "insufficient_verified_history"
+    assert result["sample_count"] == 0
     db.close()
 
 
