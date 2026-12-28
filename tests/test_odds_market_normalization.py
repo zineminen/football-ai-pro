@@ -136,3 +136,28 @@ def test_preserves_outcome_level_handicap_lines_from_sportradar_payloads():
         "handicap=-0.5|handicap=0.5",
         "handicap=-1.0|handicap=1.0",
     }
+
+
+def test_enforces_provider_2way_and_3way_market_cardinality():
+    markets = [
+        {"name": "3way", "books": [_book("Bad 3way", {"home": 2.0, "away": 2.0})]},
+        {"name": "2way", "books": [_book("Bad 2way", {"home": 2.0, "draw": 3.0, "away": 4.0})]},
+    ]
+
+    result = _summarize_prematch_markets(markets)
+
+    assert result["status"] == "unavailable"
+    assert result["market_count"] == 0
+
+
+def test_excludes_live_market_rows_from_prematch_consensus():
+    markets = [{
+        "name": "1x2",
+        "is_live": True,
+        "books": [_book("Live Book", {"home": 2.0, "draw": 3.0, "away": 4.0})],
+    }]
+
+    result = _summarize_prematch_markets(markets)
+
+    assert result["status"] == "unavailable"
+    assert result["market_count"] == 0
