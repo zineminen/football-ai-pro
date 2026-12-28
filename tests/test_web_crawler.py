@@ -578,6 +578,31 @@ def test_sportmonks_fixture_parser_maps_bookmakers_venue_referee_events_and_shot
     assert not row.get("shot_map")
 
 
+def test_sportmonks_expected_lineups_are_not_marked_as_confirmed():
+    import json
+    from datetime import datetime, timedelta, timezone
+    from app.services.source_adapters import parse_source_payload
+
+    kickoff = datetime.now(timezone.utc) + timedelta(days=2)
+    expected = [{"participant_id": 1, "player": {"data": {"name": "Expected Home"}}},
+                {"participant_id": 2, "player": {"data": {"name": "Expected Away"}}}]
+    fixture = {
+        "id": 9002, "starting_at_timestamp": int(kickoff.timestamp()),
+        "league": {"data": {"id": 8, "name": "Premier League"}},
+        "participants": {"data": [{"id": 1, "name": "Home FC", "meta": {"location": "home"}},
+                                   {"id": 2, "name": "Away FC", "meta": {"location": "away"}}]},
+        "expectedLineups": {"data": expected},
+    }
+    rows = parse_source_payload(json.dumps({"data": [fixture]}).encode("utf-8"), "application/json", "json",
+                                source_config={"record_kind": "sportmonks_fixture_odds",
+                                               "league_name": "Premier League", "league_aliases": ["Premier League"]},
+                                league_key="EPL")
+    assert len(rows) == 1
+    assert rows[0]["lineup_confirmed"] is False
+    assert rows[0]["expected_lineup_status"] == "provider_expected_not_official"
+    assert len(rows[0]["expected_starting_xi"]) == 2
+    assert "starting_xi" not in rows[0]
+
 def test_generic_market_validator_accepts_totals_and_btts_with_market_lines():
     from app.services.odds_math import validate_market_snapshot
 
