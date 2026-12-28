@@ -540,7 +540,7 @@ class SportradarClient:
         if not api_key or not api_key.strip():
             raise ProviderNotConfigured("SPORTRADAR_ODDS_API_KEY or SPORTRADAR_API_KEY is not configured.")
         endpoint = f"sports/{sport_id}/schedules/{date}/schedules"
-        self._reserve_quota(f"oddscomparison-prematch/{endpoint}")
+        await self._reserve_quota(f"oddscomparison-prematch/{endpoint}")
         url = f"https://api.sportradar.com/oddscomparison-prematch/{self.access_level}/v2/en/{endpoint}.json"
         try:
             async with httpx.AsyncClient(
