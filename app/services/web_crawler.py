@@ -1127,7 +1127,7 @@ async def collect_registered_sources(
                 "{past_week_iso}", (now_utc - timedelta(days=7)).date().isoformat()).replace(
                 "{week_ahead_iso}", (now_utc + timedelta(days=7)).date().isoformat()).replace(
                 "{season_year}", str(season_year))
-            result = {"source": name, "provider": str(source.get("provider") or name),
+            result = {"source": name, "provider": provider,
                       "format": fmt, "url": url, "status": "failed",
                       "rows_seen": 0, "stored": 0}
             with SessionLocal() as db:
