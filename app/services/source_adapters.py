@@ -347,6 +347,8 @@ def _parse_oddshistory_html(payload: bytes, source_config: dict[str, Any],
                 local_kickoff = local_kickoff.replace(year=year - 1)
         except ValueError:
             continue
+        if local_kickoff <= local_now:
+            continue
         teams = re.split(r"\s+v\s+", match_text, maxsplit=1, flags=re.I)
         if len(teams) != 2:
             continue
