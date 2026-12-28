@@ -21,6 +21,8 @@ from app.models_history import HistoricalMatchRecord
 from app.providers.base import ProviderNotConfigured
 from app.providers.sportradar import SportradarAPIError, SportradarClient
 from app.services.historical_repository import persist_historical_import
+from app.services.historical_dataset import validate_historical_batch
+from app.services.public_efl_history import collect_cross_checked_efl_history
 from app.services.result_reconciliation import extract_official_results
 
 router = APIRouter()
@@ -284,3 +286,45 @@ async def import_history_page(
         }) from None
     except ValueError as exc:
         raise HTTPException(status_code=409, detail={"status": "identity_verification_failed", "message": str(exc)}) from None
+
+
+
+@router.post("/v1/history/public-import/efl-championship")
+def import_public_efl_championship_history(
+    x_collection_token: str | None = Header(default=None),
+):
+    """Import adult EFL Championship results only after exact two-archive cross-checks."""
+    expected = settings.fap_collection_token
+    if not expected or not x_collection_token or not secrets.compare_digest(x_collection_token, expected):
+        raise HTTPException(status_code=401, detail={"status": "unauthorized"})
+    try:
+        records, report = collect_cross_checked_efl_history()
+        inserted = already_present = accepted = quarantined = 0
+        with SessionLocal() as db:
+            for start in range(0, len(records), 400):
+                outcomes = validate_historical_batch(records[start:start + 400])
+                accepted += sum(1 for item in outcomes if item.get("status") == "accepted")
+                quarantined += len(outcomes) - sum(1 for item in outcomes if item.get("status") == "accepted")
+                persisted = persist_historical_import(db, outcomes)
+                inserted += persisted["inserted"]
+                already_present += persisted["already_present"]
+        return {
+            "status": "imported",
+            "league_key": "EFL_CHAMPIONSHIP",
+            "dataset_key": "efl_championship",
+            "source": "seanelvidge/England-football-results+openfootball/england",
+            "cross_check_report": report,
+            "accepted": accepted,
+            "quarantined": quarantined,
+            "inserted": inserted,
+            "already_present": already_present,
+            "kickoff_precision": "date_only",
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail={
+            "status": "public_history_import_failed",
+            "error_type": type(exc).__name__,
+            "message": str(exc)[:500],
+        }) from None
