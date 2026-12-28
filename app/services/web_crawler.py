@@ -130,15 +130,19 @@ def _store_odds_quotes(db, league_key: str, match_key: str, row: dict[str, Any],
         line = quote.get("handicap_line")
         if not bookmaker or not isinstance(odds, dict):
             continue
-        captured_raw = quote.get("captured_at")
-        source_timestamp_present = bool(captured_raw)
-        captured = observed_at
-        if captured_raw:
+        raw_quote = dict(quote.get("raw") or {})
+        source_timestamp_raw = (quote.get("source_quote_timestamp") or raw_quote.get("source_quote_timestamp")
+                                or raw_quote.get("source_opening_timestamp") or quote.get("captured_at"))
+        source_timestamp = None
+        if source_timestamp_raw:
             try:
-                captured = datetime.fromisoformat(str(captured_raw).replace("Z", "+00:00"))
+                source_timestamp = datetime.fromisoformat(str(source_timestamp_raw).replace("Z", "+00:00"))
             except ValueError:
-                continue
-        source_age_minutes = max(0.0, (observed_at - captured).total_seconds() / 60.0)
+                source_timestamp = None
+        source_timestamp_present = source_timestamp is not None
+        captured = observed_at
+        source_age_minutes = (max(0.0, (observed_at - source_timestamp).total_seconds() / 60.0)
+                              if source_timestamp is not None else None)
         stage = classify_snapshot_stage(
             kickoff, captured,
             source_marks_opening=quote.get("source_marks_opening") is True,
@@ -184,11 +188,12 @@ def _store_odds_quotes(db, league_key: str, match_key: str, row: dict[str, Any],
             snapshot.quality_status = "accessible"
         else:
             snapshot.quality_status = "stale_source_timestamp"
-        snapshot.raw_payload = dict(quote.get("raw") or {})
+        snapshot.raw_payload = raw_quote
         snapshot.raw_payload.update({
-            "source_capture_timestamp": captured_raw,
+            "source_quote_timestamp": str(source_timestamp_raw) if source_timestamp_raw else None,
+            "crawler_captured_at": observed_at.isoformat(),
             "source_timestamp_present": source_timestamp_present,
-            "source_age_minutes": round(source_age_minutes, 2),
+            "source_age_minutes": round(source_age_minutes, 2) if source_age_minutes is not None else None,
         })
         stored += 1
     return stored
@@ -1375,6 +1380,28 @@ async def collect_registered_sources(
                                 for quote in row.get("_market_quotes") or []:
                                     if isinstance(quote, dict) and not quote.get("captured_at"):
                                         quote["captured_at"] = ref_payload.get("odds_update_utc")
+                        # Keep crawler capture time separate from the bookmaker/provider quote timestamp.
+                        for quote in row.get("_odds_quotes") or []:
+                            if not isinstance(quote, dict):
+                                continue
+                            raw_quote = quote.setdefault("raw", {})
+                            source_ts = (quote.get("source_quote_timestamp") or raw_quote.get("source_quote_timestamp")
+                                         or raw_quote.get("source_opening_timestamp") or quote.get("captured_at")
+                                         or row.get("odds_update_utc"))
+                            if source_ts:
+                                quote["source_quote_timestamp"] = str(source_ts)
+                                if quote.get("source_marks_opening") is True:
+                                    raw_quote.setdefault("source_opening_timestamp", str(source_ts))
+                                else:
+                                    raw_quote.setdefault("source_quote_timestamp", str(source_ts))
+                            quote["captured_at"] = now_utc.isoformat()
+                        for market_quote in row.get("_market_quotes") or []:
+                            if not isinstance(market_quote, dict):
+                                continue
+                            source_ts = market_quote.get("source_quote_timestamp") or market_quote.get("captured_at") or row.get("odds_update_utc")
+                            if source_ts:
+                                market_quote["source_quote_timestamp"] = str(source_ts)
+                            market_quote["captured_at"] = now_utc.isoformat()
                         record_source_url = str(row.get("_source_url") or url)
                         observed_categories = _observed_categories_for_row(row, source)
                         row["_data_categories"] = observed_categories
