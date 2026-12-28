@@ -330,3 +330,40 @@ def test_source_refresh_configuration_has_category_scope_and_long_refresh_for_hi
     assert "01_match_basics" in epl_sources["ESPN"]["data_categories"]
     assert epl_sources["ESPN"]["refresh_interval_minutes"] == 15
     assert epl_sources["football-data.co.uk"]["refresh_interval_minutes"] == 1440
+
+
+
+def test_block_projection_and_source_capability_gap_selection():
+    from datetime import datetime, timezone
+    from app.services.data_catalog import build_block_payloads, source_category_gaps
+
+    row = {
+        "match_id": "epl-1", "competition": "English Premier League",
+        "home_team": "Arsenal", "away_team": "Chelsea",
+        "kickoff_utc": "2026-12-30T19:30:00+00:00",
+        "match_status": "scheduled",
+    }
+    blocks = build_block_payloads(row, "ESPN", datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc))
+    row["_block_payloads"] = blocks
+    source = {
+        "data_categories": ["01_match_basics", "02_team_identity", "05_result_labels"],
+        "provided_fields": {
+            "01_match_basics": ["match_id", "competition_name", "kickoff_utc", "match_status"],
+            "02_team_identity": ["home_team_name_en", "away_team_name_en"],
+            "05_result_labels": ["full_time_score", "half_time_score"],
+        },
+    }
+    gaps = source_category_gaps(row, source)
+    assert not any(item["block"] in {"01_match_basics", "02_team_identity"} for item in gaps)
+    assert not any(item["block"] == "05_result_labels" for item in gaps)
+
+
+def test_postmatch_source_categories_are_not_requested_before_final_whistle():
+    from app.services.data_catalog import source_category_gaps
+
+    source = {
+        "data_categories": ["05_result_labels"],
+        "provided_fields": {"05_result_labels": ["full_time_score", "half_time_score"]},
+    }
+    row = {"match_status": "scheduled", "_block_payloads": {"05_result_labels": {}}}
+    assert source_category_gaps(row, source) == []
