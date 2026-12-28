@@ -393,6 +393,9 @@ async def collect_registered_sources(
                 result.update({"status": "parsed", "stored": inserted,
                                "identity_rejected": identity_rejected, "dry_run": dry_run})
                 total_stored += inserted
+            except httpx.HTTPStatusError as exc:
+                result["reason"] = f"HTTP_{exc.response.status_code}"
+                result["error_detail"] = (exc.response.text or "")[:200]
             except (httpx.HTTPError, UnicodeError, ValueError, TypeError) as exc:
                 result["reason"] = type(exc).__name__
             source_results.append(result)
