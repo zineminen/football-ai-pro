@@ -79,6 +79,8 @@ def _summarize(result: dict[str, Any]) -> dict[str, Any]:
             "brier_score": None,
             "log_loss": None,
             "draw_recall": None,
+            "draw_precision": None,
+            "draw_f1": None,
             "draw_top_picks": 0,
             "fold_count": len(folds),
         }
@@ -88,13 +90,25 @@ def _summarize(result: dict[str, Any]) -> dict[str, Any]:
     diagnostics = result.get("class_diagnostics", {})
     recall = diagnostics.get("class_recall", {})
     predicted = diagnostics.get("predicted_class_counts", {})
+    confusion = diagnostics.get("confusion_matrix_true_by_predicted", {})
+    draw_true_positives = int(confusion.get("draw", {}).get("draw", 0))
+    draw_predictions = int(predicted.get("draw", 0))
+    draw_precision = draw_true_positives / draw_predictions if draw_predictions else None
+    draw_recall = recall.get("draw")
+    draw_f1 = (
+        2 * draw_precision * draw_recall / (draw_precision + draw_recall)
+        if draw_precision is not None and draw_recall is not None
+        and draw_precision + draw_recall > 0 else None
+    )
     return {
         "validation_matches": n,
         "accuracy": weighted("model_accuracy"),
         "brier_score": result.get("model_brier_score"),
         "log_loss": weighted("model_log_loss"),
-        "draw_recall": recall.get("draw"),
-        "draw_top_picks": int(predicted.get("draw", 0)),
+        "draw_recall": draw_recall,
+        "draw_precision": draw_precision,
+        "draw_f1": draw_f1,
+        "draw_top_picks": draw_predictions,
         "fold_count": len(folds),
         "improved_folds_vs_prevalence": result.get("improved_folds"),
     }
