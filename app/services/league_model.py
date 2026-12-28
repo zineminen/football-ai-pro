@@ -19,8 +19,8 @@ from app.models_trained import LeagueModelArtifact
 
 MIN_TRAINING_MATCHES = 100
 MIN_TEAMS = 8
-MODEL_VERSION = "fapro-softmax-1.3-kickoff-grouped"
-FEATURE_COUNT = 4
+MODEL_VERSION = "fapro-softmax-1.4-draw-proximity"
+FEATURE_COUNT = 7
 CLASS_NAMES = ["home_win", "draw", "away_win"]
 MARGIN_CLASS_NAMES = ["away_3plus", "away_2", "away_1", "level", "home_1", "home_2", "home_3plus"]
 
@@ -30,6 +30,7 @@ def _sigmoid_expected(diff: float) -> float:
 
 
 def _features(home_id: str, away_id: str, ratings: dict[str, float], form: dict[str, list[tuple[int, int]]]) -> list[float]:
+    """Build pre-match features, including symmetric closeness signals for draws."""
     home_rating = ratings.get(home_id, 1500.0)
     away_rating = ratings.get(away_id, 1500.0)
     home_form = form.get(home_id, [])[-5:]
@@ -42,9 +43,23 @@ def _features(home_id: str, away_id: str, ratings: dict[str, float], form: dict[
         goal_diff = sum(g for _, g in rows) / len(rows)
         return points, goal_diff
 
+    elo_diff = (home_rating - away_rating) / 400.0
     hp, hg = summary(home_form)
     ap, ag = summary(away_form)
-    return [1.0, (home_rating - away_rating) / 400.0, (hp - ap) / 3.0, (hg - ag) / 3.0]
+    points_diff = (hp - ap) / 3.0
+    goal_diff = (hg - ag) / 3.0
+    # Draw probability can peak when teams are evenly matched. A linear
+    # difference alone cannot express this symmetric, non-linear relationship.
+    # Negative absolute differences are invariant to swapping the teams.
+    return [
+        1.0,
+        elo_diff,
+        points_diff,
+        goal_diff,
+        -abs(elo_diff),
+        -abs(points_diff),
+        -abs(goal_diff),
+    ]
 
 
 def _softmax(scores: list[float]) -> list[float]:
@@ -847,7 +862,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         "half_time_full_time_classes": ["home_home", "home_draw", "home_away", "draw_home", "draw_draw", "draw_away", "away_home", "away_draw", "away_away"],
         "goal_class_names": ["0", "1", "2", "3", "4+"],
         "total_goal_class_names": ["0", "1", "2", "3", "4", "5", "6+"],
-        "feature_order": ["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"],
+        "feature_order": ["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference", "elo_closeness", "recent_points_closeness", "recent_goal_difference_closeness"],
         "weights": weights,
         "team_ratings": ratings,
         "team_form": form,
