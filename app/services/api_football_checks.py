@@ -5,9 +5,12 @@ It does not claim that all seven competitions or every optional feed are covered
 """
 from __future__ import annotations
 
+import secrets
 import time
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
+
+from app.config import settings
 
 from app.providers.api_football import ApiFootballAPIError, ApiFootballClient
 from app.providers.base import ProviderNotConfigured
@@ -22,9 +25,13 @@ PROBE_SEASON = 2026
 
 @router.get("/v1/providers/api-football/coverage-check")
 @router.post("/v1/providers/api-football/coverage-check")
-async def api_football_coverage_check():
+async def api_football_coverage_check(x_collection_token: str | None = Header(default=None)):
     """Verify key + one exact league-season endpoint without spending seven calls."""
     global _last_check_at
+    expected_token = settings.sportradar_test_token
+    if not expected_token or not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
+        raise HTTPException(status_code=401, detail={"status": "unauthorized"})
+
     client = ApiFootballClient()
     if not client.status().configured:
         raise HTTPException(status_code=503, detail={
@@ -59,7 +66,7 @@ async def api_football_coverage_check():
         }) from None
     except ApiFootballAPIError as exc:
         code = 504 if exc.category == "timeout" else 429 if exc.category == "rate_limit" else 502
-        headers = {"Retry-After": str(exc.status_code)} if exc.category == "rate_limit" and exc.status_code else None
+        headers = {"Retry-After": "60"} if exc.category == "rate_limit" else None
         raise HTTPException(status_code=code, headers=headers, detail={
             "status": "failed",
             "category": exc.category,
