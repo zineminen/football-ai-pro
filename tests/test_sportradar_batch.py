@@ -989,21 +989,22 @@ def test_odds_competition_coverage_matches_exact_adult_league_ids_and_keeps_unkn
 def test_odds_schedule_filter_excludes_youth_and_unconfigured_competitions():
     import app.providers.sportradar_batch as automatic
 
+    adult = lambda age: {"gender": "male", "age_group": age}
     result = automatic._filter_odds_schedule_to_adult_competitions([
         {"sport_event_id": "sr:sport_event:1", "competition_id": "sr:competition:17",
-         "competitors": [{"age_group": None}, {"age_group": None}]},
+         "competitors": [adult("senior"), adult("senior")]},
         {"sport_event_id": "sr:sport_event:2", "competition_id": "sr:competition:17",
-         "competitors": [{"age_group": "U19"}]},
+         "competitors": [adult("U19"), adult("senior")]},
         {"sport_event_id": "sr:sport_event:3", "competition_id": "sr:competition:999",
-         "competitors": [{"age_group": None}]},
+         "competitors": [adult("senior"), adult("senior")]},
         {"sport_event_id": "sr:sport_event:4", "competition_id": "sr:competition:17",
-         "competitors": [{"age_group": "U16"}]},
+         "competitors": [adult("U16"), adult("senior")]},
         {"sport_event_id": "sr:sport_event:5", "competition_id": "sr:competition:17",
-         "competitors": [{"age_group": "senior"}]},
+         "competitors": [adult("senior"), adult("first team")]},
         {"sport_event_id": "sr:sport_event:6", "competition_id": "sr:competition:17",
-         "competitors": [{"age_group": "under-15"}]},
+         "competitors": [adult("under-15"), adult("senior")]},
         {"sport_event_id": "sr:sport_event:7", "competition_id": "sr:competition:17",
-         "competitors": [{"age_group": "youth"}]},
+         "competitors": [adult("youth"), adult("senior")]},
     ])
     assert result["eligible_count"] == 2
     assert {x["sport_event_id"] for x in result["eligible_events"]} == {
@@ -1011,16 +1012,23 @@ def test_odds_schedule_filter_excludes_youth_and_unconfigured_competitions():
     }
     assert result["excluded_count"] == 5
     assert result["unconfirmed_count"] == 0
-    assert "youth age groups excluded" in result["eligibility_policy"]
+    assert "both competitors must explicitly confirm adult age group" in result["eligibility_policy"]
 
 
-def test_odds_schedule_filter_holds_unknown_age_groups_out():
+def test_odds_schedule_filter_holds_missing_age_gender_and_unknown_age_out():
     import app.providers.sportradar_batch as automatic
 
     result = automatic._filter_odds_schedule_to_adult_competitions([
-        {"sport_event_id": "sr:sport_event:6", "competition_id": "sr:competition:17",
-         "competitors": [{"age_group": "academy"}]},
+        {"sport_event_id": "sr:sport_event:8", "competition_id": "sr:competition:17",
+         "competitors": [{"gender": "male", "age_group": None}, {"gender": "male", "age_group": "senior"}]},
+        {"sport_event_id": "sr:sport_event:9", "competition_id": "sr:competition:17",
+         "competitors": [{"gender": "male", "age_group": "academy"}, {"gender": "male", "age_group": "senior"}]},
+        {"sport_event_id": "sr:sport_event:10", "competition_id": "sr:competition:17",
+         "competitors": [{"gender": None, "age_group": "senior"}, {"gender": "male", "age_group": "senior"}]},
     ])
     assert result["eligible_count"] == 0
-    assert result["unconfirmed_count"] == 1
-    assert result["unconfirmed_events"][0]["reason"] == "unrecognized_age_group"
+    assert result["unconfirmed_count"] == 3
+    assert {x["reason"] for x in result["unconfirmed_events"]} == {
+        "adult_age_group_not_confirmed_for_both_competitors",
+        "mens_gender_not_confirmed_for_both_competitors",
+    }
