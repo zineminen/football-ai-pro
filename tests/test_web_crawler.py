@@ -299,11 +299,11 @@ def test_public_odds_quotes_are_parsed_only_when_source_mapping_is_explicit():
     from app.services.source_adapters import parse_source_payload
 
     payload = (
-        b'{"id":"event-1","date":"2026-12-30T19:30:00Z","team1":"Arsenal","team2":"Chelsea",'
+        b'{"events":[{"id":"event-1","date":"2026-12-30T19:30:00Z","team1":"Arsenal","team2":"Chelsea",'
         b'"odds":[{"bookmaker":"Book A","market_type":"european_1x2",'
         b'"decimal_odds":{"home":2.0,"draw":3.5,"away":4.0},"is_opening":true},'
         b'{"bookmaker":"Book B","market_type":"asian_handicap","handicap_line":"-0.5",'
-        b'"decimal_odds":{"home":1.91,"away":1.95}}]}'
+        b'"decimal_odds":{"home":1.91,"away":1.95}}]}]}'
     )
     rows = parse_source_payload(
         payload, "application/json", "json",
