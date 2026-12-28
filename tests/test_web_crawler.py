@@ -231,9 +231,10 @@ def test_odds_snapshots_are_due_only_at_opening_or_requested_kickoff_windows():
     from app.services.data_catalog import due_odds_snapshot
 
     now = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
-    assert due_odds_snapshot(now + timedelta(minutes=120), now) == "T-120"
-    assert due_odds_snapshot(now + timedelta(minutes=60), now) == "T-60"
-    assert due_odds_snapshot(now + timedelta(minutes=30), now) == "T-30"
+    assert due_odds_snapshot(now + timedelta(minutes=1440), now) == "T-24H"
+    assert due_odds_snapshot(now + timedelta(minutes=360), now) == "T-6H"
+    assert due_odds_snapshot(now + timedelta(minutes=60), now) == "T-1H"
+    assert due_odds_snapshot(now + timedelta(minutes=30), now) == "T-30M"
     assert due_odds_snapshot(now + timedelta(minutes=90), now) is None
 
 
@@ -279,9 +280,11 @@ def test_odds_snapshot_stage_requires_source_confirmed_opening_or_t_minus_window
     from app.services.odds_math import classify_snapshot_stage
 
     kickoff = datetime(2026, 12, 29, 15, 0, tzinfo=timezone.utc)
-    assert classify_snapshot_stage(kickoff, kickoff - timedelta(hours=2)) == "T-120"
-    assert classify_snapshot_stage(kickoff, kickoff - timedelta(hours=1)) == "T-60"
-    assert classify_snapshot_stage(kickoff, kickoff - timedelta(minutes=30)) == "T-30"
+    assert classify_snapshot_stage(kickoff, kickoff - timedelta(days=1)) == "T-24H"
+    assert classify_snapshot_stage(kickoff, kickoff - timedelta(hours=6)) == "T-6H"
+    assert classify_snapshot_stage(kickoff, kickoff - timedelta(hours=1)) == "T-1H"
+    assert classify_snapshot_stage(kickoff, kickoff - timedelta(minutes=30)) == "T-30M"
+    assert classify_snapshot_stage(kickoff, kickoff - timedelta(hours=2)) == "latest_pre_match"
     assert classify_snapshot_stage(kickoff, kickoff - timedelta(days=2), source_marks_opening=True) == "opening"
     assert classify_snapshot_stage(kickoff, kickoff + timedelta(minutes=1)) is None
 
@@ -475,3 +478,78 @@ def test_espn_event_feed_extracts_venue_and_referee_when_published():
     assert rows[0]["venue_capacity"] == 60704
     assert rows[0]["referee_name"] == "Referee Example"
     assert rows[0]["referee_country"] == "England"
+
+
+def test_open_matchday_odds_csv_preserves_multiple_bookmakers_and_opening_prices():
+    from app.services.source_adapters import parse_source_payload
+
+    payload = (
+        b"match_id,event_id,bookmaker,home,draw,away,home_open,draw_open,away_open\\n"
+        b"m1,e1,Book A,2.0,3.5,4.0,2.1,3.4,4.1\\n"
+        b"m1,e1,Book B,2.05,3.4,3.9,2.0,3.6,4.2\\n"
+    )
+    rows = parse_source_payload(payload, "text/csv", "csv",
+                                source_config={"record_kind": "odds_1x2"}, league_key="EPL")
+    assert len(rows) == 2
+    assert {row["bookmaker"] for row in rows} == {"Book A", "Book B"}
+    assert all(len(row["_odds_quotes"]) == 2 for row in rows)
+    assert all(row["_odds_quotes"][0]["source_marks_opening"] is True for row in rows)
+    assert all(row["_odds_quotes"][1]["source_marks_opening"] is False for row in rows)
+
+
+def test_open_matchday_market_csv_groups_bookmaker_market_and_handicap_line():
+    from app.services.source_adapters import parse_source_payload
+
+    payload = (
+        b"match_id,event_id,bookmaker,market,scope,line,selection,selection_index,odds,odds_open\\n"
+        b"m1,e1,Book A,asian_handicap,full_time,-0.5,home,0,1.91,1.95\\n"
+        b"m1,e1,Book A,asian_handicap,full_time,-0.5,away,1,1.95,1.91\\n"
+        b"m1,e1,Book A,over_under,full_time,2.5,over,0,1.88,1.92\\n"
+        b"m1,e1,Book A,over_under,full_time,2.5,under,1,1.98,1.90\\n"
+        b"m1,e1,Book A,correct_score,full_time,,1-0,0,8.0,8.0\\n"
+    )
+    rows = parse_source_payload(payload, "text/csv", "csv",
+                                source_config={"record_kind": "odds_markets"}, league_key="EPL")
+    assert len(rows) == 2
+    assert {row["_odds_quotes"][0]["market_type"] for row in rows} == {"asian_handicap", "over_under"}
+    assert all(len(row["_odds_quotes"]) == 2 for row in rows)
+    assert all(row["_odds_quotes"][0]["source_marks_opening"] is True for row in rows)
+    assert all(row["_odds_quotes"][1]["source_marks_opening"] is False for row in rows)
+
+
+def test_generic_market_validator_accepts_totals_and_btts_with_market_lines():
+    from app.services.odds_math import validate_market_snapshot
+
+    totals = validate_market_snapshot("over_under", "2.5", {"over": 1.9, "under": 1.95}, True)
+    btts = validate_market_snapshot("both_teams_to_score", None, {"yes": 1.8, "no": 2.0}, True)
+    assert abs(sum(totals["no_vig_probabilities"].values()) - 1.0) < 1e-9
+    assert abs(sum(btts["no_vig_probabilities"].values()) - 1.0) < 1e-9
+
+
+def test_historical_postmatch_blocks_use_match_date_for_time_validity():
+    from app.services.web_crawler import audit_data_blocks
+
+    payload = {
+        "home_team": "Arsenal", "away_team": "Chelsea", "match_date": "2026-12-20",
+        "canonical_match_key": "EPL:2026-12-20:arsenal:chelsea",
+        "observed_at": "2026-12-29T12:00:00+00:00",
+    }
+    audit = audit_data_blocks(payload, {"16_postmatch_team_stats": {"shots": {"home": 10, "away": 8}}},
+                              [{"provider": "open-matchday", "data_categories": ["16_postmatch_team_stats"]}])
+    assert audit["16_postmatch_team_stats"]["time_valid"] is True
+    assert audit["16_postmatch_team_stats"]["data_origin"] == "source_observed"
+
+
+def test_derived_block_provenance_is_exposed_in_block_payloads():
+    from datetime import datetime, timezone
+    from app.services.data_catalog import build_block_payloads
+
+    row = {
+        "home_team": "Arsenal", "away_team": "Chelsea", "match_date": "2026-12-30",
+        "derived_team_form": {"last5_results": {"home": ["W", "D", "W"]}},
+        "derived_as_of_match_date": "2026-12-30",
+    }
+    blocks = build_block_payloads(row, pulled_at=datetime(2026, 12, 29, tzinfo=timezone.utc))
+    assert blocks["06_team_form"]["_data_origin"] == "derived"
+    assert blocks["06_team_form"]["_derived_as_of_match_date"] == "2026-12-30"
+
