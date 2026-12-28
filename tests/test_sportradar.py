@@ -116,6 +116,9 @@ def test_season_schedule_preserves_official_final_scores():
                     "sport_event": {
                         "id": "sr:sport_event:123",
                         "start_time": "2026-01-01T12:00:00Z",
+                        "sport_event_context": {"competition": {
+                            "id": "sr:competition:17", "name": "Premier League", "gender": "men",
+                        }},
                         "competitors": [
                             {"id": "sr:competitor:1", "name": "Home", "qualifier": "home"},
                             {"id": "sr:competitor:2", "name": "Away", "qualifier": "away"},
@@ -139,6 +142,8 @@ def test_season_schedule_preserves_official_final_scores():
     assert match["status"] == "closed"
     assert match["home_score"] == 2
     assert match["away_score"] == 1
+    assert match["competition_id"] == "sr:competition:17"
+    assert match["competition_gender"] == "men"
 
 
 def test_fetch_match_data_reads_summary_and_lineups_without_claiming_full_readiness():
