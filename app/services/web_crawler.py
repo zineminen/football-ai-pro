@@ -791,6 +791,11 @@ def audit_data_blocks(payload: dict[str, Any], blocks: dict[str, dict[str, Any]]
                 time_valid = bool(kickoff_dt and published_at < kickoff_dt)
             except ValueError:
                 time_valid = False
+        if block_key in {"06_team_form", "07_team_technical_trends", "08_player_form", "09_player_workload", "12_schedule_density", "13_table_pressure"}:
+            as_of_date = str(payload.get("derived_as_of_match_date") or "")[:10]
+            max_input_date = str(payload.get("derived_max_input_match_date") or "")[:10]
+            target_match_date = str(payload.get("match_date") or "")[:10]
+            time_valid = bool(as_of_date and max_input_date and target_match_date == as_of_date and max_input_date < as_of_date)
         numeric_issues = []
         def walk_numeric(field_name: str, value: Any):
             if isinstance(value, dict):
