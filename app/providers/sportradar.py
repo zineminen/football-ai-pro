@@ -129,8 +129,7 @@ def _summarize_prematch_markets(markets: list[dict[str, Any]]) -> dict[str, Any]
     and can process any competition returned for the exact event. Model training
     and prediction league isolation are enforced elsewhere.
     """
-    grouped: dict[tuple[str, str], dict[str, list[dict[str, float]]]] = {}
-    labels_by_group: dict[tuple[str, str], set[str]] = {}
+    grouped: dict[tuple[str, str, str], dict[str, list[dict[str, float]]]] = {}
     for market in markets:
         if not isinstance(market, dict):
             continue
@@ -139,7 +138,6 @@ def _summarize_prematch_markets(markets: list[dict[str, Any]]) -> dict[str, Any]
             market.get("specifiers") if market.get("specifiers") is not None
             else market.get("specifier")
         )
-        group_key = (market_name, market_specifier)
         books = market.get("books") if isinstance(market.get("books"), list) else []
         for book in books:
             if not isinstance(book, dict) or book.get("removed"):
@@ -149,6 +147,7 @@ def _summarize_prematch_markets(markets: list[dict[str, Any]]) -> dict[str, Any]
                 continue
             implied: dict[str, float] = {}
             duplicate_outcome = False
+            line_values: set[str] = set()
             outcomes = book.get("outcomes") if isinstance(book.get("outcomes"), list) else []
             for outcome in outcomes:
                 if not isinstance(outcome, dict) or outcome.get("removed"):
@@ -158,7 +157,14 @@ def _summarize_prematch_markets(markets: list[dict[str, Any]]) -> dict[str, Any]
                     outcome.get("specifiers") if outcome.get("specifiers") is not None
                     else outcome.get("specifier")
                 )
-                label = outcome_type + (f"|{outcome_specifier}" if outcome_specifier else "")
+                outcome_line_parts = []
+                for field in ("handicap", "total"):
+                    if outcome.get(field) is not None:
+                        outcome_line_parts.append(f"{field}={outcome[field]}")
+                        line_values.add(f"{field}={outcome[field]}")
+                if outcome_specifier:
+                    outcome_line_parts.append(outcome_specifier)
+                label = outcome_type + (f"|{'&'.join(outcome_line_parts)}" if outcome_line_parts else "")
                 try:
                     price = float(outcome.get("odds_decimal"))
                 except (TypeError, ValueError):
@@ -190,16 +196,18 @@ def _summarize_prematch_markets(markets: list[dict[str, Any]]) -> dict[str, Any]
             if total <= 0:
                 continue
             normalized = {key: value / total for key, value in implied.items()}
-            grouped.setdefault(group_key, {})[book_name] = normalized
-            labels_by_group.setdefault(group_key, set()).update(normalized)
+            outcome_line_key = "|".join(sorted(line_values))
+            group_key = (market_name, market_specifier, outcome_line_key)
+            grouped.setdefault(group_key, {}).setdefault(book_name, []).append(normalized)
 
     reports: list[dict[str, Any]] = []
-    for (market_name, market_specifier), books in sorted(grouped.items()):
+    for (market_name, market_specifier, outcome_line_key), books in sorted(grouped.items()):
         # Compare only books quoting the exact same outcome set.
         signatures: dict[tuple[str, ...], list[dict[str, float]]] = {}
-        for probabilities in books.values():
-            signature = tuple(sorted(probabilities))
-            signatures.setdefault(signature, []).append(probabilities)
+        for quote_rows in books.values():
+            for probabilities in quote_rows:
+                signature = tuple(sorted(probabilities))
+                signatures.setdefault(signature, []).append(probabilities)
         if not signatures:
             continue
         signature, rows = max(signatures.items(), key=lambda item: len(item[1]))
@@ -211,6 +219,7 @@ def _summarize_prematch_markets(markets: list[dict[str, Any]]) -> dict[str, Any]
         reports.append({
             "market_name": market_name,
             "market_specifier": market_specifier,
+            "outcome_line_key": outcome_line_key,
             "status": "calculated",
             "bookmaker_count": len(rows),
             "outcome_keys": list(signature),
