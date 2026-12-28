@@ -1,4 +1,5 @@
 # Trigger multi-market retraining workflow after queue recovery.
+import asyncio
 import time
 import os
 import secrets
@@ -28,7 +29,7 @@ from app.providers.sportradar_batch import router as sportradar_batch_router
 from app.services.odds_fusion_experiment import router as odds_fusion_experiment_router
 from app.services.result_reconciliation import extract_official_results
 from app.services.public_efl_import import router as public_efl_import_router
-from app.services.web_crawler import router as web_crawler_router
+from app.services.web_crawler import router as web_crawler_router, collect_registered_sources
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,54 @@ app = FastAPI(title="Football AI Pro", version="3.10.0")
 app.include_router(odds_fusion_experiment_router)
 app.include_router(public_efl_import_router)
 app.include_router(web_crawler_router)
+
+
+# Run the registered public-source crawler inside the existing API service.
+# The league allowlist is intentionally fixed to the eight enabled adult men's targets.
+COLLECTION_LEAGUES = (
+    "EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A",
+    "BUNDESLIGA", "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN",
+)
+COLLECTION_INTERVAL_SECONDS = 300
+
+
+async def _registered_collection_loop():
+    while True:
+        if not settings.fap_collection_token:
+            logger.error("public crawler not started: FAP_COLLECTION_TOKEN is not configured")
+            return
+        for league_key in COLLECTION_LEAGUES:
+            try:
+                result = await collect_registered_sources(
+                    league_key, dry_run=False,
+                    x_collection_token=settings.fap_collection_token,
+                )
+                logger.info(
+                    "public crawler league=%s status=%s sources=%s rows=%s odds=%s",
+                    league_key, result.get("status"), result.get("sources_attempted"),
+                    result.get("rows_seen"),
+                    sum(int(item.get("odds_snapshots_stored", 0) or 0)
+                        for item in result.get("source_results", [])),
+                )
+            except Exception:
+                logger.exception("public crawler failed for league=%s", league_key)
+        await asyncio.sleep(COLLECTION_INTERVAL_SECONDS)
+
+
+@app.on_event("startup")
+async def start_registered_collection():
+    app.state.registered_collection_task = asyncio.create_task(_registered_collection_loop())
+
+
+@app.on_event("shutdown")
+async def stop_registered_collection():
+    task = getattr(app.state, "registered_collection_task", None)
+    if task is not None:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 _last_sportradar_test_at = 0.0
 _last_sportradar_coverage_at = 0.0
 _last_sportradar_seasons_at = 0.0
