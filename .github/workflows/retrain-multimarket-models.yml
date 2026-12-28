@@ -1,0 +1,158 @@
+name: retrain-multimarket-models
+on:
+  push:
+    branches:
+      - feature/football-ai-pro-3.10
+    paths:
+      - "app/services/league_model.py"
+      - "app/main.py"
+      - ".github/workflows/retrain-multimarket-models.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: football-ai-pro-multimarket-retraining
+  cancel-in-progress: true
+jobs:
+  retrain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Wait for latest Render API deployment
+        shell: bash
+        run: |
+          expected_revision="fapro-3.10-multimarket-r16"
+          expected_commit="$GITHUB_SHA"
+          for attempt in {1..32}; do
+            code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+            echo "Retraining route HTTP: $code"
+            cat readiness.json || true
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("deployment_revision") == sys.argv[1] and d.get("deployment_commit") == sys.argv[2] else 1)' "$expected_revision" "$expected_commit"; then
+              echo "Verified deployed revision: $expected_revision commit: $expected_commit"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "Render API did not expose the expected deployment revision: $expected_revision"
+          exit 1
+      - name: Retrain all league models without provider API calls
+        env:
+          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        shell: bash
+        run: |
+          if [ -z "$COLLECTION_TOKEN" ]; then
+            echo "Missing GitHub Actions secret FAP_COLLECTION_TOKEN."
+            exit 1
+          fi
+          job_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          export JOB_STARTED_AT="$job_started_at"
+          echo "Require every league artifact to be freshly trained after: $JOB_STARTED_AT"
+          for league in EPL LALIGA SERIE_A BUNDESLIGA LIGUE_1 J_LEAGUE A_LEAGUE_MEN; do
+            echo "Checking model freshness for: $league"
+            status_code=$(curl -sS -o current-status.json -w "%{http_code}" --connect-timeout 10 --max-time 30 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+            if [ "$status_code" = "200" ] && python -c 'import json,sys,os,datetime; d=json.load(open("current-status.json")); m=(d.get("models") or {}).get(sys.argv[1],{}); t=m.get("trained_at"); fresh=bool(t and datetime.datetime.fromisoformat(t.replace("Z","+00:00")) >= datetime.datetime.fromisoformat(os.environ["JOB_STARTED_AT"].replace("Z","+00:00"))); sys.exit(0 if m.get("model_ready") is True and (m.get("metrics") or {}).get("training_epochs") == 350 and fresh else 1)' "$league"; then
+              echo "Skipping $league: already freshly trained after this workflow started."
+              continue
+            fi
+
+            trained=0
+            for attempt in {1..4}; do
+              code=$(curl -sS -o "league-$league.json" -w "%{http_code}" \
+                --connect-timeout 15 --max-time 180 \
+                -X POST \
+                -H "X-Collection-Token: $COLLECTION_TOKEN" \
+                "https://football-ai-pro-api.onrender.com/v1/models/retrain/$league" || true)
+              echo "League $league attempt $attempt HTTP status: $code"
+              if [ "$code" = "200" ] && python -c 'import json,sys,os,datetime; d=json.load(open(sys.argv[1])); m=d.get("model",{}); t=m.get("trained_at"); fresh=bool(t and datetime.datetime.fromisoformat(t.replace("Z","+00:00")) >= datetime.datetime.fromisoformat(os.environ["JOB_STARTED_AT"].replace("Z","+00:00"))); sys.exit(0 if d.get("status") == "trained" and m.get("model_ready") is True and (m.get("metrics") or {}).get("training_epochs") == 350 and fresh else 1)' "league-$league.json"; then
+                trained=1
+                break
+              fi
+              if [ "$code" = "409" ] || [ "$code" = "502" ] || [ "$code" = "503" ] || [ "$code" = "504" ] || [ "$code" = "000" ]; then
+                status_code=$(curl -sS -o current-status.json -w "%{http_code}" --connect-timeout 10 --max-time 30 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+                if [ "$status_code" = "200" ] && python -c 'import json,sys,os,datetime; d=json.load(open("current-status.json")); m=(d.get("models") or {}).get(sys.argv[1],{}); t=m.get("trained_at"); fresh=bool(t and datetime.datetime.fromisoformat(t.replace("Z","+00:00")) >= datetime.datetime.fromisoformat(os.environ["JOB_STARTED_AT"].replace("Z","+00:00"))); sys.exit(0 if m.get("model_ready") is True and (m.get("metrics") or {}).get("training_epochs") == 350 and fresh else 1)' "$league"; then
+                  echo "$league was committed with a fresh timestamp despite a transient HTTP response."
+                  trained=1
+                  break
+                fi
+                sleep 15
+                continue
+              fi
+              cat "league-$league.json" || true
+              echo "League $league training did not complete successfully."
+              exit 1
+            done
+            if [ "$trained" != "1" ]; then
+              echo "League $league did not finish after retries."
+              exit 1
+            fi
+          done
+
+          code=$(curl -sS -o status.json -w "%{http_code}" --connect-timeout 10 --max-time 30 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+          echo "Final model status HTTP: $code"
+          if [ "$code" != "200" ]; then cat status.json || true; exit 1; fi
+          if python - <<'PY'
+          import json, sys, os, datetime
+          try:
+              data = json.load(open("status.json"))
+              models = data.get("models") or {}
+              started = datetime.datetime.fromisoformat(__import__("os").environ["JOB_STARTED_AT"].replace("Z", "+00:00"))
+              all_current = len(models) == data.get("total_leagues") and all(
+                  isinstance(item, dict)
+                  and item.get("model_ready") is True
+                  and (item.get("metrics") or {}).get("training_epochs") == 350
+                  and item.get("trained_at") is not None
+                  and datetime.datetime.fromisoformat(item["trained_at"].replace("Z", "+00:00")) >= started
+                  for item in models.values()
+              )
+              quality_ready = int(data.get("quality_ready_leagues") or 0)
+              market_quality_ready = int(data.get("market_quality_ready_leagues") or 0)
+              training_errors = data.get("training_errors") or []
+              # A league that fails walk-forward validation remains blocked by the
+              # API's per-league prediction gate. Do not prevent validated leagues
+              # from refreshing just because another league (currently A-League Men)
+              # is not yet proven better than its baseline.
+              passed = (
+                  data.get("status") in {"completed", "partial"}
+                  and quality_ready >= 1
+                  and market_quality_ready >= 1
+                  and not training_errors
+                  and all_current
+              )
+              print(
+                  "fresh_artifacts=", len(models),
+                  "quality_ready_leagues=", quality_ready,
+                  "market_quality_ready_leagues=", market_quality_ready,
+                  "training_errors=", len(training_errors),
+              )
+              sys.exit(0 if passed else 1)
+          except Exception as exc:
+              print(f"Invalid retraining report: {exc}")
+              sys.exit(1)
+          PY
+          then
+            echo "Fresh model artifacts verified; refreshing fixtures for leagues that pass the live quality gate."
+          else
+            echo "Training artifacts are stale, training failed, or no league passed quality checks."
+            exit 1
+          fi
+      - name: Refresh upcoming predictions after successful retraining
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          code=$(curl -sS -o dispatch.json -w "%{http_code}" \
+            --connect-timeout 10 --max-time 30 \
+            -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/repos/zineminen/football-ai-pro/actions/workflows/upcoming-fixture-refresh.yml/dispatches \
+            -d '{"ref":"feature/football-ai-pro-3.10"}')
+          echo "Upcoming prediction refresh dispatch HTTP status: $code"
+          if [ "$code" != "204" ]; then
+            cat dispatch.json || true
+            echo "Failed to queue upcoming prediction refresh after model retraining."
+            exit 1
+          fi
+          echo "Queued upcoming-fixture-refresh.yml; the API will enforce each league and market quality gate."
