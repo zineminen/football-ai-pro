@@ -78,7 +78,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             feeds.append({
                 "name": "ESPN",
                 "provider": "espn",
-                "url": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/scoreboard?dates={{today}}-{{week_ahead}}&limit=500",
+                "url": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/scoreboard",
                 "format": "json",
                 "timezone": tz,
                 "competition_scope": "adult_men_first_team",
@@ -88,10 +88,12 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             feeds.append({
                 "name": "football-data.co.uk",
                 "provider": "football-data.co.uk",
-                "url": f"https://www.football-data.co.uk/mmz4281/2627/{fd_code}.csv",
+                "url": f"https://football-data.co.uk/mmz4281/2526/{fd_code}.csv",
                 "format": "csv",
                 "timezone": tz,
                 "competition_scope": "adult_men_first_team",
+                "historical_only": True,
+                "season_code": "2526",
                 "date_field": "Date",
                 "time_field": "Time",
                 "home_field": "HomeTeam",
@@ -282,7 +284,10 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
             if not finished:
                 home_score, away_score = None, None
         row["match_status"] = "finished" if finished else "scheduled"
-        row["feature_scope"] = "outcome_label_only"
+        row["feature_scope"] = "historical_label_only" if source_config.get("historical_only") else "outcome_label_only"
+        if source_config.get("historical_only"):
+            row["historical_only"] = True
+            row["season"] = source_config.get("season_code")
         row["result_label"] = {
             "home_score": int(home_score) if finished else None,
             "away_score": int(away_score) if finished else None,
@@ -290,7 +295,8 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
             "half_away_score": int(half_away) if half_away not in (None, "") else None,
         }
         if league_key and date_value and home and away:
-            row["source_record_id"] = str(record.get("id") or f"{league_key}:{date_value}:{home}:{away}")
+            season_part = f":{source_config.get('season_code')}" if source_config.get("season_code") else ""
+            row["source_record_id"] = str(record.get("id") or f"{league_key}{season_part}:{date_value}:{home}:{away}")
             row["match_id"] = row["source_record_id"]
         if record.get("source"):
             row["_upstream_source"] = str(record.get("source"))
