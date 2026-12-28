@@ -798,7 +798,9 @@ def audit_data_blocks(payload: dict[str, Any], blocks: dict[str, dict[str, Any]]
             time_valid = bool(as_of_date and max_input_date and target_match_date == as_of_date and max_input_date < as_of_date)
         if payload.get("historical_only"):
             has_block_data = any(block.get(field) not in (None, "", [], {}) for field in spec["fields"])
-            if block_key == "16_postmatch_team_stats" and payload.get("match_status") == "finished":
+            if block_key == "05_result_labels" and payload.get("match_status") == "finished":
+                time_valid = bool(payload.get("result_label")) and has_block_data
+            elif block_key == "16_postmatch_team_stats" and payload.get("match_status") == "finished":
                 time_valid = has_block_data
             elif block_key == "17_postmatch_player_stats" and payload.get("match_status") == "player_detail":
                 time_valid = has_block_data
