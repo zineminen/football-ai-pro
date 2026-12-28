@@ -365,6 +365,273 @@ def validate_record(league_key: str, row: dict[str, Any], source_url: str, sourc
     return score, reasons
 
 
+
+def _date_key(value: Any) -> str | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).date().isoformat()
+    except (TypeError, ValueError):
+        try:
+            return str(value)[:10]
+        except Exception:
+            return None
+
+
+def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict[str, Any]]) -> dict[str, Any]:
+    """Derive pre-match features only from same-league records dated strictly before the fixture."""
+    target_date = _date_key(target.get("match_date") or target.get("kickoff_utc"))
+    if not target_date:
+        return {}
+    teams = {"home": target.get("home_team"), "away": target.get("away_team")}
+    prior = []
+    for payload in league_payloads:
+        match_date = _date_key(payload.get("match_date") or payload.get("kickoff_utc"))
+        labels = payload.get("result_label") if isinstance(payload.get("result_label"), dict) else {}
+        if (match_date and match_date < target_date
+                and str(payload.get("match_status", "")).lower() in {"finished", "closed", "ended"}
+                and labels.get("home_score") is not None and labels.get("away_score") is not None):
+            prior.append((match_date, payload))
+    prior.sort(key=lambda item: item[0], reverse=True)
+
+    team_entries: dict[str, list[dict[str, Any]]] = {side: [] for side in teams}
+    standings: dict[str, dict[str, float]] = {}
+    for match_date, payload in prior:
+        labels = payload.get("result_label") or {}
+        home_name, away_name = payload.get("home_team"), payload.get("away_team")
+        hs, aws = labels.get("home_score"), labels.get("away_score")
+        if hs is None or aws is None:
+            continue
+        for side, team_name, gf, ga, is_home in (
+            ("home", home_name, hs, aws, True), ("away", away_name, aws, hs, False)
+        ):
+            if not team_name:
+                continue
+            entry = {
+                "date": match_date, "goals_for": gf, "goals_against": ga,
+                "points": 3 if gf > ga else 1 if gf == ga else 0,
+                "result": "W" if gf > ga else "D" if gf == ga else "L",
+                "is_home": is_home,
+                "stats": payload.get("postmatch_team_stats") or {},
+            }
+            for target_side, target_team in teams.items():
+                if target_team and _identity_team(team_name) == _identity_team(target_team):
+                    team_entries[target_side].append(entry)
+            row = standings.setdefault(_identity_team(team_name), {
+                "team": team_name, "points": 0, "played": 0, "gf": 0, "ga": 0,
+            })
+            row["points"] += entry["points"]
+            row["played"] += 1
+            row["gf"] += gf
+            row["ga"] += ga
+
+    derived_form: dict[str, Any] = {}
+    derived_technical: dict[str, Any] = {}
+    derived_schedule: dict[str, Any] = {}
+    derived_pressure: dict[str, Any] = {}
+    derived_workload: dict[str, Any] = {}
+    derived_player_form: dict[str, Any] = {}
+
+    for side, team_name in teams.items():
+        entries = team_entries[side]
+        last5, last10 = entries[:5], entries[:10]
+        if entries:
+            derived_form.setdefault("last5_results", {})[side] = [x["result"] for x in last5]
+            derived_form.setdefault("last10_results", {})[side] = [x["result"] for x in last10]
+            derived_form.setdefault("goals_for", {})[side] = sum(x["goals_for"] for x in last5)
+            derived_form.setdefault("goals_against", {})[side] = sum(x["goals_against"] for x in last5)
+            derived_form.setdefault("points", {})[side] = sum(x["points"] for x in last5)
+            derived_form.setdefault("avg_goals_for", {})[side] = round(sum(x["goals_for"] for x in last5) / len(last5), 3)
+            derived_form.setdefault("avg_goals_against", {})[side] = round(sum(x["goals_against"] for x in last5) / len(last5), 3)
+            derived_form.setdefault("home_away_form", {})[side] = [x["result"] for x in last10 if x["is_home"] == (side == "home")]
+            derived_form.setdefault("form_cycle", {})[side] = [x["result"] for x in last5]
+
+        if not team_name:
+            continue
+        date_deltas = []
+        for entry in entries:
+            delta = (datetime.fromisoformat(target_date) - datetime.fromisoformat(entry["date"])).days
+            date_deltas.append((delta, entry))
+        for window in (7, 14, 30):
+            derived_schedule.setdefault(f"matches_{window}d", {})[side] = sum(1 for delta, _ in date_deltas if 0 <= delta <= window)
+        if entries:
+            derived_schedule.setdefault("previous_match_time", {})[side] = entries[0]["date"]
+            consecutive_away = 0
+            for entry in entries:
+                if entry["is_home"]:
+                    break
+                consecutive_away += 1
+            derived_schedule.setdefault("consecutive_away_matches", {})[side] = consecutive_away
+            if side == "away":
+                derived_form["away_fatigue"] = {
+                    "matches_last_7d": sum(1 for delta, _ in date_deltas if 0 <= delta <= 7),
+                    "days_since_last_match": date_deltas[0][0] if date_deltas else None,
+                }
+
+        metric_map = {
+            "shots": "shots", "shots_on_target": "shots_on_target",
+            "fouls": "fouls", "corners": "corners", "possession": "possession",
+            "pass_completion_rate": "pass_completion_rate", "xg": "xg",
+        }
+        for target_field, source_field in metric_map.items():
+            values = []
+            for entry in last5:
+                pair = (entry.get("stats") or {}).get(source_field)
+                if isinstance(pair, dict):
+                    value = pair.get("home" if entry["is_home"] else "away")
+                    if value is not None:
+                        values.append(float(value))
+            if values:
+                derived_technical.setdefault(target_field, {})[side] = round(sum(values) / len(values), 3)
+        xga_values = []
+        for entry in last5:
+            pair = (entry.get("stats") or {}).get("xg")
+            if isinstance(pair, dict):
+                value = pair.get("away" if entry["is_home"] else "home")
+                if value is not None:
+                    xga_values.append(float(value))
+        if xga_values:
+            derived_technical.setdefault("xga", {})[side] = round(sum(xga_values) / len(xga_values), 3)
+
+    # League table is rebuilt only from final scores dated before the target fixture.
+    ranked = sorted(standings.values(), key=lambda x: (-x["points"], -(x["gf"] - x["ga"]), -x["gf"], str(x["team"])))
+    for side, team_name in teams.items():
+        if not team_name:
+            continue
+        index = next((i for i, item in enumerate(ranked) if _identity_team(item["team"]) == _identity_team(team_name)), None)
+        if index is not None:
+            item = ranked[index]
+            derived_pressure.setdefault("pre_match_rank", {})[side] = index + 1
+            derived_pressure.setdefault("pre_match_points", {})[side] = int(item["points"])
+            if index > 0:
+                derived_pressure.setdefault("gap_to_team_above", {})[side] = int(ranked[index - 1]["points"] - item["points"])
+
+    # Player workload and form use only player box scores from prior match dates.
+    player_history: dict[str, dict[str, list[tuple[str, dict[str, Any]]]]] = {side: {} for side in teams}
+    for match_date, payload in prior:
+        players = payload.get("postmatch_player_stats") if isinstance(payload.get("postmatch_player_stats"), list) else []
+        for player in players:
+            player_team = player.get("team")
+            if not player_team:
+                continue
+            for side, target_team in teams.items():
+                if target_team and _identity_team(player_team) == _identity_team(target_team):
+                    pid = str(player.get("player_id") or player.get("name") or "")
+                    if pid:
+                        player_history[side].setdefault(pid, []).append((match_date, player))
+    for side, players_by_id in player_history.items():
+        workload_rows, form_rows = [], []
+        for pid, appearances in players_by_id.items():
+            appearances.sort(key=lambda x: x[0], reverse=True)
+            last30 = [(d, p) for d, p in appearances
+                      if 0 <= (datetime.fromisoformat(target_date) - datetime.fromisoformat(d)).days <= 30]
+            last14 = [(d, p) for d, p in last30
+                      if (datetime.fromisoformat(target_date) - datetime.fromisoformat(d)).days <= 14]
+            last7 = [(d, p) for d, p in last30
+                     if (datetime.fromisoformat(target_date) - datetime.fromisoformat(d)).days <= 7]
+            latest_date = appearances[0][0]
+            rest_days = (datetime.fromisoformat(target_date) - datetime.fromisoformat(latest_date)).days
+            consecutive_starts = 0
+            for _, player in appearances:
+                if player.get("starter") is not True:
+                    break
+                consecutive_starts += 1
+            workload_rows.append({
+                "player_id": pid, "appearances_7d": len(last7), "appearances_14d": len(last14),
+                "appearances_30d": len(last30),
+                "minutes_7d": sum(int(p.get("minutes") or 0) for _, p in last7),
+                "minutes_14d": sum(int(p.get("minutes") or 0) for _, p in last14),
+                "minutes_30d": sum(int(p.get("minutes") or 0) for _, p in last30),
+                "rest_days": rest_days, "consecutive_starts": consecutive_starts,
+            })
+            form_rows.append({
+                "player_id": pid, "name": appearances[0][1].get("name"),
+                "last5_appearances": [p for _, p in appearances[:5]],
+                "last10_appearances": [p for _, p in appearances[:10]],
+                "starts": sum(1 for _, p in appearances[:5] if p.get("starter") is True),
+                "minutes": sum(int(p.get("minutes") or 0) for _, p in appearances[:5]),
+                "goals": sum(int(p.get("goals") or 0) for _, p in appearances[:5]),
+                "assists": sum(int(p.get("assists") or 0) for _, p in appearances[:5]),
+                "shots": sum(int(p.get("shots") or 0) for _, p in appearances[:5]),
+                "yellow_cards": sum(int(p.get("yellow") or 0) for _, p in appearances[:5]),
+                "red_cards": sum(int(p.get("red") or 0) for _, p in appearances[:5]),
+            })
+        if workload_rows:
+            derived_workload[side] = workload_rows
+        if form_rows:
+            derived_player_form[side] = form_rows
+
+    output = {}
+    if derived_form: output["derived_team_form"] = derived_form
+    if derived_technical: output["derived_team_technical_trends"] = derived_technical
+    if derived_schedule: output["derived_schedule_density"] = derived_schedule
+    if derived_pressure: output["derived_table_pressure"] = derived_pressure
+    if derived_workload: output["derived_player_workload"] = derived_workload
+    if derived_player_form: output["derived_player_form"] = derived_player_form
+    output["derived_pre_match_source"] = "same_league_completed_matches_strictly_before_fixture"
+    output["derived_as_of_match_date"] = target_date
+    return output
+
+
+def audit_data_blocks(payload: dict[str, Any], blocks: dict[str, dict[str, Any]],
+                      source_observations: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Per-block completeness, source independence, timing, identity and numeric sanity audit."""
+    audit: dict[str, dict[str, Any]] = {}
+    kickoff = payload.get("kickoff_utc")
+    captured = payload.get("observed_at") or payload.get("pulled_at")
+    kickoff_dt = None
+    captured_dt = None
+    try:
+        kickoff_dt = datetime.fromisoformat(str(kickoff).replace("Z", "+00:00")) if kickoff else None
+        captured_dt = datetime.fromisoformat(str(captured).replace("Z", "+00:00")) if captured else None
+    except ValueError:
+        pass
+    identity_ok = bool(payload.get("home_team") and payload.get("away_team")
+                       and payload.get("match_date") and payload.get("canonical_match_key"))
+    for block_key, spec in DATA_BLOCKS.items():
+        block = blocks.get(block_key) or {}
+        missing = [field for field in spec["fields"] if block.get(field) not in (None, "", [], {})]
+        completeness = round(len(missing) / max(1, len(spec["fields"])), 4)
+        independent_sources = sorted({
+            str(item.get("source")) for item in source_observations
+            if item.get("source") and block_key in (item.get("data_categories") or [])
+        })
+        phase = spec["phase"]
+        time_valid = None
+        if kickoff_dt and captured_dt:
+            if phase == "pre":
+                time_valid = captured_dt < kickoff_dt
+            elif phase == "post":
+                time_valid = captured_dt >= kickoff_dt
+            else:
+                time_valid = True
+        numeric_issues = []
+        for field, value in block.items():
+            values = value if isinstance(value, list) else [value]
+            for item in values:
+                if isinstance(item, (int, float)) and not isinstance(item, bool):
+                    if item < 0:
+                        numeric_issues.append(f"{field}:negative")
+                    if ("rate" in field or "possession" in field) and item > 100:
+                        numeric_issues.append(f"{field}:over_100")
+                    if ("odds" in field or "price" in field) and item <= 1:
+                        numeric_issues.append(f"{field}:decimal_odds_not_above_1")
+                    if "minute" in field and item > 130:
+                        numeric_issues.append(f"{field}:minute_out_of_range")
+        audit[block_key] = {
+            "field_completeness": completeness,
+            "missing_fields": [field for field in spec["fields"] if field not in block or block.get(field) in (None, "", [], {})],
+            "independent_source_count": len(independent_sources),
+            "independent_sources": independent_sources,
+            "time_valid": time_valid,
+            "match_identity_valid": identity_ok,
+            "numeric_anomaly_checks": "failed" if numeric_issues else "passed",
+            "numeric_anomalies": numeric_issues,
+            "acceptance_status": "accepted" if completeness == 1 and len(independent_sources) >= 2 and time_valid is True and identity_ok and not numeric_issues else "incomplete_or_unverified",
+        }
+    return audit
+
+
 def _parse_fd_csv(content: str, league_key: str, source_url: str, season: str) -> list[dict[str, Any]]:
     code = FOOTBALL_DATA_CODES[league_key]
     reader = csv.DictReader(io.StringIO(content))
@@ -525,7 +792,7 @@ def review_quarantine_record(
 # discovered from arbitrary pages. Each source fails independently.
 from app.services.source_adapters import load_source_registry, parse_source_payload, SourceConfigError
 from app.services.odds_math import classify_snapshot_stage, validate_market_snapshot
-from app.services.data_catalog import build_block_payloads, source_category_gaps
+from app.services.data_catalog import DATA_BLOCKS, build_block_payloads, missing_fields, source_category_gaps
 
 
 @router.get("/v1/crawler/sources")
