@@ -898,3 +898,45 @@ def test_missing_player_feed_does_not_infer_no_injuries_from_empty_fixture_match
     assert scoped["missing_players"] == []
     assert scoped["player_count"] == 0
     assert len(scoped["provider_raw_missing_players"]) == 1
+
+
+
+def test_odds_response_audit_distinguishes_transport_success_from_market_coverage():
+    import app.providers.sportradar_batch as automatic
+
+    no_field = automatic._classify_odds_response({
+        "status": "accessible",
+        "market_status": "no_markets_field",
+        "market_count": 0,
+        "response_keys": ["generated_at", "sport_event"],
+    })
+    assert no_field["market_status"] == "no_markets_field"
+    assert no_field["one_x_two_status"] == "unavailable"
+
+    empty = automatic._classify_odds_response({
+        "status": "accessible",
+        "market_status": "available",
+        "market_count": 0,
+        "odds_consensus_1x2": {"status": "unavailable", "bookmaker_count": 0},
+    })
+    assert empty["market_status"] == "empty_markets"
+
+    markets_without_1x2 = automatic._classify_odds_response({
+        "status": "accessible",
+        "market_status": "available",
+        "market_count": 4,
+        "odds_consensus_1x2": {"status": "unavailable", "bookmaker_count": 0},
+    })
+    assert markets_without_1x2["market_status"] == "markets_without_complete_1x2"
+
+    usable = automatic._classify_odds_response({
+        "status": "accessible",
+        "market_status": "available",
+        "market_count": 6,
+        "odds_consensus_1x2": {"status": "calculated", "bookmaker_count": 5},
+    })
+    assert usable["market_status"] == "usable_1x2"
+    assert usable["bookmaker_count"] == 5
+
+    failed = automatic._classify_odds_response({"status": "failed"})
+    assert failed["market_status"] == "request_unavailable"
