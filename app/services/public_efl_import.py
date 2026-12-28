@@ -6,7 +6,7 @@ from fastapi import APIRouter, Header, HTTPException
 from app.config import settings
 from app.database import SessionLocal
 from app.services.historical_dataset import validate_historical_batch
-from app.services.historical_repository import persist_historical_import
+from app.services.historical_repository import deduplicate_historical_match_records, persist_historical_import
 
 router = APIRouter()
 
@@ -36,9 +36,24 @@ def public_efl_history_health():
         "status": "ready",
         "league_key": "EFL_CHAMPIONSHIP",
         "dataset_key": "efl_championship",
-        "source_gate_version": "efl-public-source-gate-2",
+        "source_gate_version": "efl-public-source-gate-3",
+        "identity_merge_version": "canonical-match-upsert-1",
         "accepted_secondary_sources": ["openfootball", "matchdaynightly"],
     }
+
+@router.post("/v1/history/dedupe")
+def deduplicate_history_records(
+    x_collection_token: str | None = Header(default=None),
+):
+    """Merge duplicate canonical match rows before training or importing."""
+    expected = settings.fap_collection_token
+    if not expected or not x_collection_token or not secrets.compare_digest(x_collection_token, expected):
+        raise HTTPException(status_code=401, detail={"status": "unauthorized"})
+    with SessionLocal() as db:
+        result = deduplicate_historical_match_records(db)
+        db.commit()
+    return {"status": "deduplicated", **result}
+
 
 @router.post("/v1/history/public-import/efl-championship")
 def import_public_efl_history(
