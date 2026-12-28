@@ -160,7 +160,7 @@ function renderPrediction(data,matchLabel){
 async function runReadyPrediction(){const id=readySel.value;if(!id){readyOut.textContent='请先选择一场已核验比赛。';return;}const matchLabel=readySel.options[readySel.selectedIndex]?.textContent||'';readyRun.disabled=true;readyOut.textContent='正在调用在线模型并写入本次运行记录…';try{const response=await fetch('/v1/predictions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({match_id:Number(id)})});const data=await response.json();if(!response.ok){readyOut.innerHTML='<div class="report"><h3>本次未生成预测</h3><p>服务器返回 HTTP '+response.status+'。</p><p>'+esc(data.detail?.message||data.detail||data.message||'请查看原始返回信息。')+'</p><details open><summary>错误详情</summary><pre>'+esc(JSON.stringify(data,null,2))+'</pre></details></div>';return;}renderPrediction(data,matchLabel);}catch(e){readyOut.textContent='运行失败：'+e.message;}finally{readyRun.disabled=false;}}
 readyRefresh.addEventListener('click',loadReadyMatches);readyRun.addEventListener('click',runReadyPrediction);readySel.addEventListener('change',()=>{const o=readySel.options[readySel.selectedIndex];if(o&&o.value){readyOut.innerHTML='<b>已选择比赛：</b><p>'+esc(o.textContent)+'</p><p>点击“运行在线模型”开始本场计算。</p>';loadEnrichment(o.value);}});
 async function fetchJson(url,timeoutMs=12000){const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),timeoutMs);try{const r=await fetch(url,{signal:controller.signal,cache:'no-store'});const body=await r.json();if(!r.ok)throw new Error('HTTP '+r.status+'：'+JSON.stringify(body));return body}catch(e){if(e.name==='AbortError')throw new Error(url+' 请求超时（12秒）');throw e}finally{clearTimeout(timer)}}
-async function init(){box.textContent='正在检查服务器、数据库和模型状态…';try{const [s,l]=await Promise.all([fetchJson('/v1/system/status'),fetchJson('/v1/leagues')]);const sr=s.providers?.sportradar||{},af=s.providers?.api_football||{},pm=s.prediction_engine||{};box.innerHTML='<b>系统连接正常</b><p>运行版本：'+esc(s.version)+'；环境：'+esc(s.environment)+'</p><p>数据库：'+(s.database_configured?'已配置':'未配置')+'</p><p>Sportradar：'+(sr.configured?'已配置密钥，尚需执行连接测试':'未配置密钥')+'</p><p>备用数据源 API-Football：'+(af.configured?'已配置':'未配置')+'</p><p>联赛模型：'+esc(pm.ready_leagues??0)+' / '+esc(pm.total_leagues??7)+' 个模型已就绪。注意：模型就绪不代表每场比赛均有预测资格，仍须逐场通过数据质量检查。</p><details><summary>查看系统原始状态</summary><pre>'+esc(JSON.stringify(s,null,2))+'</pre></details>';sel.innerHTML=Object.entries(l).map(([k,v])=>'<option value="'+k+'">'+v.name+'</option>').join('')}catch(e){box.innerHTML='<b>系统状态读取失败</b><p>'+esc(e.message)+'。可刷新页面重试；当前无法确认服务状态。</p>';}}
+async function init(){box.textContent='正在检查服务器、数据库和模型状态…';try{const [s,l]=await Promise.all([fetchJson('/v1/system/status'),fetchJson('/v1/leagues')]);const pm=s.prediction_engine||{};box.innerHTML='<b>系统连接正常</b><p>运行版本：'+esc(s.version)+'；环境：'+esc(s.environment)+'</p><p>数据库：'+(s.database_configured?'已配置':'未配置')+'</p><p>Sportradar：'+(sr.configured?'已配置密钥，尚需执行连接测试':'未配置密钥')+'</p><p>备用数据源 API-Football：'+(af.configured?'已配置':'未配置')+'</p><p>联赛模型：'+esc(pm.ready_leagues??0)+' / '+esc(pm.total_leagues??7)+' 个模型已就绪。注意：模型就绪不代表每场比赛均有预测资格，仍须逐场通过数据质量检查。</p><details><summary>查看系统原始状态</summary><pre>'+esc(JSON.stringify(s,null,2))+'</pre></details>';sel.innerHTML=Object.entries(l).map(([k,v])=>'<option value="'+k+'">'+v.name+'</option>').join('')}catch(e){box.innerHTML='<b>系统状态读取失败</b><p>'+esc(e.message)+'。可刷新页面重试；当前无法确认服务状态。</p>';}}
 document.getElementById('matchForm').addEventListener('submit',async e=>{e.preventDefault();btn.disabled=true;try{
 const p={league_key:sel.value,home_team:document.getElementById('home').value.trim(),away_team:document.getElementById('away').value.trim(),is_adult_competition:true};
 const k=document.getElementById('kickoff').value;if(k)p.kickoff_utc=new Date(k).toISOString();
@@ -170,7 +170,6 @@ const pr=await fetch('/v1/predictions',{method:'POST',headers:{'Content-Type':'a
 out.textContent='比赛记录：'+JSON.stringify(m,null,2)+'\\n预测资格检查（HTTP '+pr.status+'）：\\n'+JSON.stringify(r,null,2);
 }catch(err){out.textContent='操作失败：'+err.message}finally{btn.disabled=false}});
 function connectionText(data,status){const s=data.status||data.detail?.status||'';let heading='连接检查未完成',desc='服务器未返回可识别的连接状态。';if(status>=200&&status<300&&(s==='connected'||data.accessible===true)){heading='Sportradar 连接成功';desc='服务器已使用已配置的密钥访问 Sportradar 数据目录。';}else if(s==='not_configured'){heading='尚未配置 Sportradar 密钥';desc='请在 Render 环境变量中配置 SPORTRADAR_API_KEY 后再测试。';}else if(s==='failed'||status>=400){heading='Sportradar 连接失败';desc=data.detail?.message||data.message||'上游服务暂时不可用、请求受限或连接超时。';}else if(s==='cooldown'){heading='连接检查请求过于频繁';desc='请等待服务器提示的冷却时间后再试。';}return '<b>'+esc(heading)+'</b><p>'+esc(desc)+'</p><p>HTTP 状态：'+status+'；连接状态：'+esc(s||'未知')+'</p><details><summary>查看技术返回详情</summary><pre>'+esc(JSON.stringify(data,null,2))+'</pre></details>';}
-srBtn.addEventListener('click',async()=>{srBtn.disabled=true;srOut.textContent='正在由服务器执行 Sportradar 只读连接检查…';try{const r=await fetch('/v1/providers/sportradar/test-connection',{method:'POST'});const data=await r.json();srOut.innerHTML=connectionText(data,r.status);}catch(e){srOut.innerHTML='<b>连接检查请求未完成。</b><p>'+esc(e.message)+'</p>';}finally{srBtn.disabled=false}});
 init();loadReadyMatches();
 </script></body></html>"""
 
@@ -277,6 +276,7 @@ def system_status(db: Session = Depends(get_db)):
 @app.get("/v1/providers/sportradar/test-connection")
 @app.post("/v1/providers/sportradar/test-connection")
 async def test_sportradar_connection():
+    raise HTTPException(status_code=410, detail={"status": "provider_explicitly_excluded"})
     """Run one server-side, authenticated read-only catalog request; throttled to protect quota."""
     global _last_sportradar_test_at
     if not settings.sportradar_api_key:
@@ -314,6 +314,7 @@ async def test_sportradar_connection():
 
 @app.get("/v1/providers/sportradar/coverage-check")
 async def sportradar_coverage_check():
+    raise HTTPException(status_code=410, detail={"status": "provider_explicitly_excluded"})
     """One-request catalog lookup for the seven requested adult competitions."""
     global _last_sportradar_coverage_at
     if not settings.sportradar_api_key:
@@ -349,6 +350,7 @@ async def sportradar_coverage_check():
 
 @app.get("/v1/providers/sportradar/seasons-check")
 async def sportradar_seasons_check():
+    raise HTTPException(status_code=410, detail={"status": "provider_explicitly_excluded"})
     """Check season-feed access for the seven catalog-confirmed adult men's competitions."""
     global _last_sportradar_seasons_at
     if not settings.sportradar_api_key:
@@ -420,6 +422,7 @@ async def sportradar_seasons_check():
 
 @app.get("/v1/providers/sportradar/seasons-check/{league_key}")
 async def sportradar_single_league_seasons_check(league_key: str):
+    raise HTTPException(status_code=410, detail={"status": "provider_explicitly_excluded"})
     """Check season-feed access for exactly one configured adult men's league."""
     global _last_sportradar_single_season_at
     if not settings.sportradar_api_key:
@@ -485,6 +488,7 @@ async def sportradar_single_league_seasons_check(league_key: str):
 
 @app.get("/v1/providers/sportradar/schedules-check/{league_key}")
 async def sportradar_single_league_schedule_check(league_key: str):
+    raise HTTPException(status_code=410, detail={"status": "provider_explicitly_excluded"})
     """Check one known, date-current season schedule with a single bounded upstream request."""
     global _last_sportradar_schedule_at
     if not settings.sportradar_api_key:
@@ -543,6 +547,7 @@ async def sportradar_single_league_schedule_check(league_key: str):
 
 @app.get("/v1/providers/sportradar/upcoming-check/{league_key}")
 async def sportradar_upcoming_schedule_check(league_key: str):
+    raise HTTPException(status_code=410, detail={"status": "provider_explicitly_excluded"})
     """Fetch a full bounded season schedule and return future scheduled, deduplicated events."""
     global _last_sportradar_upcoming_at
     if not settings.sportradar_api_key:
@@ -847,6 +852,7 @@ async def reconcile_official_results(
     x_collection_token: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ):
+    raise HTTPException(status_code=410, detail={"status": "provider_explicitly_excluded"})
     """Import official completed results from bounded adult-league Sportradar schedules."""
     global _last_result_reconcile_at
     expected_token = settings.fap_collection_token or settings.sportradar_test_token
