@@ -26,7 +26,7 @@ def make_db():
     return sessionmaker(bind=engine)()
 
 
-def add_history(db, count=120, include_half_time=False):
+def add_history(db, count=120, include_half_time=False, league_key="EPL", evidence_status="official_confirmed"):
     start = datetime(2026, 1, 1, tzinfo=timezone.utc)
     for i in range(count):
         home = f"team-{i % 12}"
@@ -36,13 +36,13 @@ def add_history(db, count=120, include_half_time=False):
         hs = (i * 7 + i // 4) % 4
         aws = (i * 3 + i // 7) % 3
         db.add(HistoricalMatchRecord(
-            league_key="EPL", dataset_key="epl",
+            league_key=league_key, dataset_key=("efl_championship" if league_key == "EFL_CHAMPIONSHIP" else "epl"),
             provider_match_id=f"sr:sport_event:{i+1}",
             kickoff_utc=start + timedelta(days=i),
             home_team_id=home, home_team=home,
             away_team_id=away, away_team=away,
             home_score=hs, away_score=aws, match_status="closed",
-            source="Sportradar Soccer v4", evidence_status="official_confirmed",
+            source="cross-checked public history", evidence_status=evidence_status,
             validation_status="accepted", quarantine_reasons=[],
             record_fingerprint=f"{i:064x}", raw_record=({"half_time_home_score": max(0, hs - 1), "half_time_away_score": min(aws, max(0, hs - 1))} if include_half_time else {}),
             observed_at=start + timedelta(days=i),
@@ -165,6 +165,25 @@ def test_league_model_trains_and_returns_probabilities_from_verified_history():
     db.close()
 
 
+
+
+def test_efl_championship_model_trains_only_on_its_own_cross_checked_history():
+    db = make_db()
+    add_history(
+        db, count=120, league_key="EFL_CHAMPIONSHIP",
+        evidence_status="independently_cross_checked",
+    )
+    result = train_league_model(db, "EFL_CHAMPIONSHIP")
+    assert result["status"] == "trained"
+    assert result["sample_count"] == 120
+    assert get_league_model_status(db, "EFL_CHAMPIONSHIP")["model_ready"] is True
+    assert db.query(HistoricalMatchRecord).filter(
+        HistoricalMatchRecord.league_key == "EFL_CHAMPIONSHIP"
+    ).count() == 120
+    assert db.query(HistoricalMatchRecord).filter(
+        HistoricalMatchRecord.league_key == "EPL"
+    ).count() == 0
+    db.close()
 
 
 def test_simultaneous_fixtures_share_identical_pre_match_features():
