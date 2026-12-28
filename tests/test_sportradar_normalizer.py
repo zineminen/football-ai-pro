@@ -37,6 +37,16 @@ def test_normalizes_completed_match_to_accepted_history_record():
     assert result["record"]["source_competition_id"] == "sr:competition:17"
 
 
+def test_quarantines_event_when_provider_competition_id_does_not_match_league_whitelist():
+    payload = summary_payload()
+    payload["sport_event"]["sport_event_context"]["competition"]["id"] = "sr:competition:999"
+    result = normalize_sportradar_summary("EPL", payload)
+    assert result["status"] == "quarantined"
+    assert "not_confirmed_adult_competition" in result["reasons"]
+    assert result["record"]["is_adult_competition"] is False
+    assert result["record"]["source_competition_id"] == "sr:competition:999"
+
+
 def test_quarantines_summary_without_final_score():
     payload = summary_payload()
     del payload["sport_event_status"]["home_score"]
