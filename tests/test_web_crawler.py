@@ -370,3 +370,66 @@ def test_postmatch_source_categories_are_not_requested_before_final_whistle():
     }
     row = {"match_status": "scheduled", "_block_payloads": {"05_result_labels": {}}}
     assert source_category_gaps(row, source) == []
+
+
+def test_oddshistory_upcoming_table_parses_opening_and_live_european_asian_odds():
+    from datetime import datetime, timezone, timedelta
+    from zoneinfo import ZoneInfo
+    from app.services.source_adapters import parse_source_payload
+
+    kickoff = datetime.now(ZoneInfo("Europe/London")) + timedelta(hours=2)
+    kickoff_text = kickoff.strftime("%a %d %b %H:%M")
+    html = f"""
+    <table>
+      <tr><th>Kick-off (UK)</th><th>Match</th><th>Asian handicap (home)</th><th>Over/Under</th><th>1X2 (H D A)</th></tr>
+      <tr><td>{kickoff_text}</td><td>Arsenal v Chelsea</td>
+      <td>+0.25 1.900/1.950 → 0 2.000/1.850</td>
+      <td>2.5 1.900/1.950 → 2.5 1.920/1.930</td>
+      <td>2.100 3.400 3.600 → 2.000 3.500 3.900</td></tr>
+    </table>
+    """.encode()
+    rows = parse_source_payload(
+        html, "text/html", "oddshistory_html",
+        source_config={"timezone": "Europe/London"},
+        league_key="EPL",
+    )
+    assert len(rows) == 1
+    assert rows[0]["home_team"] == "Arsenal"
+    assert rows[0]["away_team"] == "Chelsea"
+    quotes = rows[0]["_odds_quotes"]
+    assert len(quotes) == 4
+    assert quotes[0]["market_type"] == "asian_handicap"
+    assert quotes[0]["source_marks_opening"] is True
+    assert quotes[1]["handicap_line"] == "0"
+    assert quotes[2]["market_type"] == "european_1x2"
+    assert quotes[3]["decimal_odds"]["draw"] == "3.500"
+
+
+def test_odds_quotes_project_into_20_block_odds_and_movement_categories():
+    from datetime import datetime, timezone
+    from app.services.data_catalog import build_block_payloads
+
+    row = {
+        "home_team": "Arsenal", "away_team": "Chelsea",
+        "kickoff_utc": "2026-12-30T19:30:00+00:00",
+        "_odds_quotes": [
+            {"bookmaker": "Pinnacle", "market_type": "european_1x2",
+             "decimal_odds": {"home": "2.1", "draw": "3.4", "away": "3.6"},
+             "source_marks_opening": True},
+            {"bookmaker": "Pinnacle", "market_type": "european_1x2",
+             "decimal_odds": {"home": "2.0", "draw": "3.5", "away": "3.9"},
+             "source_marks_opening": False},
+            {"bookmaker": "Pinnacle", "market_type": "asian_handicap",
+             "handicap_line": "+0.25", "decimal_odds": {"home": "1.9", "away": "1.95"},
+             "source_marks_opening": True},
+            {"bookmaker": "Pinnacle", "market_type": "asian_handicap",
+             "handicap_line": "0", "decimal_odds": {"home": "2.0", "away": "1.85"},
+             "source_marks_opening": False},
+        ],
+    }
+    blocks = build_block_payloads(row, "Odds History Pinnacle",
+                                  datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc))
+    assert blocks["14_odds"]["european_1x2_odds"]["draw"] == "3.5"
+    assert blocks["14_odds"]["asian_handicap_odds"]["line"] == "0"
+    assert blocks["15_market_movement"]["opening_line"] == "+0.25"
+    assert blocks["15_market_movement"]["current_line"] == "0"
