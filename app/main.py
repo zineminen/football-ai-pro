@@ -650,6 +650,18 @@ async def sportradar_upcoming_schedule_check(league_key: str):
         }) from None
 
 
+@app.get("/v1/models/status/{league_key}")
+def model_status_for_league(league_key: str, db: Session = Depends(get_db)):
+    key = league_key.strip().upper()
+    if key not in LEAGUES:
+        raise HTTPException(status_code=404, detail="Unknown league key")
+    return {
+        "status": "model_status",
+        "league_key": key,
+        **get_league_model_status(db, key),
+    }
+
+
 @app.get("/v1/models/status")
 def model_status(db: Session = Depends(get_db)):
     """Return readiness for each independently trained league model."""

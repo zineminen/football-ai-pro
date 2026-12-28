@@ -9,7 +9,6 @@ on:
       - "app/services/historical_dataset.py"
       - "app/services/historical_repository.py"
       - "app/services/strict_history_import.py"
-      - "app/main.py"
   workflow_dispatch:
 permissions:
   contents: read

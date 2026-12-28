@@ -109,9 +109,9 @@ def main():
             # A gateway response can arrive while the API is committing the
             # artifact. Check durable state before ever submitting a second fit.
             try:
-                with urllib.request.urlopen(f"{API_BASE}/v1/models/retrain-all", timeout=30) as response:
+                with urllib.request.urlopen(f"{API_BASE}/v1/models/status/EFL_CHAMPIONSHIP", timeout=30) as response:
                     state = json.loads(response.read().decode("utf-8"))
-                model = (state.get("models") or {}).get("EFL_CHAMPIONSHIP") or {}
+                model = state
                 trained_at = model.get("trained_at")
                 if trained_at:
                     parsed = __import__("datetime").datetime.fromisoformat(trained_at.replace("Z", "+00:00"))
