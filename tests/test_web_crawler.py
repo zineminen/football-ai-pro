@@ -49,3 +49,50 @@ def test_finished_scores_are_isolated_as_result_labels():
     assert rows[0]["feature_scope"] == "outcome_label_only"
     assert "home_shots" not in rows[0]
     assert "home_corners" not in rows[0]
+
+
+def test_default_registry_uses_independent_public_sites_and_only_enabled_leagues():
+    from app.services.source_adapters import _default_public_registry, EXCLUDED_PROVIDER_MARKERS
+
+    registry = _default_public_registry()
+    assert {"EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A", "BUNDESLIGA",
+            "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN"} <= set(registry)
+    providers = {item["provider"] for feeds in registry.values() for item in feeds}
+    assert "open-matchday" in providers
+    assert "openfootball" in providers
+    assert not any(any(marker.replace("_", "").replace("-", "") in
+                       item["provider"].replace("_", "").replace("-", "")
+                       for marker in EXCLUDED_PROVIDER_MARKERS)
+                   for feeds in registry.values() for item in feeds)
+
+
+def test_openfootball_json_is_normalized_without_promoting_postmatch_stats():
+    from app.services.source_adapters import parse_source_payload
+
+    payload = b'{"name":"English Premier League","matches":[{"date":"2026-12-30","time":"20:00","team1":"Arsenal","team2":"Chelsea","score":{"ft":[2,1],"ht":[1,0]}}]}'
+    rows = parse_source_payload(payload, "application/json", "json",
+                                source_config={"timezone":"Europe/London","competition_scope":"adult_men_first_team"},
+                                league_key="EPL")
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["home_team"] == "Arsenal"
+    assert row["away_team"] == "Chelsea"
+    assert row["source_record_id"] == "EPL:2026-12-30:Arsenal:Chelsea"
+    assert row["is_adult_competition"] is True
+    assert row["result_label"]["home_score"] == 2
+    assert row["feature_scope"] == "outcome_label_only"
+    assert "home_shots" not in row
+
+
+def test_open_matchday_csv_normalizes_fixture_and_preserves_upstream_attribution():
+    from app.services.source_adapters import parse_source_payload
+
+    payload = b"date,time,home,away,source,ft_home,ft_away\\n2026-12-30,19:30,Arsenal,Chelsea,ESPN,2,1\\n"
+    rows = parse_source_payload(payload, "text/csv", "csv",
+                                source_config={"timezone":"Europe/London","competition_scope":"adult_men_first_team"},
+                                league_key="EPL")
+    assert len(rows) == 1
+    assert rows[0]["home_team"] == "Arsenal"
+    assert rows[0]["away_team"] == "Chelsea"
+    assert rows[0]["_upstream_source"] == "ESPN"
+    assert rows[0]["result_label"]["away_score"] == 1
