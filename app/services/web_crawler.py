@@ -295,7 +295,7 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
                              'provided_fields': incoming.get('_provided_fields') or {},
                              'provider': incoming.get('_source_provider'),
                              'domain': incoming.get('_source_domain')})
-    protected = {'_source_observations', '_field_conflicts', '_odds_quotes', '_market_quotes', '_block_payloads', '_data_categories', '_provided_fields', '_source_provider', '_source_domain', 'goal_events', 'postmatch_player_stats', 'postmatch_team_stats', 'odds_opening'}
+    protected = {'_source_observations', '_field_conflicts', '_odds_quotes', '_market_quotes', '_block_payloads', '_data_categories', '_provided_fields', '_source_provider', '_source_domain', 'goal_events', 'event_timeline', 'shot_map', 'postmatch_player_stats', 'postmatch_team_stats', 'odds_opening'}
     incoming_quotes = incoming.get("_odds_quotes") if isinstance(incoming.get("_odds_quotes"), list) else []
     if incoming_quotes:
         merged_quotes = list(merged.get("_odds_quotes") or [])
@@ -314,7 +314,7 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
                 merged_quotes.append(quote)
                 known_quotes.add(quote_key)
         merged["_odds_quotes"] = merged_quotes
-    for list_field in ("goal_events", "postmatch_player_stats", "_market_quotes"):
+    for list_field in ("goal_events", "event_timeline", "shot_map", "postmatch_player_stats", "_market_quotes"):
         incoming_items = incoming.get(list_field)
         if isinstance(incoming_items, list) and incoming_items:
             current_items = list(merged.get(list_field) or [])
@@ -330,7 +330,19 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
                 if field_value not in (None, "", [], {}):
                     current_obj[field_name] = field_value
             merged[dict_field] = current_obj
+    if incoming.get("lineup_confirmed") is True:
+        incoming_lineup_time = incoming.get("lineup_published_at") or ""
+        existing_lineup_time = merged.get("lineup_published_at") or ""
+        if not existing_lineup_time or incoming_lineup_time >= existing_lineup_time:
+            for lineup_field in ("lineup_confirmed", "lineup_published_at", "formation", "starting_xi", "substitutes", "player_positions", "shirt_numbers", "captain"):
+                if incoming.get(lineup_field) not in (None, "", [], {}):
+                    merged[lineup_field] = incoming[lineup_field]
     for field, value in incoming.items():
+        if field == "odds_update_utc" and value:
+            current_timestamp = merged.get(field) or ""
+            if str(value) >= str(current_timestamp):
+                merged[field] = value
+            continue
         if field in protected or value in (None, '', [], {}):
             continue
         current = merged.get(field)
