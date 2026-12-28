@@ -306,6 +306,7 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
                         "bookmaker": quote.get("bookmaker"), "market": quote.get("market"),
                         "scope": quote.get("scope"), "line": quote.get("line"),
                         "opening_odds": quote.get("odds_open"), "current_odds": quote.get("odds"),
+                        "captured_at": quote.get("captured_at"),
                     } for quote in market_quotes] or value
             if _present(value):
                 block[field] = value
