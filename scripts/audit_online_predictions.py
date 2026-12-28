@@ -80,6 +80,7 @@ ranked_runs AS (
         FROM data_snapshots ds
         WHERE ds.match_id = m.id
           AND ds.source = 'sportradar:prematch_odds'
+          AND ds.captured_at <= mr.started_at
           AND ds.captured_at < m.kickoff_utc
         ORDER BY ds.captured_at DESC, ds.id DESC
         LIMIT 1
@@ -225,12 +226,19 @@ def build_report(rows: list[dict[str, Any]]) -> dict[str, Any]:
     for (league, version), group_rows in sorted(grouped.items()):
         key = f"{league}::{version}"
         metrics = summarize_predictions(group_rows)
+        market_covered_rows = [row for row in group_rows if _market_probabilities(row) is not None]
         market_metrics = summarize_market_predictions(group_rows)
+        model_on_market_subset = summarize_predictions(market_covered_rows)
+        metrics["model_on_market_covered_subset"] = {
+            **model_on_market_subset,
+            "same_events_as_market_reference": True,
+        }
         metrics["market_reference"] = {
             **market_metrics,
             "available_snapshot_count": sum(row.get("market_consensus") is not None for row in group_rows),
-            "calculated_snapshot_count": sum(_market_probabilities(row) is not None for row in group_rows),
+            "calculated_snapshot_count": len(market_covered_rows),
             "reference_only_not_model_input": True,
+            "timestamp_policy": "latest complete de-vig market snapshot captured no later than the model prediction timestamp and before kickoff",
         }
         metrics["matches"] = [
             {
