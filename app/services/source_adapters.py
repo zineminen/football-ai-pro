@@ -951,13 +951,14 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
         sidelined = sidelined if isinstance(sidelined, list) else []
         absent = []
         for item in sidelined:
-            if isinstance(item, dict):
+            if not isinstance(item, dict):
+                continue
             sideline_obj = _sm_data(item.get("sideline"))
             sideline_obj = sideline_obj if isinstance(sideline_obj, dict) else {}
             participant_obj = _sm_data(item.get("participant"))
             participant_obj = participant_obj if isinstance(participant_obj, dict) else {}
-            player_obj = _sm_data(sideline_obj.get("player")) or _sm_data(participant_obj.get("player")) or participant_obj
-            absent.append({"player": _sm_name(player_obj) or item.get("player_name"), "reason": _sm_name(sideline_obj.get("type")) or _sm_name(sideline_obj.get("category")) or item.get("category"), "status": sideline_obj.get("description") or item.get("description") or item.get("status"), "start_date": item.get("start_date"), "end_date": item.get("end_date")})
+            player_obj = _sm_data(item.get("player")) or _sm_data(sideline_obj.get("player")) or _sm_data(participant_obj.get("player")) or participant_obj
+            absent.append({"player": _sm_name(player_obj) or item.get("player_name"), "reason": _sm_name(item.get("type")) or _sm_name(sideline_obj.get("type")) or _sm_name(sideline_obj.get("category")) or item.get("category"), "status": sideline_obj.get("description") or item.get("description") or item.get("status"), "start_date": item.get("start_date"), "end_date": item.get("end_date")})
         stats_items = _sm_data(fixture.get("statistics"))
         stats_items = stats_items if isinstance(stats_items, list) else []
         stat_map = {"ball possession": "possession", "possession": "possession", "total shots": "shots", "shots": "shots", "shots on target": "shots_on_target", "passes": "passes", "passes accuracy": "pass_completion_rate", "pass accuracy": "pass_completion_rate", "fouls": "fouls", "corners": "corners", "offsides": "offsides", "yellow cards": "yellow_cards", "red cards": "red_cards", "expected goals": "xg", "xg": "xg"}
@@ -975,17 +976,19 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
             if not isinstance(event, dict): continue
             player = _sm_data(event.get("player"))
             related = _sm_data(event.get("related_player"))
+            player_name = _sm_name(player) or event.get("player_name")
+            related_name = _sm_name(related) or event.get("related_player_name")
             minute = event.get("minute") or event.get("sort_order")
             try: minute = int(minute) if minute is not None else None
             except (TypeError, ValueError): minute = None
-            event_rows.append({"minute": minute, "extra_minute": event.get("extra_minute"), "scorer": _sm_name(player), "player": _sm_name(player), "assist": _sm_name(related), "side": side_by_id.get(str(event.get("participant_id") or "")), "type": _sm_name(event.get("type")) or event.get("type_name") or event.get("info") or "event", "event_sequence": index + 1, "result": event.get("result")})
+            event_rows.append({"minute": minute, "extra_minute": event.get("extra_minute"), "scorer": player_name, "player": player_name, "assist": related_name, "side": side_by_id.get(str(event.get("participant_id") or "")), "type": _sm_name(event.get("type")) or event.get("type_name") or event.get("info") or "event", "event_sequence": index + 1, "result": event.get("result")})
         coordinates = _sm_data(fixture.get("ballCoordinates"))
         coordinates = coordinates if isinstance(coordinates, list) else []
         shot_map = []
         for point in coordinates:
             if not isinstance(point, dict): continue
             type_name = (_sm_name(point.get("type")) or point.get("type_name") or "").lower()
-            if type_name and "shot" not in type_name: continue
+            if "shot" not in type_name and point.get("is_shot") is not True: continue
             x, y = _sm_number(point.get("x")), _sm_number(point.get("y"))
             if x is not None and y is not None:
                 shot_map.append({"x": x, "y": y, "shot_location": {"x": x, "y": y}, "goal_location": point.get("goal_location"), "shot_foot_or_head": point.get("body_part"), "shot_scored": point.get("is_goal"), "shot_blocked": point.get("is_blocked"), "shot_zone": point.get("zone"), "shot_xg": _sm_number(point.get("xg") or point.get("probability")), "shot_assist_player": _sm_name(_sm_data(point.get("related_player")))})
