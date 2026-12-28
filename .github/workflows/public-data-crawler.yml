@@ -117,7 +117,7 @@ jobs:
               raise SystemExit("Crawler must never write directly to model training tables")
           sources = d.get("source_results", [])
           providers = {x.get("provider") for x in sources if x.get("status") == "parsed" and x.get("provider")}
-          required = 2 if league in {"J_LEAGUE", "A_LEAGUE_MEN"} else 3
+          required = 3
           if len(providers) < required:
               raise SystemExit(f"{league}: only {len(providers)} independent providers parsed; required {required}")
           if d.get("sources_attempted", 0) < 1:
