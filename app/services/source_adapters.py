@@ -912,7 +912,7 @@ def _parse_understat_match_records(records: list[dict[str, Any]], source_config:
             continue
         output.append({
             "source_record_id": f"understat:{match_id}", "match_id": f"understat:{match_id}",
-            "provider_match_id": str(match_id), "competition": source_config.get("league_name") or league_key,
+            "provider_match_id": f"understat:{match_id}", "competition": source_config.get("league_name") or league_key,
             "competition_category": "adult_men_first_team", "is_adult_competition": True,
             "home_team": str(home), "away_team": str(away), "match_date": match_date,
             "historical_only": True, "match_status": "finished",
