@@ -7,6 +7,20 @@ from app.providers.base import ProviderNotConfigured
 from app.providers.sportradar import SportradarAPIError, SportradarClient
 
 
+@pytest.fixture(autouse=True)
+def fast_sportradar_quota_reservations(monkeypatch):
+    import app.providers.sportradar as provider
+
+    monkeypatch.setattr(provider, "reserve_provider_request", lambda endpoint: {
+        "allowed": True,
+        "used": 0,
+        "limit": 900,
+        "remaining": 900,
+        "window_days": 30,
+        "wait_seconds": 0.0,
+    })
+
+
 def client_with_response(response):
     def handler(request):
         assert request.url.path == "/soccer/trial/v4/en/competitions.json"
