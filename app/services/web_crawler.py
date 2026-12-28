@@ -345,7 +345,8 @@ async def collect_registered_sources(
             now_utc = datetime.now(timezone.utc)
             url = str(source["url"]).replace("{today}", now_utc.strftime("%Y%m%d")).replace(
                 "{week_ahead}", (now_utc + timedelta(days=7)).strftime("%Y%m%d"))
-            result = {"source": name, "format": fmt, "url": url, "status": "failed",
+            result = {"source": name, "provider": str(source.get("provider") or name),
+                      "format": fmt, "url": url, "status": "failed",
                       "rows_seen": 0, "stored": 0}
             if not _safe_url(url):
                 result["reason"] = "source_url_not_public_https"
