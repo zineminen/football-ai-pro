@@ -499,7 +499,10 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
                 "offsides": {"home": num("home_offsides"), "away": num("away_offsides")},
                 "saves": {"home": num("home_saves"), "away": num("away_saves")},
                 "passes": {"home": num("home_passes"), "away": num("away_passes")},
-                "pass_completion_rate": {"home": num("home_passes_acc"), "away": num("away_passes_acc")},
+                "pass_completion_rate": {
+                    "home": round(num("home_passes_acc") / num("home_passes") * 100, 2) if num("home_passes_acc") is not None and num("home_passes") not in (None, 0) else None,
+                    "away": round(num("away_passes_acc") / num("away_passes") * 100, 2) if num("away_passes_acc") is not None and num("away_passes") not in (None, 0) else None,
+                },
                 "crosses": {"home": num("home_crosses"), "away": num("away_crosses")},
                 "cross_completion_rate": {"home": num("home_crosses_acc"), "away": num("away_crosses_acc")},
                 "xg": {"home": num("home_xg"), "away": num("away_xg")},
@@ -674,7 +677,7 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
                 "match_id": str(match_id),
                 "bookmaker": record.get("bookmaker"),
                 "_market_quotes": [{
-                    "market": record.get("market"), "scope": record.get("scope"),
+                    "bookmaker": record.get("bookmaker"), "market": record.get("market"), "scope": record.get("scope"),
                     "line": record.get("line"), "selection": record.get("selection"),
                     "odds": current_price, "odds_open": record.get("odds_open"),
                 }],
