@@ -8,6 +8,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import ipaddress
 import socket
 import re
@@ -16,7 +17,7 @@ import unicodedata
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 from fastapi import APIRouter, Header, HTTPException, Query
@@ -32,6 +33,8 @@ router = APIRouter()
 
 # Crawl scope is derived only from the existing league registry.
 # No new competition can be introduced by a crawler URL or page.
+_SPORTMONKS_LEAGUE_ID_CACHE: dict[str, int] = {}
+
 CRAWLER_LEAGUES = frozenset(
     key for key, cfg in LEAGUES.items()
     if cfg.get("dataset") and cfg.get("provider_collection_enabled") is True
@@ -834,7 +837,7 @@ async def collect_public_data(
             if not _safe_url(url):
                 continue
             try:
-                response = await client.get(url)
+                response = await client.get(url, headers=request_headers, timeout=45 if request_headers else 25)
                 if response.status_code == 404:
                     results.append({"season": season, "status": "not_published"})
                     continue
@@ -1046,7 +1049,9 @@ async def collect_registered_sources(
             name, fmt = source["name"], source["format"]
             now_utc = datetime.now(timezone.utc)
             url = str(source["url"]).replace("{today}", now_utc.strftime("%Y%m%d")).replace(
-                "{week_ahead}", (now_utc + timedelta(days=7)).strftime("%Y%m%d"))
+                "{week_ahead}", (now_utc + timedelta(days=7)).strftime("%Y%m%d")).replace(
+                "{past_week_iso}", (now_utc - timedelta(days=7)).date().isoformat()).replace(
+                "{week_ahead_iso}", (now_utc + timedelta(days=7)).date().isoformat())
             result = {"source": name, "provider": str(source.get("provider") or name),
                       "format": fmt, "url": url, "status": "failed",
                       "rows_seen": 0, "stored": 0}
@@ -1057,6 +1062,50 @@ async def collect_registered_sources(
                 source_results.append(result)
                 continue
             _record_source_state(key, name, status="fetching", attempted_at=now_utc)
+            request_headers = {}
+            if str(source.get("provider") or "").strip().lower() == "sportmonks":
+                token = os.getenv(str(source.get("auth_env_var") or "SPORTMONKS_API_TOKEN"), "")
+                if not token:
+                    result.update({"status": "missing_credentials", "reason": "SPORTMONKS_API_TOKEN_not_configured"})
+                    _record_source_state(key, name, status="missing_credentials", error="SPORTMONKS_API_TOKEN_not_configured", attempted_at=now_utc)
+                    source_results.append(result)
+                    continue
+                request_headers[str(source.get("auth_header") or "Authorization")] = token
+                league_id = _SPORTMONKS_LEAGUE_ID_CACHE.get(key)
+                if not league_id:
+                    search_name = quote(str(source.get("league_name") or LEAGUES[key]["name"]))
+                    search_url = f"https://api.sportmonks.com/v3/football/leagues/search/{search_name}?include=country&per_page=50"
+                    search_response = await client.get(search_url, headers=request_headers)
+                    search_response.raise_for_status()
+                    search_payload = search_response.json()
+                    league_rows = search_payload.get("data", []) if isinstance(search_payload, dict) else []
+                    aliases = {_identity_team(value) for value in (source.get("league_aliases") or [source.get("league_name")]) if value}
+                    country_target = _identity_team(source.get("country_name") or "")
+                    exact_rows = []
+                    for league_row in league_rows if isinstance(league_rows, list) else []:
+                        if not isinstance(league_row, dict) or _identity_team(league_row.get("name")) not in aliases:
+                            continue
+                        country_obj = league_row.get("country")
+                        if isinstance(country_obj, dict) and isinstance(country_obj.get("data"), dict):
+                            country_obj = country_obj["data"]
+                        country_name = country_obj.get("name") if isinstance(country_obj, dict) else None
+                        if country_target and country_name and _identity_team(country_name) == country_target:
+                            exact_rows.append(league_row)
+                        elif not country_name:
+                            exact_rows.append(league_row)
+                    if len(exact_rows) != 1 or exact_rows[0].get("id") is None:
+                        result.update({"status": "coverage_missing", "reason": "league_not_uniquely_resolved_in_SportMonks"})
+                        _record_source_state(key, name, status="coverage_missing", error=result["reason"], attempted_at=now_utc)
+                        source_results.append(result)
+                        continue
+                    league_id = int(exact_rows[0]["id"])
+                    _SPORTMONKS_LEAGUE_ID_CACHE[key] = league_id
+                past_week = (now_utc - timedelta(days=7)).date().isoformat()
+                week_ahead = (now_utc + timedelta(days=7)).date().isoformat()
+                include = "odds.market;odds.bookmaker;participants;league;venue;referees.referee;referees.type;lineups.player;lineups.type;lineups.position;expectedLineups.player;sidelined.player;sidelined.type;events.type;events.player;events.related_player;statistics.type;ballCoordinates.type;state;scores"
+                url = (f"https://api.sportmonks.com/v3/football/fixtures/between/{past_week}/{week_ahead}"
+                       f"?include={include}&filters=fixtureLeagues:{league_id}&filters=markets:1,12,28&per_page=50")
+                result["url"] = url
             if not _safe_url(url):
                 result["reason"] = "source_url_not_public_https"
                 source_results.append(result)
