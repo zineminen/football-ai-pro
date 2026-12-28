@@ -29,7 +29,7 @@ PRIMEIRA_LIGA_PROBE_SEASON = 2024
 
 
 def _authorize(x_collection_token: str | None) -> None:
-    expected_token = settings.sportradar_test_token
+    expected_token = settings.fap_collection_token
     if not expected_token or not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
         raise HTTPException(status_code=401, detail={"status": "unauthorized"})
 
