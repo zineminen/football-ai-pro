@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-SNAPSHOT_TARGETS = {"T-120": 120, "T-60": 60, "T-30": 30}
+SNAPSHOT_TARGETS = {"T-24H": 1440, "T-6H": 360, "T-1H": 60, "T-30M": 30}
 SNAPSHOT_TOLERANCE_MINUTES = 7
 
 
