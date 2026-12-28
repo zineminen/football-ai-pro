@@ -135,11 +135,11 @@ def test_openfootball_world_text_feed_parses_historical_date_only_rows():
     from app.services.source_adapters import parse_source_payload
 
     payload = (
-        b"= Australia | A-League 2024/25\\n"
-        b"  Fri Oct 18 2024\\n"
-        b"    19:35  Central Coast Mariners  v Melbourne Victory        0-0\\n"
-        b"  Sat Oct 19\\n"
-        b"           Auckland FC             v Brisbane Roar            2-0 (1-0)\\n"
+        b"= Australia | A-League 2024/25\n"
+        b"  Fri Oct 18 2024\n"
+        b"    19:35  Central Coast Mariners  v Melbourne Victory        0-0\n"
+        b"  Sat Oct 19\n"
+        b"           Auckland FC             v Brisbane Roar            2-0 (1-0)\n"
     )
     rows = parse_source_payload(payload, "text/plain", "footballtxt",
                                 source_config={"timezone":"Australia/Sydney",
@@ -158,7 +158,7 @@ def test_openfootball_world_text_feed_parses_historical_date_only_rows():
 def test_japan_historical_csv_accepts_date_without_invented_kickoff():
     from app.services.source_adapters import parse_source_payload
 
-    payload = b"Season,Date,Home,Away,HG,AG,Res\\n2026,21/12/26,Tokyo FC,Osaka FC,2,1,H\\n"
+    payload = b"Season,Date,Home,Away,HG,AG,Res\n2026,21/12/26,Tokyo FC,Osaka FC,2,1,H\n"
     rows = parse_source_payload(payload, "text/csv", "csv",
                                 source_config={"timezone":"Asia/Tokyo",
                                                "competition_scope":"adult_men_first_team",
