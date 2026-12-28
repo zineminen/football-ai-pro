@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import urllib.request
+from urllib.error import HTTPError
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -60,6 +62,46 @@ def main():
             "inserted": result["persistence"]["inserted"],
             "already_present": result["persistence"]["already_present"],
         }))
+    train_started_at = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+    training = None
+    for attempt in range(1, 7):
+        train_request = urllib.request.Request(
+            f"{API_BASE}/v1/models/retrain/EFL_CHAMPIONSHIP",
+            data=b"",
+            headers={"X-Collection-Token": TOKEN},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(train_request, timeout=600) as response:
+                training = json.loads(response.read().decode("utf-8"))
+            if training.get("status") == "trained":
+                break
+            raise RuntimeError(f"Independent Championship model training failed: {training}")
+        except HTTPError as exc:
+            if exc.code not in {409, 429, 502, 503, 504}:
+                raise
+            # A gateway response can arrive while the API is committing the
+            # artifact. Check durable state before ever submitting a second fit.
+            try:
+                with urllib.request.urlopen(f"{API_BASE}/v1/models/retrain-all", timeout=30) as response:
+                    state = json.loads(response.read().decode("utf-8"))
+                model = (state.get("models") or {}).get("EFL_CHAMPIONSHIP") or {}
+                trained_at = model.get("trained_at")
+                if trained_at:
+                    parsed = __import__("datetime").datetime.fromisoformat(trained_at.replace("Z", "+00:00"))
+                    if parsed >= train_started_at and model.get("model_ready") is True:
+                        training = {"status": "trained", "verified_via": "durable_model_artifact"}
+                        break
+            except Exception:
+                pass
+            delay = 300 if exc.code == 429 else 30
+            print(json.dumps({"training_attempt": attempt, "http_status": exc.code, "retry_in_seconds": delay}))
+            if attempt == 6:
+                raise
+            time.sleep(delay)
+    if not training or training.get("status") != "trained":
+        raise RuntimeError("EFL historical data imported, but independent model training did not complete.")
+
     print(json.dumps({
         "status": "completed",
         "league_key": "EFL_CHAMPIONSHIP",
@@ -68,6 +110,7 @@ def main():
         "inserted": inserted,
         "already_present": already_present,
         "kickoff_precision": "date_only",
+        "training": training,
     }, ensure_ascii=False))
 
 
