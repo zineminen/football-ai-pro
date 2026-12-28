@@ -121,6 +121,7 @@ def test_league_model_trains_and_returns_probabilities_from_verified_history():
     }
     assert handicap["recommendation_eligible"] is (
         handicap["validation_quality"] == "validated_better_than_prevalence_baseline"
+        and prediction["draw_validation"]["status"] == "passed"
     )
     if not handicap["recommendation_eligible"]:
         assert handicap["quality_warning"]
@@ -272,9 +273,14 @@ def test_half_time_full_time_model_trains_only_when_verified_period_scores_exist
     status = get_league_model_status(db, "EPL")
     assert status["modules"]["half_time_full_time"] == "trained"
     prediction = predict_from_league_model(db, "EPL", "team-1", "team-2")
-    assert prediction["status"] == "blocked"
+    assert prediction["status"] == "partial"
     assert prediction["draw_validation"]["status"] == "blocked"
     assert prediction["recommendation_eligible"] is False
+    htft = prediction["half_time_full_time_prediction"]
+    assert htft["status"] == "completed"
+    assert htft["sample_count"] == 120
+    assert len(htft["distribution"]) == 9
+    assert abs(sum(htft["distribution"].values()) - 100) < 0.1
     db.close()
 
 
@@ -499,4 +505,4 @@ def test_draw_validation_gate_can_assess_champion_when_challenger_is_not_enabled
     result = _draw_validation_gate(metrics, challenger_enabled=False)
     assert result["status"] == "passed"
     assert result["draw_top_picks"] == 100
-    assert result["draw_precision"] == 0.22
+    assert result["draw_precision"] == 0.42
