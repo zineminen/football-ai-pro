@@ -96,7 +96,7 @@ def _safe_url(url: str) -> bool:
 
 def _identity_team(value: Any) -> str:
     text = unicodedata.normalize('NFKD', str(value or '')).encode('ascii', 'ignore').decode('ascii')
-    text = re.sub(r'\\b(fc|cf|afc|sc|club)\\b', ' ', text, flags=re.I)
+    text = re.sub(r'\b(fc|cf|afc|sc|club)\b', ' ', text, flags=re.I)
     return re.sub(r'[^a-z0-9]+', '', text.casefold())
 
 
@@ -122,8 +122,11 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
     observations = list(merged.get('_source_observations') or [])
     conflicts = list(merged.get('_field_conflicts') or [])
     observed_at = datetime.now(timezone.utc).isoformat()
-    observations.append({'source': source_name, 'source_url': source_url,
-                         'source_record_id': source_record_id, 'observed_at': observed_at})
+    already_seen = any(item.get('source') == source_name and
+                       item.get('source_record_id') == source_record_id for item in observations)
+    if not already_seen:
+        observations.append({'source': source_name, 'source_url': source_url,
+                             'source_record_id': source_record_id, 'observed_at': observed_at})
     protected = {'_source_observations', '_field_conflicts'}
     for field, value in incoming.items():
         if field in protected or value in (None, '', [], {}):
@@ -131,7 +134,7 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
         current = merged.get(field)
         if current in (None, '', [], {}):
             merged[field] = value
-        elif current != value:
+        elif current != value and not already_seen:
             conflicts.append({'field': field, 'existing_value': current,
                               'incoming_value': value, 'incoming_source': source_name,
                               'incoming_source_url': source_url, 'observed_at': observed_at})
