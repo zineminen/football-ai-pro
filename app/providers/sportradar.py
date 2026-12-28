@@ -550,7 +550,7 @@ class SportradarClient:
         if not api_key or not api_key.strip():
             raise ProviderNotConfigured("SPORTRADAR_ODDS_API_KEY or SPORTRADAR_API_KEY is not configured.")
         endpoint = f"sports/{sport_id}/schedules/{date}/schedules"
-        self._reserve_quota(f"oddscomparison-prematch/{endpoint}")
+        await self._reserve_quota(f"oddscomparison-prematch/{endpoint}")
         url = f"https://api.sportradar.com/oddscomparison-prematch/{self.access_level}/v2/en/{endpoint}.json"
         try:
             async with httpx.AsyncClient(
@@ -574,7 +574,7 @@ class SportradarClient:
         if status == 404:
             raise SportradarAPIError("endpoint", "Odds Comparison daily schedules endpoint was not found.", status)
         if status == 429:
-            raise SportradarAPIError("rate_limit", "Odds Comparison request quota/rate limit reached.", status)
+            self._rate_limit_error(response, "Sportradar Odds Comparison")
         if status >= 500:
             raise SportradarAPIError("upstream", "Odds Comparison service returned a server error.", status)
         if status < 200 or status >= 300:
@@ -660,7 +660,7 @@ class SportradarClient:
         if status == 404:
             raise SportradarAPIError("endpoint", "Odds Comparison event markets endpoint was not found.", status)
         if status == 429:
-            raise SportradarAPIError("rate_limit", "Odds Comparison request quota/rate limit reached.", status)
+            self._rate_limit_error(response, "Sportradar Odds Comparison")
         if status >= 500:
             raise SportradarAPIError("upstream", "Odds Comparison service returned a server error.", status)
         if status < 200 or status >= 300:
