@@ -1138,7 +1138,7 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
             result_label.update({"home_score": final_scores["home"], "away_score": final_scores["away"]})
         if match_status == "finished" and {"home", "away"}.issubset(scores.get("half", {})):
             result_label.update({"half_home_score": scores["half"]["home"], "half_away_score": scores["half"]["away"]})
-        has_player_stats = any(any(player.get(k) is not None for k in ("minutes", "goals", "assists", "shots", "tackles", "interceptions", "clearances", "blocks", "saves", "xg", "xa", "rating")) for player in player_rows)
+        has_player_stats = any(any(player.get(k) is not None for k in ("minutes", "goals", "assists", "shots", "passes", "key_passes", "crosses", "tackles", "interceptions", "clearances", "blocks", "saves", "yellow_cards", "red_cards", "xg", "xa", "rating")) for player in player_rows)
         formation_items = _sm_data(fixture.get("formations"))
         for formation_item in formation_items if isinstance(formation_items, list) else []:
             if isinstance(formation_item, dict):
