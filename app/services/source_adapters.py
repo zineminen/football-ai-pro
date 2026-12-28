@@ -29,20 +29,20 @@ EXCLUDED_PROVIDER_MARKERS = ("sportradar", "api_football", "api-football")
 _PUBLIC_SOURCE_BASE = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/data"
 _OPENFOOTBALL_BASE = "https://raw.githubusercontent.com/openfootball/football.json/master/2026-27"
 _LEAGUE_FEEDS = {
-    "EPL": ("ENG_1_premier-league", "en.1.json", "Europe/London"),
-    "EFL_CHAMPIONSHIP": ("ENG_2_championship", "en.2.json", "Europe/London"),
-    "LALIGA": ("ESP_1_la-liga", "es.1.json", "Europe/Madrid"),
-    "SERIE_A": ("ITA_1_serie-a", "it.1.json", "Europe/Rome"),
-    "BUNDESLIGA": ("GER_1_bundesliga", "de.1.json", "Europe/Berlin"),
-    "LIGUE_1": ("FRA_1_ligue-1", "fr.1.json", "Europe/Paris"),
-    "J_LEAGUE": ("JPN_1_j1-league", None, "Asia/Tokyo"),
-    "A_LEAGUE_MEN": ("AUS_1_a-league", None, "Australia/Sydney"),
+    "EPL": ("ENG_1_premier-league", "en.1.json", "Europe/London", "E0"),
+    "EFL_CHAMPIONSHIP": ("ENG_2_championship", "en.2.json", "Europe/London", "E1"),
+    "LALIGA": ("ESP_1_la-liga", "es.1.json", "Europe/Madrid", "SP"),
+    "SERIE_A": ("ITA_1_serie-a", "it.1.json", "Europe/Rome", "I1"),
+    "BUNDESLIGA": ("GER_1_bundesliga", "de.1.json", "Europe/Berlin", "D1"),
+    "LIGUE_1": ("FRA_1_ligue-1", "fr.1.json", "Europe/Paris", "F1"),
+    "J_LEAGUE": ("JPN_1_j1-league", None, "Asia/Tokyo", None),
+    "A_LEAGUE_MEN": ("AUS_1_a-league", None, "Australia/Sydney", None),
 }
 
 
 def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
     registry: dict[str, list[dict[str, Any]]] = {}
-    for league, (folder, json_file, tz) in _LEAGUE_FEEDS.items():
+    for league, (folder, json_file, tz, fd_code) in _LEAGUE_FEEDS.items():
         if league not in LEAGUES or LEAGUES[league].get("provider_collection_enabled") is not True:
             continue
         feeds = [{
@@ -68,6 +68,23 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "format": "json",
                 "timezone": tz,
                 "competition_scope": "adult_men_first_team",
+            })
+        if fd_code:
+            feeds.append({
+                "name": "football-data.co.uk",
+                "provider": "football-data.co.uk",
+                "url": f"https://www.football-data.co.uk/mmz4281/2627/{fd_code}.csv",
+                "format": "csv",
+                "timezone": tz,
+                "competition_scope": "adult_men_first_team",
+                "date_field": "Date",
+                "time_field": "Time",
+                "home_field": "HomeTeam",
+                "away_field": "AwayTeam",
+                "full_time_home_field": "FTHG",
+                "full_time_away_field": "FTAG",
+                "half_time_home_field": "HTHG",
+                "half_time_away_field": "HTAG",
             })
         registry[league] = feeds
     return registry
@@ -187,15 +204,26 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
         if not isinstance(record, dict):
             continue
         row = {canonical: record.get(provider) for provider, canonical in field_map.items()}
-        home = record.get("team1") or record.get("home") or row.get("home_team")
-        away = record.get("team2") or record.get("away") or row.get("away_team")
-        date_value = record.get("date") or row.get("match_date")
-        time_value = record.get("time") or row.get("match_time")
+        home = (record.get("team1") or record.get("home") or
+                record.get(source_config.get("home_field", "")) or row.get("home_team"))
+        away = (record.get("team2") or record.get("away") or
+                record.get(source_config.get("away_field", "")) or row.get("away_team"))
+        date_value = record.get("date") or record.get(source_config.get("date_field", "")) or row.get("match_date")
+        time_value = record.get("time") or record.get(source_config.get("time_field", "")) or row.get("match_time")
         if home and away:
             row["home_team"], row["away_team"] = str(home).strip(), str(away).strip()
         if date_value and time_value:
             try:
-                local_dt = datetime.strptime(f"{str(date_value).strip()} {str(time_value).strip()}", "%Y-%m-%d %H:%M")
+                date_text = str(date_value).strip()
+                local_dt = None
+                for date_format in ("%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y"):
+                    try:
+                        local_dt = datetime.strptime(f"{date_text} {str(time_value).strip()}", f"{date_format} %H:%M")
+                        break
+                    except ValueError:
+                        continue
+                if local_dt is None:
+                    raise ValueError("unsupported date/time")
                 local_dt = local_dt.replace(tzinfo=ZoneInfo(source_config.get("timezone", "UTC")))
                 row["kickoff_utc"] = local_dt.astimezone(timezone.utc).isoformat()
             except (ValueError, KeyError):
@@ -205,11 +233,13 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
             row["is_adult_competition"] = True
         score = record.get("score") if isinstance(record.get("score"), dict) else {}
         ft = score.get("ft") if isinstance(score, dict) else None
-        home_score, away_score = record.get("ft_home"), record.get("ft_away")
+        home_score = record.get("ft_home") if record.get("ft_home") is not None else record.get(source_config.get("full_time_home_field", ""))
+        away_score = record.get("ft_away") if record.get("ft_away") is not None else record.get(source_config.get("full_time_away_field", ""))
         if isinstance(ft, list) and len(ft) == 2:
             home_score, away_score = ft[0], ft[1]
         ht = score.get("ht") if isinstance(score, dict) else None
-        half_home, half_away = record.get("ht_home"), record.get("ht_away")
+        half_home = record.get("ht_home") if record.get("ht_home") is not None else record.get(source_config.get("half_time_home_field", ""))
+        half_away = record.get("ht_away") if record.get("ht_away") is not None else record.get(source_config.get("half_time_away_field", ""))
         if isinstance(ht, list) and len(ht) == 2:
             half_home, half_away = ht[0], ht[1]
         finished = home_score not in (None, "") and away_score not in (None, "")
