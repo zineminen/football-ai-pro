@@ -139,3 +139,25 @@ def test_report_marks_market_as_reference_only_and_reports_coverage():
     assert reference["snapshot_present_count"] == 2
     assert reference["calculated_snapshot_count"] == 1
     assert reference["prediction_count"] == 1
+
+
+def test_market_probabilities_normalize_percentages_and_reject_unavailable_quotes():
+    from scripts.audit_online_predictions import _market_probabilities
+
+    row = {
+        "market_consensus": {
+            "status": "calculated",
+            "home": 46.0,
+            "draw": 26.0,
+            "away": 28.0,
+        }
+    }
+    normalized = _market_probabilities(row)
+    assert normalized == {
+        "home_win": 0.46,
+        "draw": 0.26,
+        "away_win": 0.28,
+    }
+    assert _market_probabilities({
+        "market_consensus": {"status": "unavailable", "bookmaker_count": 0}
+    }) is None
