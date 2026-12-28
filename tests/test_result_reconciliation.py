@@ -58,7 +58,8 @@ def test_duplicate_event_conflicting_scores_is_quarantined_as_conflict():
         {"matches": [event(), event(home_score=3)]},
         observed_at=NOW,
     )
-    assert result["accepted_candidate_count"] == 1
+    assert result["accepted_candidate_count"] == 0
+    assert result["excluded"]["event_conflicting_duplicate_quarantined"] == 1
     assert result["conflicts"][0]["reason"] == "duplicate_event_conflicting_scores_in_same_schedule"
 
 
