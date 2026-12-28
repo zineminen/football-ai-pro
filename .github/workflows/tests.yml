@@ -6,6 +6,7 @@ on:
       - "feature/**"
       - "fix/**"
       - "research/**"
+      - "experiment/**"
   pull_request:
     branches:
       - main
