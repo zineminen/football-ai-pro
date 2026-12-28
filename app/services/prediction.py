@@ -23,7 +23,7 @@ def run_prediction(db: Session, match: Match) -> dict:
             )
         if home_id == away_id:
             raise QualityGateError("Home and away team IDs resolve to the same provider team.")
-        result = predict_from_league_model(db, match.league_key, home_id, away_id)
+        result = predict_from_league_model(db, match.league_key, home_id, away_id, kickoff_utc=match.kickoff_utc)
         if result.get("status") != "completed":
             raise QualityGateError(result.get("reason", "A trained league-specific model is unavailable."))
         run.status = "completed"
