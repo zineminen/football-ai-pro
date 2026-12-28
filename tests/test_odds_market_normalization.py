@@ -1,0 +1,83 @@
+from app.providers.sportradar import _summarize_prematch_markets
+
+
+def _book(name, prices):
+    return {
+        "name": name,
+        "outcomes": [
+            {"type": outcome, "odds_decimal": price}
+            for outcome, price in prices.items()
+        ],
+    }
+
+
+def test_normalizes_multiple_market_types_without_league_filter():
+    markets = [
+        {
+            "name": "1x2",
+            "books": [
+                _book("Book A", {"home": 2.0, "draw": 3.5, "away": 4.0}),
+                _book("Book B", {"home": 2.1, "draw": 3.4, "away": 3.9}),
+            ],
+        },
+        {
+            "name": "asian handicap",
+            "specifiers": {"hcp": "-0.5"},
+            "books": [
+                _book("Book A", {"home": 1.9, "away": 1.95}),
+                _book("Book B", {"home": 1.91, "away": 1.94}),
+            ],
+        },
+        {
+            "name": "handicap",
+            "specifiers": {"hcp": "-1"},
+            "books": [
+                _book("Book A", {"home": 2.2, "draw": 3.4, "away": 2.9}),
+            ],
+        },
+    ]
+
+    result = _summarize_prematch_markets(markets)
+
+    assert result["status"] == "calculated"
+    assert result["market_count"] == 3
+    assert {item["market_name"] for item in result["markets"]} == {
+        "1x2", "asian handicap", "handicap"
+    }
+    for item in result["markets"]:
+        assert abs(sum(item["no_vig_median"].values()) - 100) < 0.01
+
+
+def test_keeps_different_handicap_lines_separate():
+    markets = [
+        {
+            "name": "asian handicap",
+            "specifiers": {"hcp": "-0.5"},
+            "books": [_book("Book A", {"home": 1.9, "away": 1.95})],
+        },
+        {
+            "name": "asian handicap",
+            "specifiers": {"hcp": "-1"},
+            "books": [_book("Book A", {"home": 2.2, "away": 1.7})],
+        },
+    ]
+
+    result = _summarize_prematch_markets(markets)
+
+    assert result["market_count"] == 2
+    assert len({item["market_specifier"] for item in result["markets"]}) == 2
+
+
+def test_ignores_incomplete_or_invalid_bookmaker_quotes():
+    markets = [{
+        "name": "1x2",
+        "books": [
+            _book("Incomplete", {"home": 2.0, "draw": 3.0}),
+            _book("Invalid", {"home": 1.0, "draw": 3.0, "away": 4.0}),
+        ],
+    }]
+
+    result = _summarize_prematch_markets(markets)
+
+    assert result["status"] == "unavailable"
+    assert result["market_count"] == 0
