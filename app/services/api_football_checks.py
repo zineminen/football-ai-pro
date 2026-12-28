@@ -142,3 +142,68 @@ async def api_football_primeira_liga_coverage_check(x_collection_token: str | No
         }) from None
     except ApiFootballAPIError as exc:
         _raise_provider_error(exc)
+
+
+
+_last_primeira_fixtures_check_at = 0.0
+
+
+@router.get("/v1/providers/api-football/primeira-liga-fixtures-check")
+@router.post("/v1/providers/api-football/primeira-liga-fixtures-check")
+async def api_football_primeira_liga_fixtures_check(x_collection_token: str | None = Header(default=None)):
+    """One-call, read-only audit of Primeira Liga 2024 fixture/result completeness."""
+    global _last_primeira_fixtures_check_at
+    _authorize(x_collection_token)
+    client = ApiFootballClient()
+    _check_configured(client)
+    _check_cooldown(_last_primeira_fixtures_check_at, "Primeira Liga fixtures audit")
+    _last_primeira_fixtures_check_at = time.monotonic()
+    try:
+        result = await client.fetch_fixtures(PRIMEIRA_LIGA_ID, PRIMEIRA_LIGA_PROBE_SEASON)
+        fixtures = result.get("response") or []
+        status_counts: dict[str, int] = {}
+        completed = 0
+        score_complete = 0
+        identity_mismatch = 0
+        for row in fixtures:
+            if not isinstance(row, dict):
+                continue
+            fixture = row.get("fixture") if isinstance(row.get("fixture"), dict) else {}
+            league = row.get("league") if isinstance(row.get("league"), dict) else {}
+            status = (fixture.get("status") or {}).get("short") if isinstance(fixture.get("status"), dict) else None
+            status_key = str(status or "unknown").upper()
+            status_counts[status_key] = status_counts.get(status_key, 0) + 1
+            if status_key in {"FT", "AET", "PEN"}:
+                completed += 1
+                goals = row.get("goals") if isinstance(row.get("goals"), dict) else {}
+                if isinstance(goals.get("home"), int) and isinstance(goals.get("away"), int):
+                    score_complete += 1
+            if league and (
+                league.get("id") != PRIMEIRA_LIGA_ID
+                or str(league.get("country") or "").lower() != "portugal"
+                or str(league.get("name") or "").lower() != "primeira liga"
+            ):
+                identity_mismatch += 1
+        return {
+            "status": "audited",
+            "provider": "api_football",
+            "validation_scope": "one read-only fixtures request for Portugal Primeira Liga 2024",
+            "league_id": PRIMEIRA_LIGA_ID,
+            "season": PRIMEIRA_LIGA_PROBE_SEASON,
+            "fixture_count": len(fixtures),
+            "completed_count": completed,
+            "completed_with_fulltime_scores": score_complete,
+            "status_counts": status_counts,
+            "competition_identity_mismatch_count": identity_mismatch,
+            "paging": result.get("paging") or {},
+            "persisted": False,
+            "training_enabled": False,
+            "note": "Audit only. Third-party fixture results require independent result verification before being accepted into training.",
+        }
+    except ProviderNotConfigured:
+        raise HTTPException(status_code=503, detail={
+            "status": "not_configured",
+            "message": "API_FOOTBALL_API_KEY is not configured in the server environment.",
+        }) from None
+    except ApiFootballAPIError as exc:
+        _raise_provider_error(exc)
