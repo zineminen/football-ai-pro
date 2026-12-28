@@ -132,6 +132,7 @@ def _summarize(result: dict[str, Any]) -> dict[str, Any]:
                 "predicted_class_counts": fold.get("predicted_class_counts"),
                 "class_recall": fold.get("class_recall"),
                 "nested_draw_calibration": fold.get("nested_draw_calibration"),
+                "draw_probability_calibration_bins": fold.get("draw_probability_calibration_bins"),
             }
             for fold in folds
         ],
