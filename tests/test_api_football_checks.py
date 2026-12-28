@@ -109,3 +109,48 @@ def test_api_football_plan_restriction_is_not_reported_as_upstream_failure(monke
     assert response.json()["detail"]["category"] == "plan_restriction"
     assert response.json()["detail"]["diagnostics"]["provider_error_fields"] == ["plan"]
     assert "API_FOOTBALL_API_KEY" not in response.text
+
+
+
+def test_primeira_liga_coverage_check_uses_portuguese_2024_probe(monkeypatch):
+    import app.services.api_football_checks as checks
+
+    class FakeClient:
+        def status(self):
+            from app.providers.base import ProviderStatus
+            return ProviderStatus("api_football", True, "configured")
+
+        async def fetch_league_coverage(self, league_id, season):
+            assert league_id == 266
+            assert season == 2024
+            return {
+                "status": "available",
+                "provider": "api_football",
+                "league_id": league_id,
+                "season": season,
+                "coverage": {"fixtures": True, "standings": True},
+            }
+
+    monkeypatch.setattr(checks, "ApiFootballClient", FakeClient)
+    monkeypatch.setattr(checks.settings, "sportradar_test_token", "collection-test-token")
+    monkeypatch.setattr(checks, "_last_primeira_check_at", -1_000_000.0)
+    response = client.post(
+        "/v1/providers/api-football/primeira-liga-coverage-check",
+        headers={"X-Collection-Token": "collection-test-token"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "connected"
+    assert body["competition_identity_expected"]["country"] == "Portugal"
+    assert body["competition_identity_expected"]["gender"] == "men"
+    assert body["probe"]["league_id"] == 266
+    assert body["probe"]["season"] == 2024
+    assert body["fixture_collection_enabled"] is False
+
+
+def test_primeira_liga_coverage_check_requires_collection_token(monkeypatch):
+    import app.services.api_football_checks as checks
+
+    monkeypatch.setattr(checks.settings, "sportradar_test_token", "collection-test-token")
+    response = client.post("/v1/providers/api-football/primeira-liga-coverage-check")
+    assert response.status_code == 401
