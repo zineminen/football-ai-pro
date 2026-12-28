@@ -45,7 +45,7 @@ DATA_BLOCKS: dict[str, dict[str, Any]] = {
     "10_lineup": {"name": "阵容信息", "phase": "pre", "fields": [
         "lineup_confirmed", "lineup_published_at", "formation", "starting_xi",
         "substitutes", "player_positions", "shirt_numbers", "captain",
-        "absent_players", "injury_suspension_list"]},
+        "absent_players", "injury_suspension_list", "expected_starting_xi", "expected_lineup_status"]},
     "11_squad_strength": {"name": "阵容强度", "phase": "pre", "fields": [
         "starting_xi_market_value", "average_player_rating", "missing_core_players",
         "starting_lineup_stability", "average_age", "experience", "formation_structure",
