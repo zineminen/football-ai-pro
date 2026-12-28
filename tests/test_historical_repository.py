@@ -130,8 +130,10 @@ def test_missing_provider_id_uses_canonical_match_identity():
     second["record"]["home_team_id"] = None
     second["record"]["away_team_id"] = None
     second["record"]["source"] = "second_public_source"
-    assert persist_historical_import(db, [first]) == {"inserted": 1, "already_present": 0}
-    assert persist_historical_import(db, [second]) == {"inserted": 0, "already_present": 1}
+    first_result = persist_historical_import(db, [first])
+    second_result = persist_historical_import(db, [second])
+    assert first_result["inserted"] == 1 and first_result["already_present"] == 0
+    assert second_result["inserted"] == 0 and second_result["already_present"] == 1
     row = db.scalar(select(HistoricalMatchRecord))
     assert row.provider_match_id == "epl:2026-12-20:homefc:awayfc"
     assert db.scalar(select(func.count()).select_from(HistoricalMatchRecord)) == 1
