@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.services.public_efl_history import collect_cross_checked_efl_history
 
