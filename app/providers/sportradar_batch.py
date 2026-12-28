@@ -1364,6 +1364,50 @@ def _enrichment_refresh_due(match_id: int, section: str, kickoff_utc: datetime, 
     return age >= interval, last_capture, interval
 
 
+def _scope_missing_players_to_fixture(data: dict[str, Any], fixture: dict[str, Any]) -> dict[str, Any]:
+    """Keep only missing-player entries whose team names exactly match this fixture."""
+    raw_entries = data.get("missing_players")
+    expected = {
+        " ".join(str(fixture.get(side) or "").casefold().split())
+        for side in ("home_team", "away_team")
+    }
+    expected.discard("")
+    if not isinstance(raw_entries, list):
+        return {
+            **data,
+            "scope_status": "provider_team_list_missing",
+            "fixture_teams": sorted(expected),
+            "matched_fixture_teams": [],
+            "missing_players": [],
+            "provider_raw_missing_players": raw_entries,
+            "record_count": 0,
+            "player_count": 0,
+        }
+
+    filtered = [
+        item for item in raw_entries
+        if isinstance(item, dict)
+        and " ".join(str(item.get("name") or "").casefold().split()) in expected
+    ]
+    matched = sorted({
+        " ".join(str(item.get("name") or "").casefold().split())
+        for item in filtered
+    })
+    return {
+        **data,
+        "missing_players": filtered,
+        "provider_raw_missing_players": raw_entries,
+        "scope_status": "fixture_team_records_found" if filtered else "no_fixture_team_records_returned",
+        "fixture_teams": sorted(expected),
+        "matched_fixture_teams": matched,
+        "record_count": len(filtered),
+        "player_count": sum(
+            len(item.get("players") or []) for item in filtered
+            if isinstance(item.get("players"), list)
+        ),
+    }
+
+
 @router.post("/v1/providers/sportradar/enrichment/run")
 async def run_upcoming_match_enrichment(x_collection_token: str | None = Header(default=None)):
     """Quota-bounded injury/lineup enrichment: one rotating fixture per six-hour slot."""
@@ -1423,6 +1467,13 @@ async def run_upcoming_match_enrichment(x_collection_token: str | None = Header(
                     continue
                 data = await _invoke(league, f"scheduled_enrichment_{section}", call)
                 if isinstance(data, dict) and data.get("status") == "accessible":
+                    if section == "season_missing_players":
+                        data = _scope_missing_players_to_fixture(data, fixture)
+                    usable = (
+                        data.get("scope_status") == "fixture_team_records_found"
+                        if section == "season_missing_players"
+                        else bool(data.get("lineups")) and data.get("lineups_confirmed") is True
+                    )
                     try:
                         snapshot_id = await asyncio.to_thread(
                             _persist_match_enrichment, match_id, f"sportradar:{section}", data
@@ -1430,6 +1481,10 @@ async def run_upcoming_match_enrichment(x_collection_token: str | None = Header(
                         snapshots_created += 1
                         sections[section] = {
                             "status": "accessible",
+                            "usable": usable,
+                            "scope_status": data.get("scope_status"),
+                            "matched_fixture_teams": data.get("matched_fixture_teams"),
+                            "player_count": data.get("player_count"),
                             "snapshot_id": snapshot_id,
                             "record_count": data.get("record_count"),
                             "market_count": data.get("market_count"),
@@ -1442,7 +1497,7 @@ async def run_upcoming_match_enrichment(x_collection_token: str | None = Header(
                 else:
                     last = _state.get("results", [])[-1] if _state.get("results") else {}
                     sections[section] = {"status": last.get("status", "unavailable"), "detail": last.get("data")}
-            if any(v.get("status") == "accessible" for v in sections.values()):
+            if any(v.get("usable") is True for v in sections.values()):
                 fixtures_enriched += 1
             results.append({**fixture, "sections": sections})
         _state.update({"status": "completed", "current": None, "updated_at": _now()})
