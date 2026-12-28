@@ -159,3 +159,88 @@ def collection_plan(match_payload: dict[str, Any], category_payloads: dict[str, 
         if absent or stale:
             due.append({"block": key, "missing_fields": absent, "reason": "missing_or_stale"})
     return {"blocks_total": len(DATA_BLOCKS), "blocks_due": len(due), "collection_plan": due}
+
+
+
+def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datetime,
+                         quality_status: str = "pending_review",
+                         update_status: str = "new") -> dict[str, dict[str, Any]]:
+    """Project a normalized source row into the exact 20-block coverage contract."""
+    aliases = {
+        "01_match_basics": {
+            "match_id": "match_id", "competition_name": "competition",
+            "competition_id": "competition_id", "season": "season", "round": "round",
+            "stage": "stage", "group": "group", "kickoff_utc": "kickoff_utc",
+            "timezone": "timezone", "match_type": "match_type",
+            "competition_category": "competition_category", "match_status": "match_status",
+        },
+        "02_team_identity": {
+            "home_team_id": "home_team_id", "away_team_id": "away_team_id",
+            "home_team_name_zh": "home_team_name_zh", "away_team_name_zh": "away_team_name_zh",
+            "home_team_name_en": "home_team", "away_team_name_en": "away_team",
+            "team_country": "team_country", "league_membership": "league_membership",
+            "team_abbreviation": "team_abbreviation", "team_logo": "team_logo",
+            "team_category": "team_category", "team_relationship": "team_relationship",
+        },
+    }
+    blocks: dict[str, dict[str, Any]] = {}
+    for block_key, spec in DATA_BLOCKS.items():
+        if block_key == "20_data_quality":
+            continue
+        block: dict[str, Any] = {}
+        for field in spec["fields"]:
+            source_field = aliases.get(block_key, {}).get(field, field)
+            value = row.get(source_field)
+            if block_key == "05_result_labels":
+                labels = row.get("result_label") if isinstance(row.get("result_label"), dict) else {}
+                if field == "full_time_score" and labels.get("home_score") is not None and labels.get("away_score") is not None:
+                    value = f"{labels['home_score']}-{labels['away_score']}"
+                elif field == "half_time_score" and labels.get("half_home_score") is not None and labels.get("half_away_score") is not None:
+                    value = f"{labels['half_home_score']}-{labels['half_away_score']}"
+                elif field == "result_1x2" and labels.get("home_score") is not None and labels.get("away_score") is not None:
+                    value = "home_win" if labels["home_score"] > labels["away_score"] else "draw" if labels["home_score"] == labels["away_score"] else "away_win"
+                elif field == "total_goals" and labels.get("home_score") is not None and labels.get("away_score") is not None:
+                    value = labels["home_score"] + labels["away_score"]
+            if _present(value):
+                block[field] = value
+        blocks[block_key] = block
+    all_feature_fields = [field for key, spec in DATA_BLOCKS.items() if key != "20_data_quality" for field in spec["fields"]]
+    present_count = sum(1 for key, block in blocks.items() for field in DATA_BLOCKS[key]["fields"] if _present(block.get(field)))
+    missing_rate = round(1 - present_count / max(1, len(all_feature_fields)), 4)
+    kickoff = row.get("kickoff_utc")
+    is_pre_kickoff = None
+    if kickoff:
+        try:
+            parsed = datetime.fromisoformat(str(kickoff).replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            is_pre_kickoff = pulled_at.astimezone(timezone.utc) < parsed.astimezone(timezone.utc)
+        except ValueError:
+            is_pre_kickoff = None
+    blocks["20_data_quality"] = {
+        "available_at": row.get("available_at"),
+        "pulled_at": pulled_at.isoformat(),
+        "is_pre_kickoff": is_pre_kickoff,
+        "quality_status": quality_status,
+        "source_name": source_name,
+        "missing_rate": missing_rate,
+        "update_status": update_status,
+    }
+    return blocks
+
+
+def source_category_gaps(row: dict[str, Any], source: dict[str, Any]) -> list[dict[str, Any]]:
+    """Only test fields a source is capable of supplying; post-match blocks wait for final."""
+    blocks = row.get("_block_payloads") if isinstance(row.get("_block_payloads"), dict) else {}
+    provided = source.get("provided_fields") if isinstance(source.get("provided_fields"), dict) else {}
+    finished = str(row.get("match_status", "")).lower() in {"finished", "closed", "ended"}
+    gaps = []
+    for block_key in source.get("data_categories") or []:
+        spec = DATA_BLOCKS.get(block_key)
+        if not spec or (spec["phase"] == "post" and not finished):
+            continue
+        fields = provided.get(block_key, spec["fields"])
+        missing = [field for field in fields if not _present((blocks.get(block_key) or {}).get(field))]
+        if missing:
+            gaps.append({"block": block_key, "missing_fields": missing})
+    return gaps
