@@ -51,9 +51,6 @@ FOOTBALL_DATA_CODES = {
     "SERIE_A": "I1", "BUNDESLIGA": "D1", "LIGUE_1": "F1",
     "PRIMEIRA_LIGA": "P1",
 }
-YOUTH_MARKERS = re.compile(r"(^|[^a-z0-9])(u\s?1[789]|u\s?2[013]|women|female|youth|reserve|academy)([^a-z0-9]|$)", re.I)
-
-
 class CrawlerRecord(Base):
     __tablename__ = "crawler_quarantine_records"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -116,7 +113,7 @@ def validate_record(league_key: str, row: dict[str, Any], source_url: str, sourc
     except (TypeError, ValueError):
         reasons.append("invalid_kickoff_utc")
     if not _safe_url(source_url):
-        reasons.append("source_not_allowlisted")
+        reasons.append("source_url_not_public_https")
     # Scores/results and post-match stats may only be stored as post-match labels.
     if any(k in row for k in ("post_xg", "post_shots", "home_shots", "away_shots", "home_corners", "away_corners", "odds")):
         reasons.append("postmatch_or_unverified_timing_fields_not_allowed")
@@ -153,7 +150,7 @@ def _parse_fd_csv(content: str, league_key: str, source_url: str, season: str) -
             "source_record_id": f"{league_key}:{season}:{date_value}:{home}:{away}",
             "match_id": f"{league_key}:{season}:{date_value}:{home}:{away}",
             "competition": league_key, "season": season, "home_team": home, "away_team": away,
-            "kickoff_utc": kickoff, "match_status": status, "is_adult_competition": True,
+            "kickoff_utc": kickoff, "match_status": status, "is_adult_competition": True, "feature_scope": "outcome_label_only",
             "result_label": {
                 "home_score": int(raw["FTHG"]) if status == "finished" else None,
                 "away_score": int(raw["FTAG"]) if status == "finished" else None,
@@ -236,7 +233,7 @@ async def collect_public_data(
                 results.append({"season": season, "status": "source_fetch_error", "error": type(exc).__name__})
     return {"status": "completed", "league_key": key, "source": "football-data.co.uk",
             "training_imported": 0, "results": results,
-            "note": "All saved records remain quarantined; this endpoint never promotes data into training or prediction tables."}
+            "note": "All saved records remain quarantined; outcomes are labels only and never pre-match features."}
 
 
 @router.get("/v1/crawler/quarantine")
