@@ -546,7 +546,7 @@ def test_sportmonks_fixture_parser_maps_bookmakers_venue_referee_events_and_shot
             odds.append(item)
     fixture = {
         "id": 9001, "starting_at_timestamp": int(kickoff.timestamp()),
-        "league": {"data": {"id": 8, "name": "Premier League"}}, "state": {"data": {"id": 5, "name": "FT"}}, "state": {"data": {"id": 5, "name": "FT"}},
+        "league": {"data": {"id": 8, "name": "Premier League"}}, "state": {"data": {"id": 5, "name": "FT"}},
         "participants": {"data": [{"id": 1, "name": "Home FC", "meta": {"location": "home"}},
                                    {"id": 2, "name": "Away FC", "meta": {"location": "away"}}]},
         "odds": {"data": odds}, "lineups": {"data": lineups},
