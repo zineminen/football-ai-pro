@@ -311,50 +311,79 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
             if _present(value):
                 block[field] = value
         if block_key in {"14_odds", "15_market_movement"}:
-            quotes = row.get("_odds_quotes") if isinstance(row.get("_odds_quotes"), list) else []
-            opening = [q for q in quotes if isinstance(q, dict) and q.get("source_marks_opening") is True]
-            current = [q for q in quotes if isinstance(q, dict) and q.get("source_marks_opening") is not True]
-            def pick_quote(items, market):
-                return next((q for q in reversed(items) if q.get("market_type") == market), None)
-            open_euro, now_euro = pick_quote(opening, "european_1x2"), pick_quote(current, "european_1x2")
-            open_asian, now_asian = pick_quote(opening, "asian_handicap"), pick_quote(current, "asian_handicap")
+            quotes = [q for q in (row.get("_odds_quotes") or []) if isinstance(q, dict)]
+            opening = [q for q in quotes if q.get("source_marks_opening") is True]
+            current = [q for q in quotes if q.get("source_marks_opening") is not True]
             if block_key == "14_odds":
-                if now_euro:
-                    block["european_1x2_odds"] = now_euro.get("decimal_odds")
-                if now_asian:
-                    block["asian_handicap_odds"] = {
-                        "line": now_asian.get("handicap_line"),
-                        "prices": now_asian.get("decimal_odds"),
-                    }
-                if open_euro or open_asian:
-                    block["opening_odds"] = {
-                        "european_1x2": open_euro.get("decimal_odds") if open_euro else None,
-                        "asian_handicap": {
-                            "line": open_asian.get("handicap_line"),
-                            "prices": open_asian.get("decimal_odds"),
-                        } if open_asian else None,
-                    }
+                if opening:
+                    block["opening_odds"] = [{
+                        "bookmaker": q.get("bookmaker"), "market": q.get("market_type"),
+                        "line": q.get("handicap_line"), "decimal_odds": q.get("decimal_odds"),
+                        "captured_at": q.get("captured_at"),
+                    } for q in opening]
+                    block["opening_timestamp"] = next((q.get("captured_at") for q in opening if q.get("captured_at")), row.get("odds_update_utc"))
+                euro = [q for q in current if q.get("market_type") == "european_1x2"]
+                asian = [q for q in current if q.get("market_type") == "asian_handicap"]
+                totals = [q for q in current if q.get("market_type") == "over_under"]
+                if euro:
+                    block["european_1x2_odds"] = [{"bookmaker": q.get("bookmaker"), "decimal_odds": q.get("decimal_odds"), "captured_at": q.get("captured_at")} for q in euro]
+                if asian:
+                    block["asian_handicap_odds"] = [{"bookmaker": q.get("bookmaker"), "line": q.get("handicap_line"), "decimal_odds": q.get("decimal_odds"), "captured_at": q.get("captured_at")} for q in asian]
+                market_quotes = row.get("_market_quotes") if isinstance(row.get("_market_quotes"), list) else []
+                if totals or market_quotes:
+                    block["over_under_odds"] = [{"bookmaker": q.get("bookmaker"), "market": q.get("market"), "line": q.get("line"), "selection": q.get("selection"), "opening_odds": q.get("odds_open"), "current_odds": q.get("odds")} for q in market_quotes if q.get("market") == "over_under"] or [{"bookmaker": q.get("bookmaker"), "line": q.get("handicap_line"), "decimal_odds": q.get("decimal_odds")} for q in totals]
                 bookmakers = sorted({str(q.get("bookmaker")) for q in quotes if q.get("bookmaker")})
                 if bookmakers:
                     block["bookmaker"] = bookmakers
-            else:
-                if open_asian and not row.get("_market_quotes"):
-                    block["opening_line"] = open_asian.get("handicap_line")
-                    block["opening_water"] = open_asian.get("decimal_odds")
-                if now_asian and not row.get("_market_quotes"):
-                    block["current_line"] = now_asian.get("handicap_line")
-                    block["current_water"] = now_asian.get("decimal_odds")
-                if open_asian and now_asian and not row.get("_market_quotes"):
-                    block["water_movement"] = {
-                        side: round(float(now_asian["decimal_odds"][side]) - float(open_asian["decimal_odds"][side]), 4)
-                        for side in ("home", "away")
-                        if side in now_asian.get("decimal_odds", {}) and side in open_asian.get("decimal_odds", {})
+                if euro:
+                    block["multi_bookmaker_average"] = {
+                        side: round(sum(float(q["decimal_odds"][side]) for q in euro if isinstance(q.get("decimal_odds"), dict) and q["decimal_odds"].get(side) is not None) /
+                                     max(1, sum(1 for q in euro if isinstance(q.get("decimal_odds"), dict) and q["decimal_odds"].get(side) is not None)), 4)
+                        for side in ("home", "draw", "away")
                     }
-                    try:
-                        old_line, new_line = float(open_asian["handicap_line"]), float(now_asian["handicap_line"])
-                        block["line_direction"] = "home_line_increased" if new_line > old_line else "home_line_decreased" if new_line < old_line else "unchanged"
-                    except (TypeError, ValueError):
-                        pass
+            else:
+                if row.get("odds_update_utc"):
+                    block["line_change_timestamp"] = row.get("odds_update_utc")
+                elif quotes:
+                    block["line_change_timestamp"] = max((q.get("captured_at") for q in quotes if q.get("captured_at")), default=None)
+                bookmakers = sorted({str(q.get("bookmaker")) for q in quotes if q.get("bookmaker")})
+                if bookmakers:
+                    block["bookmaker_disagreement"] = bookmakers
+                asian_open = [q for q in opening if q.get("market_type") == "asian_handicap"]
+                asian_now = [q for q in current if q.get("market_type") == "asian_handicap"]
+                movement = []
+                for old in asian_open:
+                    new = next((q for q in asian_now if q.get("bookmaker") == old.get("bookmaker")), None)
+                    if new:
+                        old_line, new_line = old.get("handicap_line"), new.get("handicap_line")
+                        old_prices, new_prices = old.get("decimal_odds") or {}, new.get("decimal_odds") or {}
+                        movement.append({
+                            "bookmaker": old.get("bookmaker"), "opening_line": old_line, "current_line": new_line,
+                            "opening_water": old_prices, "current_water": new_prices,
+                            "water_movement": {side: round(float(new_prices[side]) - float(old_prices[side]), 4)
+                                               for side in ("home", "away") if side in new_prices and side in old_prices},
+                        })
+                if movement:
+                    block["opening_line"] = [x["opening_line"] for x in movement]
+                    block["current_line"] = [x["current_line"] for x in movement]
+                    block["opening_water"] = [x["opening_water"] for x in movement]
+                    block["current_water"] = [x["current_water"] for x in movement]
+                    block["water_movement"] = movement
+                    block["line_direction"] = [
+                        "home_line_increased" if float(x["current_line"]) > float(x["opening_line"]) else
+                        "home_line_decreased" if float(x["current_line"]) < float(x["opening_line"]) else "unchanged"
+                        for x in movement if x["current_line"] not in (None, "") and x["opening_line"] not in (None, "")
+                    ]
+                if quotes:
+                    block["odds_volatility"] = [{
+                        "bookmaker": q.get("bookmaker"), "market": q.get("market_type"),
+                        "line": q.get("handicap_line"), "price_role": (q.get("raw") or {}).get("price_role"),
+                        "odds": q.get("decimal_odds"), "captured_at": q.get("captured_at"),
+                    } for q in quotes]
+        if block_key in {"06_team_form", "07_team_technical_trends", "08_player_form", "09_player_workload", "12_schedule_density", "13_table_pressure"} and block:
+            block["_data_origin"] = "derived"
+            block["_derived_from"] = "same_league_completed_matches_strictly_before_fixture"
+            block["_derived_as_of_match_date"] = row.get("derived_as_of_match_date")
         blocks[block_key] = block
     all_feature_fields = [field for key, spec in DATA_BLOCKS.items() if key != "20_data_quality" for field in spec["fields"]]
     present_count = sum(1 for key, block in blocks.items() for field in DATA_BLOCKS[key]["fields"] if _present(block.get(field)))
