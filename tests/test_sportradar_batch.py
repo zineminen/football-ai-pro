@@ -984,3 +984,39 @@ def test_odds_competition_coverage_matches_exact_adult_league_ids_and_keeps_unkn
     assert "LALIGA" in result["not_covered_leagues"]
     assert "J_LEAGUE" in result["unconfirmed_leagues"]
     assert "exact configured competition_id" in result["match_policy"]
+
+
+def test_odds_schedule_filter_excludes_youth_and_unconfigured_competitions():
+    import app.providers.sportradar_batch as automatic
+
+    result = automatic._filter_odds_schedule_to_adult_competitions([
+        {"sport_event_id": "sr:sport_event:1", "competition_id": "sr:competition:17",
+         "competitors": [{"age_group": None}, {"age_group": None}]},
+        {"sport_event_id": "sr:sport_event:2", "competition_id": "sr:competition:17",
+         "competitors": [{"age_group": "U19"}]},
+        {"sport_event_id": "sr:sport_event:3", "competition_id": "sr:competition:999",
+         "competitors": [{"age_group": None}]},
+        {"sport_event_id": "sr:sport_event:4", "competition_id": "sr:competition:17",
+         "competitors": [{"age_group": "U21"}]},
+        {"sport_event_id": "sr:sport_event:5", "competition_id": "sr:competition:17",
+         "competitors": [{"age_group": "senior"}]},
+    ])
+    assert result["eligible_count"] == 2
+    assert {x["sport_event_id"] for x in result["eligible_events"]} == {
+        "sr:sport_event:1", "sr:sport_event:5"
+    }
+    assert result["excluded_count"] == 3
+    assert result["unconfirmed_count"] == 0
+    assert "youth age groups excluded" in result["eligibility_policy"]
+
+
+def test_odds_schedule_filter_holds_unknown_age_groups_out():
+    import app.providers.sportradar_batch as automatic
+
+    result = automatic._filter_odds_schedule_to_adult_competitions([
+        {"sport_event_id": "sr:sport_event:6", "competition_id": "sr:competition:17",
+         "competitors": [{"age_group": "academy"}]},
+    ])
+    assert result["eligible_count"] == 0
+    assert result["unconfirmed_count"] == 1
+    assert result["unconfirmed_events"][0]["reason"] == "unrecognized_age_group"
