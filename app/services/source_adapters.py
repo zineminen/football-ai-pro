@@ -913,6 +913,8 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
         expected_lineups = _sm_data(fixture.get("expectedLineups"))
         expected_lineups = expected_lineups if isinstance(expected_lineups, list) else []
         starting_xi, substitutes, player_positions, shirt_numbers, captains, player_rows, lineup_times = [], [], [], [], [], [], []
+        starting_counts = {"home": 0, "away": 0}
+        formation_by_side = {}
         for entry in lineups:
             if not isinstance(entry, dict): continue
             player_obj = _sm_data(entry.get("player"))
@@ -935,18 +937,24 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
                 detail_value = _sm_number(detail.get("data") or detail.get("value"))
                 if detail_field and detail_value is not None: player_row[detail_field] = detail_value
             player_rows.append(player_row)
-            if is_starting: starting_xi.append(str(player_name))
-            elif is_substitute: substitutes.append(str(player_name))
-            if position: player_positions.append({"player": player_name, "position": position})
-            if shirt not in (None, ""): shirt_numbers.append({"player": player_name, "number": shirt})
-            if entry.get("captain") is True or entry.get("is_captain") is True: captains.append(str(player_name))
+            lineup_player = {"player": str(player_name), "team": home if side == "home" else away if side == "away" else None, "side": side, "position": position}
+            if is_starting:
+                starting_xi.append(lineup_player)
+                if side in starting_counts: starting_counts[side] += 1
+            elif is_substitute:
+                substitutes.append(lineup_player)
+            if position: player_positions.append({"player": player_name, "position": position, "side": side})
+            if shirt not in (None, ""): shirt_numbers.append({"player": player_name, "number": shirt, "side": side})
+            if entry.get("captain") is True or entry.get("is_captain") is True: captains.append({"player": str(player_name), "side": side})
             stamp = _sm_timestamp(entry.get("published_at") or entry.get("confirmed_at"))
             if stamp: lineup_times.append(stamp)
         expected_names = []
         for entry in expected_lineups:
-            player_obj = _sm_data(entry.get("player")) if isinstance(entry, dict) else {}
-            name = _sm_name(player_obj) or (entry.get("name") if isinstance(entry, dict) else None)
-            if name: expected_names.append(str(name))
+            if not isinstance(entry, dict): continue
+            player_obj = _sm_data(entry.get("player"))
+            name = _sm_name(player_obj) or entry.get("name")
+            side = side_by_id.get(str(entry.get("participant_id") or ""))
+            if name: expected_names.append({"player": str(name), "side": side})
         sidelined = _sm_data(fixture.get("sidelined"))
         sidelined = sidelined if isinstance(sidelined, list) else []
         absent = []
@@ -1013,22 +1021,29 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
         elif any(x in state_name for x in ("live", "half time", "in play")): match_status = "in_progress"
         else: match_status = "unknown"
         has_player_stats = any(any(player.get(k) is not None for k in ("minutes", "goals", "assists", "shots", "tackles", "interceptions", "clearances", "blocks", "saves", "xg", "xa", "rating")) for player in player_rows)
+        formation_items = _sm_data(fixture.get("formations"))
+        for formation_item in formation_items if isinstance(formation_items, list) else []:
+            if isinstance(formation_item, dict):
+                side = side_by_id.get(str(formation_item.get("participant_id") or ""))
+                formation_value = formation_item.get("formation")
+                if side and formation_value: formation_by_side[side] = formation_value
+        formation_value = formation_by_side or fixture.get("formation")
         row = {
             "source_record_id": f"sportmonks:{fixture.get('id')}", "match_id": f"sportmonks:{fixture.get('id')}",
             "sportmonks_fixture_id": fixture.get("id"), "competition": source_config.get("league_name") or league_key,
             "competition_category": "adult_men_first_team", "is_adult_competition": True,
             "home_team": home, "away_team": away, "match_date": match_date, "kickoff_utc": kickoff, "match_status": match_status,
-            "result_label": result_label, "postmatch_team_stats": team_stats,
+            "result_label": result_label, "postmatch_team_stats": team_stats if match_status == "finished" else {},
             "postmatch_player_stats": player_rows if has_player_stats and match_status == "finished" else [],
             "goal_events": event_rows, "event_timeline": event_rows, "shot_map": shot_map,
             "venue_name": venue.get("name"), "venue_city": venue.get("city_name") or venue.get("city"),
             "venue_country": _sm_name(venue.get("country")) or venue.get("country_name"), "venue_capacity": venue.get("capacity"),
             "referee_id": str(referee.get("id")) if referee.get("id") is not None else None,
             "referee_name": _sm_name(referee), "referee_country": _sm_name(referee.get("country")),
-            "lineup_confirmed": len(starting_xi) >= 11 if lineups else False if expected_names else None,
+            "lineup_confirmed": (starting_counts["home"] >= 11 and starting_counts["away"] >= 11) if lineups else False if expected_names else None,
             "lineup_published_at": max(lineup_times) if lineup_times else None,
-            "formation": _sm_name(_sm_data(fixture.get("formations"))) or fixture.get("formation"),
-            "starting_xi": starting_xi if len(starting_xi) >= 11 else None, "substitutes": substitutes or None,
+            "formation": formation_value,
+            "starting_xi": starting_xi or None, "substitutes": substitutes or None,
             "player_positions": player_positions or None, "shirt_numbers": shirt_numbers or None, "captain": captains or None,
             "absent_players": absent or None, "injury_suspension_list": absent or None,
             "expected_starting_xi": expected_names or None,
