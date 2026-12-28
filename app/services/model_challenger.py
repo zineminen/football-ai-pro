@@ -191,6 +191,10 @@ def compare_challenger_walk_forward(
     validation_matches = 0
     fold_wins = 0
     fold_details = []
+    class_counts = {
+        name: {"actual": [0, 0, 0], "predicted": [0, 0, 0], "hits": [0, 0, 0]}
+        for name in ("champion", "challenger", "prevalence")
+    }
     for fold in range(folds):
         start_group = first_test_group + ((group_count - first_test_group) * fold // folds)
         end_group = first_test_group + ((group_count - first_test_group) * (fold + 1) // folds)
@@ -226,7 +230,12 @@ def compare_challenger_walk_forward(
                 )
                 import math
                 fold_scores[name]["log_loss"] -= math.log(max(1e-12, probs[label]))
-                fold_scores[name]["correct"] += int(max(range(3), key=lambda i: probs[i]) == label)
+                predicted_label = max(range(3), key=lambda i: probs[i])
+                fold_scores[name]["correct"] += int(predicted_label == label)
+                class_counts[name]["actual"][label] += 1
+                class_counts[name]["predicted"][predicted_label] += 1
+                if predicted_label == label:
+                    class_counts[name]["hits"][label] += 1
         fold_size = end - start
         for name in fold_scores:
             for metric in ("brier", "log_loss", "correct"):
@@ -261,12 +270,36 @@ def compare_challenger_walk_forward(
         and summary["challenger"]["log_loss"] < summary["champion"]["log_loss"]
         and summary["challenger"]["brier"] < summary["prevalence"]["brier"]
     )
+    class_diagnostics = {}
+    class_names = ("home_win", "draw", "away_win")
+    for name, counts in class_counts.items():
+        actual = counts["actual"]
+        predicted = counts["predicted"]
+        hits = counts["hits"]
+        recall = {
+            class_names[index]: (hits[index] / actual[index] if actual[index] else None)
+            for index in range(3)
+        }
+        precision = {
+            class_names[index]: (hits[index] / predicted[index] if predicted[index] else None)
+            for index in range(3)
+        }
+        class_diagnostics[name] = {
+            "actual_counts": {class_names[index]: actual[index] for index in range(3)},
+            "predicted_counts": {class_names[index]: predicted[index] for index in range(3)},
+            "class_recall": recall,
+            "class_precision": precision,
+            "draw_recall": recall["draw"],
+            "draw_precision": precision["draw"],
+            "draw_top_picks": predicted[1],
+        }
     return {
         "status": "validated_challenger_pass" if passed else "challenger_not_proven_better",
         "fold_count": len(fold_details),
         "validation_matches": validation_matches,
         "fold_brier_wins": fold_wins,
         "metrics": summary,
+        "class_diagnostics": class_diagnostics,
         "fold_details": fold_details,
         "promotion_rule": (
             "same fixtures and chronological folds; at least 40 validation matches; "
