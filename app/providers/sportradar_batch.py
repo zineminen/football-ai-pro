@@ -1304,7 +1304,9 @@ refresh();setInterval(refresh,15000);
 @router.post("/v1/providers/sportradar/auto-check/upcoming/run")
 async def run_upcoming_refresh(x_collection_token: str | None = Header(default=None)):
     """Refresh confirmed upcoming fixtures only; keep historical backfill on its daily budget."""
-    expected_token = settings.sportradar_test_token
+    # This route is called by the GitHub upcoming-fixture workflow. Prefer its
+    # dedicated token; retain the legacy token as a backward-compatible fallback.
+    expected_token = settings.fap_collection_token or settings.sportradar_test_token
     if not expected_token:
         raise HTTPException(status_code=503, detail={"status": "not_configured"})
     if not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
