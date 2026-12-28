@@ -7,6 +7,20 @@ from app.providers.base import ProviderNotConfigured
 from app.providers.sportradar import SportradarAPIError, SportradarClient
 
 
+@pytest.fixture(autouse=True)
+def fast_sportradar_quota_reservations(monkeypatch):
+    import app.providers.sportradar as provider
+
+    monkeypatch.setattr(provider, "reserve_provider_request", lambda endpoint: {
+        "allowed": True,
+        "used": 0,
+        "limit": 900,
+        "remaining": 900,
+        "window_days": 30,
+        "wait_seconds": 0.0,
+    })
+
+
 def client_with_response(response):
     def handler(request):
         assert request.url.path == "/soccer/trial/v4/en/competitions.json"
@@ -43,7 +57,10 @@ def test_missing_key_fails_before_network():
     (429, "rate_limit"),
     (503, "upstream"),
 ])
-def test_http_errors_are_classified_and_sanitized(status, category):
+def test_http_errors_are_classified_and_sanitized(status, category, monkeypatch):
+    if status == 429:
+        import app.providers.sportradar as provider
+        monkeypatch.setattr(provider, "defer_provider_requests", lambda *args, **kwargs: None)
     client = client_with_response(httpx.Response(
         status, text="upstream body must not be copied into errors",
         headers={"content-type": "text/html"},
@@ -456,3 +473,40 @@ def test_sportradar_quota_ledger_reserves_globally_spaced_slots():
     second_slot = datetime.fromisoformat(second["scheduled_at"])
     assert (second_slot - first_slot).total_seconds() >= 1.09
     assert second["wait_seconds"] >= 1.0
+
+def test_durable_provider_cooldown_blocks_requests_without_counting_as_usage():
+    from uuid import uuid4
+    from app.services.provider_quota import defer_provider_requests, reserve_provider_request
+
+    provider_name = f"cooldown-test-{uuid4().hex}"
+    cooldown = defer_provider_requests(3600, provider=provider_name)
+    blocked = reserve_provider_request("must-not-send", provider=provider_name, limit=5)
+
+    assert cooldown["retry_after_seconds"] >= 3600
+    assert blocked["allowed"] is False
+    assert blocked["cooldown_until"] == cooldown["cooldown_until"]
+    assert blocked["used"] == 0
+
+
+def test_retry_after_header_is_persisted_as_provider_cooldown(monkeypatch):
+    import app.providers.sportradar as provider
+
+    recorded = []
+    monkeypatch.setattr(provider, "reserve_provider_request", lambda endpoint: {
+        "allowed": True, "used": 1, "limit": 900, "remaining": 899,
+        "window_days": 30, "wait_seconds": 0.0,
+    })
+    monkeypatch.setattr(provider, "defer_provider_requests", lambda seconds: recorded.append(seconds))
+    client = SportradarClient(
+        api_key="test-secret",
+        access_level="trial",
+        transport=httpx.MockTransport(lambda request: httpx.Response(
+            429, headers={"Retry-After": "120"}, text="rate limited"
+        )),
+    )
+    with pytest.raises(SportradarAPIError) as exc:
+        asyncio.run(client.test_connection())
+
+    assert exc.value.category == "rate_limit"
+    assert exc.value.retry_after_seconds == 120.0
+    assert recorded == [120.0]
