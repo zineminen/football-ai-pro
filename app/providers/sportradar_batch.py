@@ -1268,8 +1268,15 @@ async def run_match_data_enrichment(match_id: int, x_collection_token: str | Non
 
 
 
+def _enrichment_rotation_start(now: datetime | None = None) -> int:
+    """Rotate the selected league every six-hour UTC slot, not just once per day."""
+    observed = now or datetime.now(timezone.utc)
+    slot = observed.date().toordinal() * 4 + observed.hour // 6
+    return slot % len(AUTO_LEAGUES)
+
+
 def _upcoming_enrichment_matches(hours: int = 48) -> list[dict[str, Any]]:
-    """Choose one verified adult fixture globally, rotating the league each UTC day."""
+    """Choose one verified adult fixture globally, rotating league every six hours."""
     now = datetime.now(timezone.utc)
     until = now + timedelta(hours=hours)
     with SessionLocal() as db:
@@ -1299,7 +1306,7 @@ def _upcoming_enrichment_matches(hours: int = 48) -> list[dict[str, Any]]:
             }
         if not chosen:
             return []
-        rotation_start = datetime.now(timezone.utc).date().toordinal() % len(AUTO_LEAGUES)
+        rotation_start = _enrichment_rotation_start(now)
         rotation = AUTO_LEAGUES[rotation_start:] + AUTO_LEAGUES[:rotation_start]
         for league in rotation:
             if league in chosen:
@@ -1359,7 +1366,7 @@ def _enrichment_refresh_due(match_id: int, section: str, kickoff_utc: datetime, 
 
 @router.post("/v1/providers/sportradar/enrichment/run")
 async def run_upcoming_match_enrichment(x_collection_token: str | None = Header(default=None)):
-    """Quota-bounded enrichment: one rotating league fixture per daily run, within 48 hours."""
+    """Quota-bounded injury/lineup enrichment: one rotating fixture per six-hour slot."""
     expected_token = settings.sportradar_test_token
     if not expected_token:
         raise HTTPException(status_code=503, detail={"status": "not_configured", "message": "SPORTRADAR_TEST_TOKEN is not configured."})
@@ -1398,10 +1405,11 @@ async def run_upcoming_match_enrichment(x_collection_token: str | None = Header(
             sport_event_id = fixture["sport_event_id"]
             target = TARGETS[league]
             sections: dict[str, Any] = {}
+            # Odds are collected by the separate 30-minute, quota-capped odds
+            # workflow. Keep this job to two independent team-availability feeds.
             for section, call in (
                 ("season_missing_players", lambda target=target: client.fetch_season_missing_players(target["season_id"])),
                 ("event_lineups", lambda event_id=sport_event_id: client.fetch_event_lineups(event_id)),
-                ("prematch_odds", lambda event_id=sport_event_id: client.fetch_prematch_odds(event_id)),
             ):
                 due, last_capture, interval = await asyncio.to_thread(
                     _enrichment_refresh_due, match_id, section, datetime.fromisoformat(fixture["kickoff_utc"].replace("Z", "+00:00"))
@@ -1444,7 +1452,7 @@ async def run_upcoming_match_enrichment(x_collection_token: str | None = Header(
         "fixtures_enriched": fixtures_enriched,
         "snapshots_created": snapshots_created,
         "results": results,
-        "provider_request_budget": "At most 3 provider requests per run; one rotating league fixture is selected per daily run.",
+        "provider_request_budget": "At most 2 provider requests per run; one rotating league fixture is selected per six-hour UTC slot. Odds are handled by the separate capped odds workflow.",
         "prediction_scope": "Enrichment snapshots are audit-only until a separate validation gate and model feature integration are implemented.",
     }
 
