@@ -46,6 +46,7 @@ CHECKS_PER_LEAGUE = 1  # one schedule request; historical summaries are counted 
 MAX_HISTORY_PER_LEAGUE = 1000  # Import every completed fixture with a score in the schedule response.
 MAX_SUMMARY_FALLBACK_PER_LEAGUE = 0  # Skip incomplete schedule scores and retry on the next daily pass.
 MAX_HALFTIME_BACKFILL_PER_LEAGUE = 2  # Two recent summary requests per league per daily pass, bounded by the trial quota.
+MAX_DETAILED_HISTORY_AGE_DAYS = 365  # Older events are archived to basic scores by the provider.
 MAX_UPCOMING_PREDICTIONS_PER_LEAGUE = 3  # Bound daily model runs without extra provider requests.
 _last_upstream_request_at = 0.0
 _season_catalogs: dict[str, list[str]] = {}
