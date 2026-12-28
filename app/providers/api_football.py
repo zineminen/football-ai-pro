@@ -17,10 +17,42 @@ from app.providers.base import ProviderNotConfigured, ProviderStatus
 class ApiFootballAPIError(RuntimeError):
     """Sanitized API-Football error; never includes keys or raw response bodies."""
 
-    def __init__(self, category: str, message: str, status_code: int | None = None):
+    def __init__(
+        self,
+        category: str,
+        message: str,
+        status_code: int | None = None,
+        diagnostics: dict[str, Any] | None = None,
+    ):
         super().__init__(message)
         self.category = category
         self.status_code = status_code
+        self.diagnostics = diagnostics or {}
+
+
+def _provider_error_diagnostics(errors: Any) -> dict[str, Any]:
+    """Expose only error shape and field names, never provider-supplied values."""
+    if isinstance(errors, dict):
+        fields = sorted(
+            "".join(char for char in str(key) if char.isalnum() or char in "_-")[:40]
+            for key in errors
+        )[:12]
+        return {
+            "provider_error_shape": "object",
+            "provider_error_fields": fields,
+            "provider_error_count": len(errors),
+        }
+    if isinstance(errors, list):
+        return {
+            "provider_error_shape": "array",
+            "provider_error_fields": [],
+            "provider_error_count": len(errors),
+        }
+    return {
+        "provider_error_shape": type(errors).__name__,
+        "provider_error_fields": [],
+        "provider_error_count": 1,
+    }
 
 
 class ApiFootballClient:
@@ -91,7 +123,12 @@ class ApiFootballClient:
             raise ApiFootballAPIError("schema", "API-Football response has an unexpected shape.", status)
         errors = payload.get("errors")
         if errors not in (None, {}, [], ""):
-            raise ApiFootballAPIError("provider_error", "API-Football reported a provider-side query error.", status)
+            raise ApiFootballAPIError(
+                "provider_error",
+                "API-Football reported a provider-side query error.",
+                status,
+                diagnostics=_provider_error_diagnostics(errors),
+            )
         return payload
 
     @staticmethod
