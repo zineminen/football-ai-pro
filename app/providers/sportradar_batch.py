@@ -685,6 +685,19 @@ async def _backfill_half_time_history(league: str, client: SportradarClient) -> 
             )
             .order_by(HistoricalMatchRecord.kickoff_utc.desc(), HistoricalMatchRecord.id.desc())
         ))
+    # History is append-only: every enrichment creates a new audit revision.
+    # The query is newest-first, so retain only the latest revision per provider
+    # event before deciding whether another upstream request is needed. Without
+    # this, an older unchecked revision remains eligible forever and the same
+    # match summary is fetched repeatedly, wasting quota without adding samples.
+    latest_revision_by_event: dict[str, HistoricalMatchRecord] = {}
+    for history_row in records:
+        event_id = history_row.provider_match_id
+        if not isinstance(event_id, str) or not event_id:
+            continue
+        latest_revision_by_event.setdefault(event_id, history_row)
+    records = list(latest_revision_by_event.values())
+
     def raw(row: HistoricalMatchRecord) -> dict[str, Any]:
         return row.raw_record if isinstance(row.raw_record, dict) else {}
 
