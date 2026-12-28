@@ -425,7 +425,20 @@ async def collect_registered_sources(
                     )))
                     for legacy in legacy_rows:
                         legacy_key = canonical_match_key(key, legacy.payload or {})
-                        if legacy_key:
+                        if not legacy_key:
+                            continue
+                        prior = db.scalar(select(CrawlerRecord).where(
+                            CrawlerRecord.league_key == key,
+                            CrawlerRecord.canonical_match_key == legacy_key,
+                            CrawlerRecord.id < legacy.id,
+                        ).order_by(CrawlerRecord.id.asc()).limit(1))
+                        if prior:
+                            prior.payload = _merge_source_observation(
+                                prior.payload or {}, legacy.payload or {}, legacy.source_name,
+                                legacy.source_url, legacy.source_record_id)
+                            prior.quality_score = max(prior.quality_score or 0, legacy.quality_score or 0)
+                            db.delete(legacy)
+                        else:
                             legacy.canonical_match_key = legacy_key
                     for row in rows:
                         row.setdefault("competition", key)
