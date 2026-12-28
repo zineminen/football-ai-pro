@@ -456,6 +456,234 @@ def _parse_oddshistory_html(payload: bytes, source_config: dict[str, Any],
         })
     return output
 
+
+def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: dict[str, Any],
+                                 league_key: str | None) -> list[dict[str, Any]]:
+    """Normalize Open-Matchday CSV files while keeping post-match facts out of pre-match fields."""
+    kind = source_config.get("record_kind")
+    if not league_key:
+        return []
+    output: list[dict[str, Any]] = []
+
+    def identity(record: dict[str, Any]) -> tuple[str, str, str]:
+        date_value = str(record.get("date") or "")[:10]
+        home = str(record.get("home") or "").strip()
+        away = str(record.get("away") or "").strip()
+        return date_value, home, away
+
+    def make_id(date_value: str, home: str, away: str) -> str:
+        return f"{league_key}:{date_value}:{_identity_team(home)}:{_identity_team(away)}"
+
+    if kind == "results_stats":
+        for record in records:
+            date_value, home, away = identity(record)
+            if not (date_value and home and away):
+                continue
+            def num(field):
+                value = record.get(field)
+                if value in (None, ""):
+                    return None
+                try:
+                    return float(value) if "." in str(value) else int(value)
+                except (TypeError, ValueError):
+                    return None
+            stats = {
+                "shots": {"home": num("home_shots"), "away": num("away_shots")},
+                "shots_on_target": {"home": num("home_target"), "away": num("away_target")},
+                "fouls": {"home": num("home_fouls"), "away": num("away_fouls")},
+                "corners": {"home": num("home_corners"), "away": num("away_corners")},
+                "yellow_cards": {"home": num("home_yellow"), "away": num("away_yellow")},
+                "red_cards": {"home": num("home_red"), "away": num("away_red")},
+                "possession": {"home": num("home_possession"), "away": num("away_possession")},
+                "blocked_shots": {"home": num("home_blocked_shots"), "away": num("away_blocked_shots")},
+                "offsides": {"home": num("home_offsides"), "away": num("away_offsides")},
+                "saves": {"home": num("home_saves"), "away": num("away_saves")},
+                "passes": {"home": num("home_passes"), "away": num("away_passes")},
+                "pass_completion_rate": {"home": num("home_passes_acc"), "away": num("away_passes_acc")},
+                "crosses": {"home": num("home_crosses"), "away": num("away_crosses")},
+                "cross_completion_rate": {"home": num("home_crosses_acc"), "away": num("away_crosses_acc")},
+                "xg": {"home": num("home_xg"), "away": num("away_xg")},
+                "xgot": {"home": num("home_xgot"), "away": num("away_xgot")},
+                "xa": {"home": num("home_xa"), "away": num("away_xa")},
+                "big_chances": {"home": num("home_big_chances"), "away": num("away_big_chances")},
+                "box_shots": {"home": num("home_box_shots"), "away": num("away_box_shots")},
+                "box_touches": {"home": num("home_box_touches"), "away": num("away_box_touches")},
+            }
+            stats = {key: value for key, value in stats.items()
+                     if any(v is not None for v in value.values())}
+            home_score, away_score = num("ft_home"), num("ft_away")
+            ht_home, ht_away = num("ht_home"), num("ht_away")
+            output.append({
+                "source_record_id": make_id(date_value, home, away),
+                "source_match_id": make_id(date_value, home, away),
+                "match_id": make_id(date_value, home, away),
+                "competition": LEAGUES[league_key]["name"],
+                "competition_category": "adult_men_first_team",
+                "is_adult_competition": True,
+                "home_team": home, "away_team": away, "match_date": date_value,
+                "historical_only": True,
+                "match_status": "finished" if home_score is not None and away_score is not None else "scheduled",
+                "result_label": {
+                    "home_score": home_score, "away_score": away_score,
+                    "half_home_score": ht_home, "half_away_score": ht_away,
+                },
+                "postmatch_team_stats": stats,
+                "goal_minutes": record.get("goal_minutes"),
+                "source_fields": sorted(record.keys()),
+                "feature_scope": "post_match_labels_and_statistics_only",
+            })
+        return output
+
+    if kind == "goal_events":
+        grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        for record in records:
+            date_value, home, away = identity(record)
+            if not (date_value and home and away):
+                continue
+            try:
+                minute = int(record.get("minute"))
+            except (TypeError, ValueError):
+                continue
+            event = {
+                "minute": minute,
+                "score_home": int(record["score_home"]) if record.get("score_home") not in (None, "") else None,
+                "score_away": int(record["score_away"]) if record.get("score_away") not in (None, "") else None,
+                "scorer": record.get("scorer") or None,
+                "side": record.get("side") or None,
+                "assist": record.get("assist") or None,
+                "type": record.get("type") or None,
+            }
+            grouped.setdefault((date_value, home, away), []).append(event)
+        for (date_value, home, away), events in grouped.items():
+            events.sort(key=lambda item: item["minute"])
+            output.append({
+                "source_record_id": make_id(date_value, home, away),
+                "match_id": make_id(date_value, home, away),
+                "competition": LEAGUES[league_key]["name"],
+                "competition_category": "adult_men_first_team",
+                "is_adult_competition": True,
+                "home_team": home, "away_team": away, "match_date": date_value,
+                "historical_only": True, "match_status": "event_detail",
+                "goal_events": events,
+                "feature_scope": "post_match_event_timeline_only",
+            })
+        return output
+
+    if kind == "player_box_scores":
+        grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        for record in records:
+            date_value, home, away = identity(record)
+            if not (date_value and home and away):
+                continue
+            player = {
+                "player_id": record.get("player_id") or None,
+                "name": record.get("name") or None,
+                "team": record.get("team") or None,
+                "side": record.get("side") or None,
+                "position": record.get("position") or None,
+                "starter": str(record.get("starter", "")).strip() == "1",
+            }
+            for field in ("minutes", "goals", "assists", "shots", "sot", "fouls_committed",
+                          "fouls_suffered", "yellow", "red", "own_goals", "saves",
+                          "goals_conceded", "shots_faced"):
+                try:
+                    player[field] = int(record[field]) if record.get(field) not in (None, "") else None
+                except (TypeError, ValueError):
+                    player[field] = None
+            grouped.setdefault((date_value, home, away), []).append(player)
+        for (date_value, home, away), players in grouped.items():
+            output.append({
+                "source_record_id": make_id(date_value, home, away),
+                "match_id": make_id(date_value, home, away),
+                "competition": LEAGUES[league_key]["name"],
+                "competition_category": "adult_men_first_team",
+                "is_adult_competition": True,
+                "home_team": home, "away_team": away, "match_date": date_value,
+                "historical_only": True, "match_status": "player_detail",
+                "postmatch_player_stats": players,
+                "feature_scope": "post_match_player_box_scores_only",
+            })
+        return output
+
+    if kind == "odds_fixture_index":
+        for record in records:
+            date_value, home, away = identity(record)
+            kickoff = record.get("kickoff_utc")
+            if not (home and away and kickoff):
+                continue
+            output.append({
+                "source_record_id": str(record.get("match_id") or make_id(date_value, home, away)),
+                "source_match_id": str(record.get("match_id") or ""),
+                "match_id": str(record.get("match_id") or ""),
+                "event_id": record.get("event_id"),
+                "competition": LEAGUES[league_key]["name"],
+                "competition_category": "adult_men_first_team",
+                "is_adult_competition": True,
+                "home_team": home, "away_team": away, "match_date": date_value,
+                "kickoff_utc": kickoff, "match_status": "scheduled",
+                "odds_update_utc": record.get("update_utc"),
+                "bookmaker_count": record.get("n_books"),
+                "feature_scope": "prematch_market_observation",
+            })
+        return output
+
+    if kind == "odds_1x2":
+        for record in records:
+            match_id, bookmaker = record.get("match_id"), record.get("bookmaker")
+            if not (match_id and bookmaker):
+                continue
+            try:
+                prices = {key: float(record[key]) for key in ("home", "draw", "away")}
+            except (TypeError, ValueError, KeyError):
+                continue
+            opening = {}
+            for key in ("home", "draw", "away"):
+                try:
+                    opening[key] = float(record[f"{key}_open"])
+                except (TypeError, ValueError, KeyError):
+                    opening[key] = None
+            output.append({
+                "source_record_id": f"{match_id}:{bookmaker}",
+                "source_match_id": str(match_id),
+                "match_id": str(match_id),
+                "bookmaker": str(bookmaker),
+                "_odds_quotes": [{
+                    "bookmaker": str(bookmaker), "market_type": "european_1x2",
+                    "decimal_odds": prices, "captured_at": record.get("update_utc"),
+                    "source_marks_opening": False,
+                    "raw": {"current": prices, "opening": opening, "opening_timestamp": None},
+                }],
+                "odds_opening": {"bookmaker": str(bookmaker), "european_1x2": opening,
+                                  "opening_timestamp": None},
+                "feature_scope": "prematch_odds_only",
+            })
+        return output
+
+    if kind == "odds_markets":
+        for record in records:
+            match_id = record.get("match_id")
+            if not match_id:
+                continue
+            try:
+                current_price = float(record.get("odds"))
+            except (TypeError, ValueError):
+                continue
+            output.append({
+                "source_record_id": f"{match_id}:{record.get('bookmaker')}:{record.get('market')}:{record.get('scope')}:{record.get('line')}:{record.get('selection')}",
+                "source_match_id": str(match_id),
+                "match_id": str(match_id),
+                "bookmaker": record.get("bookmaker"),
+                "_market_quotes": [{
+                    "market": record.get("market"), "scope": record.get("scope"),
+                    "line": record.get("line"), "selection": record.get("selection"),
+                    "odds": current_price, "odds_open": record.get("odds_open"),
+                }],
+                "feature_scope": "prematch_market_observation",
+            })
+        return output
+    return []
+
+
 def parse_source_payload(payload: bytes, content_type: str, fmt: str,
                          field_map: dict[str, str] | None = None,
                          source_config: dict[str, Any] | None = None,
@@ -493,6 +721,9 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
             records = [dict(zip(headers, row)) for row in parser.rows[1:] if len(row) == len(headers)]
     else:
         raise SourceConfigError(f"unsupported format: {fmt}")
+    record_kind = source_config.get("record_kind")
+    if record_kind in {"results_stats", "goal_events", "player_box_scores", "odds_fixture_index", "odds_1x2", "odds_markets"}:
+        return _parse_open_matchday_records(records, source_config, league_key)
     normalized = []
     for record in records:
         if not isinstance(record, dict):
