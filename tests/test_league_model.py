@@ -492,6 +492,10 @@ def test_draw_validation_gate_blocks_models_with_no_draw_top_picks():
 def test_draw_validation_gate_requires_precision_above_prevalence_and_minimum_recall():
     metrics = {
         "expanded_feature_challenger": {
+            "draw_decision_policy": {
+                "status": "nested_threshold_candidate",
+                "production_threshold": 0.31,
+            },
             "class_diagnostics": {
                 "challenger": {
                     "actual_counts": {"home_win": 430, "draw": 270, "away_win": 300},
