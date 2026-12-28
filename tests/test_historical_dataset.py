@@ -73,7 +73,7 @@ def test_quarantines_identical_duplicate_records_to_prevent_double_counting():
     assert "duplicate_match_record" in results[1]["reasons"]
 
 
-def test_keeps_seven_league_datasets_separate():
+def test_keeps_eight_league_datasets_separate():
     league_keys = [
         ("EPL", "epl"),
         ("LALIGA", "laliga"),
@@ -82,8 +82,30 @@ def test_keeps_seven_league_datasets_separate():
         ("LIGUE_1", "ligue_1"),
         ("J_LEAGUE", "j_league"),
         ("A_LEAGUE_MEN", "a_league_men"),
+        ("EFL_CHAMPIONSHIP", "efl_championship"),
     ]
     for league_key, dataset_key in league_keys:
         result = validate_historical_record(valid_record(league_key=league_key))
         assert result["status"] == "accepted"
         assert result["record"]["dataset_key"] == dataset_key
+
+
+def test_accepts_cross_checked_efl_history_and_preserves_raw_provenance():
+    result = validate_historical_record(valid_record(
+        league_key="EFL_CHAMPIONSHIP",
+        provider_match_id="efl-championship:2004-08-07:leedsunited:derbycounty",
+        source="seanelvidge/England-football-results+openfootball/england",
+        evidence_status="independently_cross_checked",
+        raw_record={
+            "division": "Football League Championship",
+            "tier": 2,
+            "kickoff_precision": "date_only",
+            "cross_check": {
+                "matched": True,
+                "sources": ["england_results_csv", "openfootball_season_txt"],
+            },
+        },
+    ))
+    assert result["status"] == "accepted"
+    assert result["record"]["dataset_key"] == "efl_championship"
+    assert result["record"]["raw_record"]["kickoff_precision"] == "date_only"
