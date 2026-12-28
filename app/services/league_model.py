@@ -134,6 +134,7 @@ def _walk_forward_validation(
             "baseline_brier_score": None,
             "improved_folds": 0,
             "validation_time_groups": 0,
+            "fold_details": [],
             "quality_status": "below_or_not_proven_better_than_prevalence_baseline",
         }
 
@@ -142,6 +143,7 @@ def _walk_forward_validation(
     validation_count = 0
     improved_folds = 0
     completed_folds = 0
+    fold_details: list[dict[str, Any]] = []
     class_count = len(CLASS_NAMES)
 
     for fold in range(folds):
@@ -161,7 +163,11 @@ def _walk_forward_validation(
         ]
         fold_model_brier = 0.0
         fold_baseline_brier = 0.0
+        fold_log_loss = 0.0
+        fold_correct = 0
+        validation_class_counts = [0] * class_count
         for features, label in validation_rows:
+            validation_class_counts[label] += 1
             probabilities = _softmax([
                 sum(weight * value for weight, value in zip(class_weights, features))
                 for class_weights in weights
@@ -174,8 +180,33 @@ def _walk_forward_validation(
                 (class_rates[index] - (1.0 if label == index else 0.0)) ** 2
                 for index in range(class_count)
             )
+            fold_log_loss -= math.log(max(1e-12, probabilities[label]))
+            fold_correct += int(max(range(class_count), key=lambda index: probabilities[index]) == label)
 
-        if fold_model_brier < fold_baseline_brier:
+        fold_size = len(validation_rows)
+        fold_improved = fold_model_brier < fold_baseline_brier
+        fold_details.append({
+            "fold": fold + 1,
+            "train_matches": len(train_rows),
+            "validation_matches": fold_size,
+            "validation_start_group": str(keys[start_group]),
+            "validation_end_group": str(keys[end_group - 1]),
+            "validation_class_counts": {
+                CLASS_NAMES[index]: validation_class_counts[index]
+                for index in range(class_count)
+            },
+            "train_class_rates": {
+                CLASS_NAMES[index]: round(class_rates[index], 6)
+                for index in range(class_count)
+            },
+            "model_brier_score": fold_model_brier / fold_size,
+            "baseline_brier_score": fold_baseline_brier / fold_size,
+            "model_log_loss": fold_log_loss / fold_size,
+            "model_accuracy": fold_correct / fold_size,
+            "improved": fold_improved,
+        })
+
+        if fold_improved:
             improved_folds += 1
         model_brier_total += fold_model_brier
         baseline_brier_total += fold_baseline_brier
@@ -199,6 +230,7 @@ def _walk_forward_validation(
         "baseline_brier_score": baseline_score,
         "improved_folds": improved_folds,
         "validation_time_groups": group_count - first_test_group,
+        "fold_details": fold_details,
         "required_improved_folds": folds - 1,
         "quality_status": (
             "validated_better_than_prevalence_baseline"
