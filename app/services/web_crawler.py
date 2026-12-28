@@ -1248,7 +1248,7 @@ async def collect_registered_sources(
                                 match_payload = json.dumps([match_record]).encode("utf-8")
                                 return parse_source_payload(match_payload, "application/json", "json",
                                                             source_config=source, league_key=key)
-                            except (httpx.HTTPError, ValueError) as exc:
+                            except Exception as exc:
                                 understat_errors.append(f"match_{match_id}_{type(exc).__name__}")
                                 return []
                     match_results = await asyncio.gather(*(fetch_understat_match(item) for item in selected_matches))
