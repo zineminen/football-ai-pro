@@ -434,3 +434,44 @@ def test_odds_quotes_project_into_20_block_odds_and_movement_categories():
     assert blocks["14_odds"]["asian_handicap_odds"]["line"] == "0"
     assert blocks["15_market_movement"]["opening_line"] == "+0.25"
     assert blocks["15_market_movement"]["current_line"] == "0"
+
+
+def test_espn_event_feed_extracts_venue_and_referee_when_published():
+    import json
+    from app.services.source_adapters import parse_source_payload
+
+    payload = json.dumps({
+        "events": [{
+            "id": "espn-event-venue-ref",
+            "date": "2026-12-30T19:30:00Z",
+            "competitions": [{
+                "competitors": [
+                    {"homeAway": "home", "team": {"displayName": "Arsenal"}},
+                    {"homeAway": "away", "team": {"displayName": "Chelsea"}},
+                ],
+                "venue": {
+                    "fullName": "Emirates Stadium",
+                    "address": {"city": "London", "country": "England"},
+                    "capacity": 60704,
+                },
+                "officials": [{
+                    "id": 987, "fullName": "Referee Example",
+                    "position": "Referee", "country": {"name": "England"},
+                }],
+            }],
+        }],
+    }).encode()
+    rows = parse_source_payload(
+        payload, "application/json", "json",
+        source_config={
+            "timezone": "Europe/London",
+            "competition_scope": "adult_men_first_team",
+        },
+        league_key="EPL",
+    )
+    assert len(rows) == 1
+    assert rows[0]["venue_name"] == "Emirates Stadium"
+    assert rows[0]["venue_city"] == "London"
+    assert rows[0]["venue_capacity"] == 60704
+    assert rows[0]["referee_name"] == "Referee Example"
+    assert rows[0]["referee_country"] == "England"
