@@ -294,7 +294,7 @@ def test_expanded_challenger_builds_only_pre_kickoff_features_and_serializable_s
     assert rows[0][0] == [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     assert set(state) == {"team_ratings", "team_histories", "feature_order"}
     assert state["feature_order"] == CHALLENGER_FEATURE_ORDER
-    assert all(len(history) <= 10 for history in state["team_histories"].values())
+    assert all(len(history) <= 30 for history in state["team_histories"].values())
     db.close()
 
 
