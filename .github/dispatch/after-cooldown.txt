@@ -1,1 +1,1 @@
-Post-cooldown controlled refresh trigger.
+Post-cooldown controlled refresh trigger. API-Football one-call coverage verification added 2026-12-29.
