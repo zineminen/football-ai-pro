@@ -1,3 +1,7 @@
+from io import BytesIO
+from urllib.error import HTTPError
+
+from app.services import public_efl_history
 from app.services.public_efl_history import normalize_team, parse_openfootball_results
 
 
@@ -40,3 +44,30 @@ Sat Aug 10
     assert (first["home_score"], first["away_score"]) == (4, 2)
     assert (first["half_time_home_score"], first["half_time_away_score"]) == (1, 0)
     assert (second["home_score"], second["away_score"]) == (0, 2)
+
+
+def test_public_history_fetch_retries_transient_503(monkeypatch):
+    calls = {"count": 0}
+
+    class FakeResponse:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def read(self):
+            return b"season,date,home,away\\n"
+
+    def fake_urlopen(request, timeout):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise HTTPError(request.full_url, 503, "Backend.max_conn reached", {}, BytesIO(b""))
+        return FakeResponse()
+
+    monkeypatch.setattr(public_efl_history.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(public_efl_history.time, "sleep", lambda seconds: None)
+    assert public_efl_history._fetch_text("https://example.invalid/public.csv") == "season,date,home,away\\n"
+    assert calls["count"] == 2

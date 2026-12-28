@@ -9,7 +9,9 @@ from __future__ import annotations
 import csv
 import io
 import re
+import time
 import urllib.request
+from urllib.error import HTTPError, URLError
 from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any
@@ -34,10 +36,26 @@ MONTHS = {name: number for number, name in enumerate(
 
 def _fetch_text(url: str) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": "FootballAIPro-EFL-HistoryImporter/1.0"})
-    with urllib.request.urlopen(request, timeout=45) as response:
-        if response.status != 200:
-            raise RuntimeError(f"Unexpected HTTP {response.status} for {url}")
-        return response.read().decode("utf-8-sig")
+    transient_http_statuses = {408, 425, 429, 500, 502, 503, 504}
+    for attempt in range(1, 7):
+        try:
+            with urllib.request.urlopen(request, timeout=45) as response:
+                if response.status != 200:
+                    raise RuntimeError(f"Unexpected HTTP {response.status} for {url}")
+                return response.read().decode("utf-8-sig")
+        except HTTPError as exc:
+            if exc.code not in transient_http_statuses or attempt == 6:
+                raise
+            delay = min(60, 5 * (2 ** (attempt - 1)))
+            print(f"Transient source HTTP {exc.code}; retry {attempt}/6 in {delay}s: {url}", flush=True)
+            time.sleep(delay)
+        except (TimeoutError, URLError) as exc:
+            if attempt == 6:
+                raise
+            delay = min(60, 5 * (2 ** (attempt - 1)))
+            print(f"Transient source network error; retry {attempt}/6 in {delay}s: {url} ({exc})", flush=True)
+            time.sleep(delay)
+    raise RuntimeError(f"Could not fetch public history source after retries: {url}")
 
 
 def normalize_team(name: str) -> str:
