@@ -49,6 +49,7 @@ MAX_HALFTIME_BACKFILL_PER_LEAGUE = 2  # Two recent summary requests per league p
 MAX_DETAILED_HISTORY_AGE_DAYS = 365  # Older events are archived to basic scores by the provider.
 MAX_UPCOMING_PREDICTIONS_PER_LEAGUE = 3  # Bound daily model runs without extra provider requests.
 _last_upstream_request_at = 0.0
+_provider_cooldown_active = False  # Stop the current batch after the first provider-wide 429.
 _season_catalogs: dict[str, list[str]] = {}
 _season_cursors: dict[str, int] = {league: 0 for league in AUTO_LEAGUES}
 _pinned_seasons: dict[str, str] = {}  # Keep draining a partially processed page before rotating seasons.
@@ -201,8 +202,11 @@ def _record(league: str, check_name: str, status: str, data: Any = None) -> None
 
 
 async def _invoke(league: str, check_name: str, fn: Callable[[], Awaitable[Any]]) -> Any:
-    global _last_upstream_request_at
+    global _last_upstream_request_at, _provider_cooldown_active
     _state["current"] = {"league_key": league, "check": check_name}
+    if _provider_cooldown_active:
+        _record(league, check_name, "skipped", {"reason": "provider_wide_cooldown_already_detected"})
+        return None
     _state["updated_at"] = _now()
     wait = REQUEST_GAP_SECONDS - (time.monotonic() - _last_upstream_request_at)
     if wait > 0:
@@ -221,6 +225,8 @@ async def _invoke(league: str, check_name: str, fn: Callable[[], Awaitable[Any]]
             "auto_collection_http_failure league=%s check=%s http_status=%s category=%s",
             league, check_name, exc.status_code, detail.get("category", "unknown"),
         )
+        if exc.status_code == 429 or detail.get("category") in {"rate_limit", "rate_limit_cooldown"}:
+            _provider_cooldown_active = True
         if detail.get("category") == "authentication_or_entitlement":
             _state["last_error"] = detail
         return None
@@ -231,6 +237,8 @@ async def _invoke(league: str, check_name: str, fn: Callable[[], Awaitable[Any]]
             "auto_collection_provider_failure league=%s check=%s category=%s upstream_status=%s",
             league, check_name, exc.category, exc.status_code if exc.status_code is not None else "none",
         )
+        if exc.status_code == 429 or exc.category in {"rate_limit", "rate_limit_cooldown"}:
+            _provider_cooldown_active = True
         if exc.category == "authentication_or_entitlement":
             _state["last_error"] = data
         return None
@@ -1021,6 +1029,9 @@ async def _run_league(league: str, season_step: int = 0) -> bool:
     client = SportradarClient()
     try:
         backfill_results = await _backfill_half_time_history_batch(league, client)
+        if _provider_cooldown_active:
+            _record(league, "league_batch", "blocked", {"reason": "provider_wide_rate_limit_cooldown"})
+            return False
         for half_time_backfill in backfill_results:
             print(
                 f"historical_half_time_backfill league={league} status={half_time_backfill.get('status')} "
@@ -1317,7 +1328,9 @@ async def run_upcoming_refresh(x_collection_token: str | None = Header(default=N
         raise HTTPException(status_code=409, detail={"status": "collection_already_running"})
 
     async with _collection_lock:
-        _state.update({
+        global _provider_cooldown_active
+        _provider_cooldown_active = False
+        _state.update({}
             "status": "upcoming_refresh_running",
             "enabled": True,
             "completed": 0,
