@@ -1,4 +1,5 @@
 name: import-efl-championship-history
+# Re-run import and EFL-only training after the validation-diagnostics update.
 # Execute only after the parser revision is the exact live Render commit.
 on:
   push:
