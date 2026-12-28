@@ -242,9 +242,12 @@ def test_collection_plan_keeps_postmatch_labels_out_of_prematch_and_only_request
 
     now = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
     kickoff = now + timedelta(hours=5)
+    from app.services.data_catalog import DATA_BLOCKS
+    identity = {field: "present" for field in DATA_BLOCKS["02_team_identity"]["fields"]}
+    identity["pulled_at"] = now.isoformat()
     plan = collection_plan(
         {"kickoff_utc": kickoff.isoformat(), "match_status": "scheduled"},
-        {"02_team_identity": {"home_team_id": "h", "pulled_at": now.isoformat()}},
+        {"02_team_identity": identity},
         now,
     )
     due = {item["block"] for item in plan["collection_plan"]}
