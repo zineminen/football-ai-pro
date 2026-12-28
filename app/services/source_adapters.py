@@ -580,6 +580,8 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
                     "away": round(num("away_passes_acc") / num("away_passes") * 100, 2) if num("away_passes_acc") is not None and num("away_passes") not in (None, 0) else None,
                 },
                 "crosses": {"home": num("home_crosses"), "away": num("away_crosses")},
+                "tackles": {"home": num("home_tackles"), "away": num("away_tackles")},
+                "interceptions": {"home": num("home_interceptions"), "away": num("away_interceptions")},
                 "cross_completion_rate": {"home": num("home_crosses_acc"), "away": num("away_crosses_acc")},
                 "xg": {"home": num("home_xg"), "away": num("away_xg")},
                 "xgot": {"home": num("home_xgot"), "away": num("away_xgot")},
