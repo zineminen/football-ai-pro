@@ -40,7 +40,8 @@ def post_batch(records):
             return result
         except HTTPError as exc:
             if exc.code not in transient_http_statuses or attempt == 6:
-                raise
+                detail = exc.read().decode("utf-8", errors="replace")[:2000]
+                raise RuntimeError(f"Import API HTTP {exc.code}: {detail}") from exc
             delay = min(60, 5 * (2 ** (attempt - 1)))
             print(json.dumps({
                 "batch_retry": attempt,

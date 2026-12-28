@@ -1,7 +1,7 @@
 from io import BytesIO
 from urllib.error import HTTPError
 
-from app.services import public_efl_history
+from app.services import public_efl_history, public_efl_import
 from app.services.public_efl_history import normalize_team, parse_openfootball_results
 
 
@@ -116,3 +116,12 @@ def test_collector_uses_matchday_nightly_as_fallback_when_openfootball_has_no_sc
     assert report["cross_checked_by_source"]["matchdaynightly"] == 2
     assert all("matchdaynightly_results" in item["raw_record"]["cross_check"]["sources"] for item in records)
     assert all(item["evidence_status"] == "independently_cross_checked" for item in records)
+
+
+def test_public_import_source_allowlist_accepts_openfootball_and_matchdaynightly():
+    primary = "https://raw.githubusercontent.com/seanelvidge/England-football-results/main/League_Results.csv"
+    openfootball = "https://raw.githubusercontent.com/openfootball/england/master/2025-26/2-championship.txt"
+    matchday = "https://raw.githubusercontent.com/nightlydata-official/english-football-analytics-open-data/main/data/matches.csv"
+    assert public_efl_import.is_allowed_efl_source_urls({"primary": primary, "openfootball": openfootball})
+    assert public_efl_import.is_allowed_efl_source_urls({"primary": primary, "matchdaynightly": matchday})
+    assert not public_efl_import.is_allowed_efl_source_urls({"primary": primary, "matchdaynightly": "https://evil.invalid/data.csv"})

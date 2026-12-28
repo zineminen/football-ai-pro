@@ -138,8 +138,8 @@ def parse_matchday_nightly_results(content: str) -> dict[tuple[str, str, str], d
             "away_score": away_score,
             "half_time_home_score": _optional_int(row.get("half_time_home") or row.get("half_time_home_score")),
             "half_time_away_score": _optional_int(row.get("half_time_away") or row.get("half_time_away_score")),
-            "match_id": row.get("match_id", "").strip() or None,
-            "kickoff_utc": row.get("kickoff_utc", "").strip() or None,
+            "match_id": (row.get("match_id") or "").strip() or None,
+            "kickoff_utc": (row.get("kickoff_utc") or "").strip() or None,
         }
         previous = results.get(key)
         if previous and (previous["home_score"], previous["away_score"]) != (home_score, away_score):

@@ -10,6 +10,26 @@ from app.services.historical_repository import persist_historical_import
 
 router = APIRouter()
 
+def is_allowed_efl_source_urls(urls: dict) -> bool:
+    primary = str(urls.get("primary") or "")
+    secondary_candidates = [
+        str(urls.get("secondary") or ""),
+        str(urls.get("openfootball") or ""),
+        str(urls.get("matchdaynightly") or ""),
+    ]
+    allowed_secondary = (
+        "https://raw.githubusercontent.com/openfootball/england/",
+        "https://raw.githubusercontent.com/nightlydata-official/english-football-analytics-open-data/",
+    )
+    secondary = [url for url in secondary_candidates if url]
+    return (
+        primary.startswith("https://raw.githubusercontent.com/seanelvidge/")
+        and bool(secondary)
+        and all(url.startswith(allowed_secondary) for url in secondary)
+    )
+
+
+
 @router.get("/v1/history/public-import/efl-championship/health")
 def public_efl_history_health():
     return {"status": "ready", "league_key": "EFL_CHAMPIONSHIP", "dataset_key": "efl_championship"}
@@ -38,8 +58,8 @@ def import_public_efl_history(
             or cross.get("date_and_home_away_match") is not True
             or cross.get("home_score_match") is not True
             or cross.get("away_score_match") is not True
-            or not str(urls.get("primary") or "").startswith("https://raw.githubusercontent.com/seanelvidge/")
-            or not str(urls.get("secondary") or "").startswith("https://raw.githubusercontent.com/openfootball/england/")
+            or int(cross.get("secondary_source_count", 0) or 0) < 1
+            or not is_allowed_efl_source_urls(urls)
         ):
             raise HTTPException(status_code=400, detail={"status": "source_or_cross_check_gate_failed"})
     outcomes = validate_historical_batch(records)
