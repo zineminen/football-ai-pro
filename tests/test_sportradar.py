@@ -353,3 +353,36 @@ def test_extended_summary_rejects_invalid_event_id_before_network():
     client = SportradarClient(api_key="test-secret")
     with pytest.raises(ValueError):
         asyncio.run(client.fetch_event_extended_summary("not-an-event"))
+
+
+def test_prematch_competitions_returns_market_coverage_flags():
+    def handler(request):
+        assert request.url.path == "/oddscomparison-prematch/trial/v2/en/sports/sr:sport:1/competitions.json"
+        assert request.headers.get("x-api-key") == "test-secret"
+        return httpx.Response(200, json={
+            "generated_at": "2026-12-28T09:00:00Z",
+            "competitions": [
+                {"id": "sr:competition:17", "name": "Premier League", "gender": "men",
+                 "category": {"country_code": "ENG"}, "markets": True},
+                {"id": "sr:competition:196", "name": "J1 League", "gender": "men",
+                 "category": {"country_code": "JPN"}, "markets": False},
+            ],
+        }, headers={"content-type": "application/json"})
+    client = SportradarClient(api_key="test-secret", transport=httpx.MockTransport(handler))
+    result = asyncio.run(client.fetch_prematch_competitions())
+    assert result["status"] == "accessible"
+    assert result["competition_count"] == 2
+    assert result["competitions"][0]["markets"] is True
+    assert result["competitions"][1]["markets"] is False
+    assert "individual events may still have no markets" in result["coverage_semantics"]
+
+
+def test_prematch_competitions_rejects_invalid_sport_id_before_network():
+    client = SportradarClient(
+        api_key="test-secret",
+        transport=httpx.MockTransport(lambda request: (_ for _ in ()).throw(
+            AssertionError("invalid sport ID must not make a request")
+        )),
+    )
+    with pytest.raises(ValueError):
+        asyncio.run(client.fetch_prematch_competitions("not-a-sport"))
