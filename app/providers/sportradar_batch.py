@@ -217,12 +217,20 @@ async def _invoke(league: str, check_name: str, fn: Callable[[], Awaitable[Any]]
         detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
         status = detail.get("status", "failed")
         _record(league, check_name, status, {"http_status": exc.status_code, **detail})
+        logger.warning(
+            "auto_collection_http_failure league=%s check=%s http_status=%s category=%s",
+            league, check_name, exc.status_code, detail.get("category", "unknown"),
+        )
         if detail.get("category") == "authentication_or_entitlement":
             _state["last_error"] = detail
         return None
     except SportradarAPIError as exc:
         data = {"category": exc.category, "upstream_status": exc.status_code, "message": str(exc)}
         _record(league, check_name, "failed", data)
+        logger.warning(
+            "auto_collection_provider_failure league=%s check=%s category=%s upstream_status=%s",
+            league, check_name, exc.category, exc.status_code if exc.status_code is not None else "none",
+        )
         if exc.category == "authentication_or_entitlement":
             _state["last_error"] = data
         return None
@@ -231,6 +239,10 @@ async def _invoke(league: str, check_name: str, fn: Callable[[], Awaitable[Any]]
             "error": type(exc).__name__,
             "message": str(exc),
         })
+        logger.warning(
+            "auto_collection_internal_failure league=%s check=%s error_type=%s",
+            league, check_name, type(exc).__name__,
+        )
         return None
 
 
