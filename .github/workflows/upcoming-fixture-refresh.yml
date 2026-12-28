@@ -135,3 +135,47 @@ jobs:
               f"snapshots={report.get('baseline_snapshots_created')}",
           )
           PY
+
+      - name: Crawl allowlisted historical football data into quarantine
+        env:
+          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$COLLECTION_TOKEN" ]; then
+            echo "::error::Missing GitHub Actions secret FAP_COLLECTION_TOKEN."
+            exit 1
+          fi
+          for league in EPL EFL_CHAMPIONSHIP LALIGA SERIE_A BUNDESLIGA LIGUE_1 PRIMEIRA_LIGA; do
+            code=$(curl --silent --show-error -o "crawler-$league.json" -w "%{http_code}" \
+              --connect-timeout 15 --max-time 90 \
+              --request POST \
+              --header "X-Collection-Token: $COLLECTION_TOKEN" \
+              --header "Accept: application/json" \
+              "https://football-ai-pro-api.onrender.com/v1/crawler/collect/$league?seasons=2627" || true)
+            echo "Crawler $league HTTP $code"
+            cat "crawler-$league.json" || true
+            if [ "$code" != "200" ]; then
+              echo "::warning::Crawler request failed for $league; no automatic retry issued."
+              continue
+            fi
+            python - "$league" "crawler-$league.json" <<'PY'
+          import json, sys
+          league, path = sys.argv[1:]
+          with open(path, encoding="utf-8") as stream:
+              report = json.load(stream)
+          if report.get("league_key") != league:
+              raise SystemExit(f"Unexpected crawler league identity for {league}")
+          if report.get("training_imported") != 0:
+              raise SystemExit("Crawler must never write directly to model training tables")
+          for item in report.get("results", []):
+              print(
+                  league,
+                  "season=", item.get("season"),
+                  "status=", item.get("status"),
+                  "rows=", item.get("rows_seen", 0),
+                  "quarantine=", item.get("quarantined_or_rejected", 0),
+                  "passed_gate=", item.get("passed_quality_gate", 0),
+              )
+          PY
+          done
