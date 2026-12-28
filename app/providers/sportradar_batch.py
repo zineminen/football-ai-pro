@@ -1513,6 +1513,42 @@ async def run_upcoming_match_enrichment(x_collection_token: str | None = Header(
 
 
 
+def _classify_odds_response(data: Any) -> dict[str, Any]:
+    """Classify transport success separately from usable 1X2 market coverage."""
+    if not isinstance(data, dict) or data.get("status") != "accessible":
+        return {"market_status": "request_unavailable", "market_count": 0, "one_x_two_status": "unavailable", "bookmaker_count": 0}
+    market_status = data.get("market_status")
+    market_count = data.get("market_count")
+    try:
+        market_count = max(0, int(market_count))
+    except (TypeError, ValueError):
+        market_count = 0
+    consensus = data.get("odds_consensus_1x2")
+    consensus = consensus if isinstance(consensus, dict) else {}
+    bookmaker_count = consensus.get("bookmaker_count")
+    try:
+        bookmaker_count = max(0, int(bookmaker_count))
+    except (TypeError, ValueError):
+        bookmaker_count = 0
+    if market_status == "no_markets_field":
+        normalized_status = "no_markets_field"
+    elif market_status == "available" and market_count == 0:
+        normalized_status = "empty_markets"
+    elif market_count > 0 and consensus.get("status") == "calculated" and bookmaker_count > 0:
+        normalized_status = "usable_1x2"
+    elif market_count > 0:
+        normalized_status = "markets_without_complete_1x2"
+    else:
+        normalized_status = "coverage_unknown"
+    return {
+        "market_status": normalized_status,
+        "market_count": market_count,
+        "one_x_two_status": consensus.get("status", "unavailable"),
+        "bookmaker_count": bookmaker_count,
+        "response_keys": data.get("response_keys") if isinstance(data.get("response_keys"), list) else [],
+    }
+
+
 def _odds_collection_stage(kickoff_utc: datetime, now: datetime | None = None) -> tuple[str, timedelta, float]:
     """Return a kickoff-relative odds collection stage and its refresh cadence."""
     observed = now or datetime.now(timezone.utc)
@@ -1657,9 +1693,19 @@ async def run_scheduled_odds_collection(x_collection_token: str | None = Header(
                 lambda event_id=fixture["sport_event_id"]: client.fetch_prematch_odds(event_id),
             )
             odds_requests += 1
+            coverage = _classify_odds_response(data)
+            logger.info(
+                "odds_collection_fixture_result match_id=%s league=%s sport_event_id=%s "
+                "request_status=%s market_status=%s market_count=%s one_x_two_status=%s bookmaker_count=%s",
+                fixture["match_id"], fixture["league_key"], fixture["sport_event_id"],
+                data.get("status") if isinstance(data, dict) else "unavailable",
+                coverage["market_status"], coverage["market_count"],
+                coverage["one_x_two_status"], coverage["bookmaker_count"],
+            )
             if isinstance(data, dict) and data.get("status") == "accessible":
                 audit = {
                     "stage": fixture["stage"],
+                    **coverage,
                     "hours_to_kickoff_at_capture": fixture["hours_to_kickoff"],
                     "scheduled_interval_minutes": int(fixture["interval"].total_seconds() / 60),
                     "captured_at": _now(),
@@ -1677,6 +1723,9 @@ async def run_scheduled_odds_collection(x_collection_token: str | None = Header(
                         "status": "snapshot_saved",
                         "snapshot_id": snapshot_id,
                         "market_count": data.get("market_count"),
+                        "market_status": coverage["market_status"],
+                        "one_x_two_status": coverage["one_x_two_status"],
+                        "bookmaker_count": coverage["bookmaker_count"],
                         "odds_consensus_1x2": data.get("odds_consensus_1x2"),
                     })
                 except Exception as exc:
