@@ -6,6 +6,7 @@ final score/team/kickoff facts are persisted to the training dataset.
 """
 from __future__ import annotations
 
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -29,7 +30,10 @@ TARGET_LEAGUES = {
 }
 PAGE_SIZE = 1000
 CATALOG_TTL = timedelta(days=7)
-YOUTH_MARKERS = ("u17", "u18", "u19", "u20", "u21", "u23", "youth", "women", "female")
+YOUTH_MARKERS = (
+    "u17", "u18", "u19", "u20", "u21", "u23", "youth", "women", "female",
+    "reserve", "reserves", "academy", "secondteam",
+)
 
 
 def resolve_target_competition(
@@ -68,7 +72,8 @@ def _eligible_seasons(rows: Any, competition_id: str) -> list[dict[str, Any]]:
         ):
             continue
         label = " ".join(str(row.get(k) or "") for k in ("name", "year")).casefold()
-        if any(marker in label for marker in YOUTH_MARKERS):
+        normalized_label = re.sub(r"[^a-z0-9]", "", label)
+        if any(marker in normalized_label for marker in YOUTH_MARKERS):
             continue
         eligible.append({
             "id": season_id,
