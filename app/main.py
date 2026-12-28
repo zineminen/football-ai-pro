@@ -40,10 +40,9 @@ with engine.begin() as connection:
     if "schedule_offsets" not in season_catalog_columns:
         connection.execute(text("ALTER TABLE sportradar_season_catalogs ADD COLUMN schedule_offsets JSON"))
 app = FastAPI(title="Football AI Pro", version="3.10.0")
-app.include_router(sportradar_checks_router)
-app.include_router(sportradar_batch_router)
+# Legacy provider routers and their startup schedulers are intentionally not mounted.
+# Public multi-source web crawler is the sole collection entry point.
 app.include_router(odds_fusion_experiment_router)
-app.include_router(api_football_checks_router)
 app.include_router(strict_history_import_router)
 app.include_router(web_crawler_router)
 _last_sportradar_test_at = 0.0
@@ -70,7 +69,7 @@ button{background:#2563eb;border:0;font-weight:700;margin-top:16px}.status{paddi
 small{color:#aebbd0}
 </style></head><body>
 <h1>Football AI Pro 3.10</h1><p>九个成年职业联赛 · 葡超和英冠待完成数据接入与验证</p>
-<section class="card"><h2>系统状态</h2><div id="status" class="status">新版页面已加载，正在连接后端…</div><small>后端从 Render 的 SPORTRADAR_API_KEY 环境变量读取密钥；密钥不会发送到浏览器。</small><button id="srTest" type="button">测试 Sportradar 连接</button><div id="srResult" class="status" style="margin-top:10px">点击后由服务器执行一次只读连接检查。</div></section>
+<section class="card"><h2>系统状态</h2><div id="status" class="status">新版页面已加载，正在连接后端…</div><small>采集仅使用独立公开网站的网络爬虫；Sportradar 与 API-Football 已从采集调度中排除。</small></section>
 <section class="card"><h2>直接运行已核验比赛</h2>
 <p><small>自动列出官方赛程已核验且赛前快照较新的比赛。列表通过仅代表基础数据门槛；运行时仍会检查联赛模型质量，未通过的比赛会被阻止，不会输出虚假概率。</small></p>
 <label>已核验比赛（运行时检查模型资格）</label><select id="readyMatch"><option value="">正在读取已核验比赛…</option></select>
@@ -84,7 +83,7 @@ small{color:#aebbd0}
 <div id="result" class="status" style="margin-top:14px">尚未提交比赛。</div></section>
 <p><small>安全规则：缺少已核验赛前数据或有效联赛模型时，系统会拒绝预测，不会展示模拟概率。</small></p>
 <script>
-const box=document.getElementById('status'),sel=document.getElementById('league'),out=document.getElementById('result'),btn=document.getElementById('submit'),srBtn=document.getElementById('srTest'),srOut=document.getElementById('srResult');
+const box=document.getElementById('status'),sel=document.getElementById('league'),out=document.getElementById('result'),btn=document.getElementById('submit');
 const readySel=document.getElementById('readyMatch'),readyOut=document.getElementById('readyResult'),readyRun=document.getElementById('readyRun'),readyRefresh=document.getElementById('readyRefresh'),enrichmentOut=document.getElementById('enrichmentResult');
 const LEAGUE_ZH={EPL:'英超',LALIGA:'西甲',SERIE_A:'意甲',BUNDESLIGA:'德甲',LIGUE_1:'法甲',J_LEAGUE:'日职',A_LEAGUE_MEN:'澳超',PRIMEIRA_LIGA:'葡超',EFL_CHAMPIONSHIP:'英冠'};
 const TEAM_ZH={
