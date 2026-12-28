@@ -277,3 +277,105 @@ def review_quarantine_record(
         db.commit()
         return {"id": row.id, "status": row.status,
                 "note": "Review status recorded. Explicit, separately validated import is still required; no model dataset was modified."}
+
+
+# Multi-source collection route. Sources are explicit per-league registrations, not
+# discovered from arbitrary pages. Each source fails independently.
+from app.services.source_adapters import load_source_registry, parse_source_payload, SourceConfigError
+
+
+@router.get("/v1/crawler/sources")
+def list_registered_sources(x_collection_token: str | None = Header(default=None)):
+    _authorize(x_collection_token)
+    try:
+        registry = load_source_registry()
+    except SourceConfigError as exc:
+        raise HTTPException(status_code=503, detail={"status": "invalid_source_registry", "reason": str(exc)})
+    return {
+        "registered_leagues": sorted(registry),
+        "source_count": sum(len(items) for items in registry.values()),
+        "sources": [
+            {"league_key": league, "name": source["name"], "format": source["format"],
+             "url": source["url"]}
+            for league, items in registry.items() for source in items
+        ],
+        "note": "Only explicitly registered public HTTPS sources are fetched. Empty registry means no registered multi-source feeds."
+    }
+
+
+@router.post("/v1/crawler/collect-registered/{league_key}")
+async def collect_registered_sources(
+    league_key: str,
+    dry_run: bool = Query(default=False),
+    x_collection_token: str | None = Header(default=None),
+):
+    """Fetch every explicitly registered source for a league, independently."""
+    _authorize(x_collection_token)
+    key = league_key.upper()
+    if key not in CRAWLER_LEAGUES:
+        raise HTTPException(status_code=403, detail={"status": "league_not_enabled_for_collection"})
+    try:
+        registry = load_source_registry()
+    except SourceConfigError as exc:
+        raise HTTPException(status_code=503, detail={"status": "invalid_source_registry", "reason": str(exc)})
+    sources = registry.get(key, [])
+    if not sources:
+        return {"status": "no_sources_registered", "league_key": key, "sources_attempted": 0,
+                "stored": 0, "note": "No verified multi-source feed is registered for this league; no single-site fallback is presented as multi-source."}
+    source_results = []
+    total_seen = total_stored = 0
+    async with httpx.AsyncClient(timeout=25, follow_redirects=False,
+                                 headers={"User-Agent": "FootballAIPro-DataCollector/2.0"}) as client:
+        for source in sources:
+            name, url, fmt = source["name"], source["url"], source["format"]
+            result = {"source": name, "format": fmt, "url": url, "status": "failed",
+                      "rows_seen": 0, "stored": 0}
+            if not _safe_url(url):
+                result["reason"] = "source_url_not_public_https"
+                source_results.append(result)
+                continue
+            try:
+                response = await client.get(url)
+                response.raise_for_status()
+                if len(response.content) > 15_000_000:
+                    result["reason"] = "response_too_large"
+                    source_results.append(result)
+                    continue
+                rows = parse_source_payload(response.content, response.headers.get("content-type", ""),
+                                            fmt, source.get("field_map", {}))
+                result["rows_seen"] = len(rows)
+                total_seen += len(rows)
+                inserted = 0
+                with SessionLocal() as db:
+                    for index, row in enumerate(rows):
+                        # A provider must explicitly map and confirm adult men's competition.
+                        row.setdefault("source_record_id", f"{name}:{key}:{index}")
+                        row.setdefault("competition", key)
+                        score, reasons = validate_record(key, row, url, name)
+                        duplicate = db.scalar(select(CrawlerRecord).where(
+                            CrawlerRecord.league_key == key,
+                            CrawlerRecord.source_record_id == row["source_record_id"],
+                        ))
+                        if duplicate:
+                            continue
+                        db.add(CrawlerRecord(
+                            league_key=key, source_name=name, source_url=url,
+                            source_record_id=str(row["source_record_id"]),
+                            status="quarantined" if not reasons else "rejected",
+                            quality_score=score, reasons=reasons, payload=row,
+                        ))
+                        inserted += 1
+                    if dry_run:
+                        db.rollback()
+                    else:
+                        db.commit()
+                result.update({"status": "parsed", "stored": inserted, "dry_run": dry_run})
+                total_stored += inserted
+            except (httpx.HTTPError, UnicodeError, ValueError, TypeError) as exc:
+                result["reason"] = type(exc).__name__
+            source_results.append(result)
+    return {"status": "completed", "league_key": key, "sources_attempted": len(sources),
+            "sources_parsed": sum(1 for x in source_results if x["status"] == "parsed"),
+            "rows_seen": total_seen, "stored": total_stored, "training_imported": 0,
+            "source_results": source_results,
+            "note": "All records remain quarantined; source failures are isolated; no training data was modified."}
