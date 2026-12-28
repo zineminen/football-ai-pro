@@ -225,7 +225,7 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
                 elif field == "red_cards":
                     value = [event for event in events if "red" in str(event.get("type") or "").casefold()] or value
                 elif field == "substitutions":
-                    value = [event for event in events if "substitution" in str(event.get("type") or "").casefold() or "substitution" in str(event.get("type") or "").casefold()] or value
+                    value = [event for event in events if "substitution" in str(event.get("type") or "").casefold()] or value
                 elif field == "var":
                     value = [event for event in events if "var" in str(event.get("type") or "").casefold()] or value
                 elif field == "stoppage_time":
