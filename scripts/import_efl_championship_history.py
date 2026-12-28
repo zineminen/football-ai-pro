@@ -102,6 +102,25 @@ def main():
     if not training or training.get("status") != "trained":
         raise RuntimeError("EFL historical data imported, but independent model training did not complete.")
 
+    # Verify the reported walk-forward window is aligned to the actual
+    # chronological 60% boundary of the cross-checked EFL match dates.
+    training_metrics = training.get("metrics") or {}
+    walk_forward = training_metrics.get("walk_forward_validation") or {}
+    folds = walk_forward.get("fold_details") or []
+    distinct_dates = sorted({record["kickoff_utc"][:10] for record in records})
+    expected_first_fold_date = distinct_dates[max(1, int(len(distinct_dates) * 0.60))]
+    if not folds:
+        raise RuntimeError("EFL training returned no walk-forward validation folds.")
+    reported_first_fold_date = str(folds[0].get("validation_start_group", ""))[:10]
+    if reported_first_fold_date != expected_first_fold_date:
+        raise RuntimeError(
+            "EFL walk-forward chronology mismatch: "
+            f"expected {expected_first_fold_date}, got {reported_first_fold_date}."
+        )
+    challenger = training_metrics.get("expanded_feature_challenger") or {}
+    if not isinstance(challenger.get("class_diagnostics"), dict):
+        raise RuntimeError("EFL challenger class diagnostics are missing; refusing validation sign-off.")
+
     print(json.dumps({
         "status": "completed",
         "league_key": "EFL_CHAMPIONSHIP",
