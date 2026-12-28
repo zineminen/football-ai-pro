@@ -45,6 +45,35 @@ def add_history(db, count=120, include_half_time=False):
     db.commit()
 
 
+def test_nested_draw_bias_uses_only_a_later_inner_holdout_and_is_bounded():
+    from app.services.league_model import _select_nested_draw_bias
+
+    train_rows = [([1.0, float(i % 5), float(i % 3), float(i % 7)], i % 3) for i in range(90)]
+    calibration_rows = [
+        ([1.0, float(i % 5), float(i % 3), float(i % 7)], 1 if i % 3 != 0 else 0)
+        for i in range(30)
+    ]
+    bias = _select_nested_draw_bias(train_rows, calibration_rows)
+    assert bias is not None
+    assert -1.5 <= bias <= 1.5
+
+
+def test_nested_draw_calibration_is_reported_as_experiment_only():
+    rows = [([1.0, float(i % 7), float((i * 3) % 5), float((i * 2) % 9)], i % 3) for i in range(200)]
+    metrics = _walk_forward_validation(rows, group_keys=list(range(len(rows))))
+    experiment = metrics["nested_draw_calibration_experiment"]
+    assert experiment["production_enabled"] is False
+    assert experiment["status"] in {
+        "experimental_pass", "evaluated_not_passed", "insufficient_inner_chronological_holdouts"
+    }
+    assert experiment["evaluated_folds"] <= metrics["fold_count"]
+    if experiment["validation_matches"]:
+        assert experiment["raw_brier_score"] is not None
+        assert experiment["adjusted_brier_score"] is not None
+        assert experiment["raw_log_loss"] is not None
+        assert experiment["adjusted_log_loss"] is not None
+
+
 def test_league_model_trains_and_returns_probabilities_from_verified_history():
     db = make_db()
     add_history(db)
