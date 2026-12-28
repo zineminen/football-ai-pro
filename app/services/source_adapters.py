@@ -653,51 +653,95 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
             if not (match_id and bookmaker):
                 continue
             try:
-                prices = {key: float(record[key]) for key in ("home", "draw", "away")}
+                current = {key: float(record[key]) for key in ("home", "draw", "away")}
+                opening = {key: float(record[f"{key}_open"]) for key in ("home", "draw", "away")}
             except (TypeError, ValueError, KeyError):
                 continue
-            opening = {}
-            for key in ("home", "draw", "away"):
-                try:
-                    opening[key] = float(record[f"{key}_open"])
-                except (TypeError, ValueError, KeyError):
-                    opening[key] = None
+            quotes = [
+                {
+                    "bookmaker": str(bookmaker), "market_type": "european_1x2",
+                    "handicap_line": None, "decimal_odds": opening, "captured_at": None,
+                    "source_marks_opening": True,
+                    "raw": {"price_role": "opening", "source_opening_timestamp": None},
+                },
+                {
+                    "bookmaker": str(bookmaker), "market_type": "european_1x2",
+                    "handicap_line": None, "decimal_odds": current, "captured_at": None,
+                    "source_marks_opening": False,
+                    "raw": {"price_role": "current", "source_quote_timestamp": None},
+                },
+            ]
             output.append({
                 "source_record_id": f"{match_id}:{bookmaker}",
                 "openmatchday_match_id": str(match_id),
                 "match_id": str(match_id),
                 "bookmaker": str(bookmaker),
-                "_odds_quotes": [{
-                    "bookmaker": str(bookmaker), "market_type": "european_1x2",
-                    "decimal_odds": prices, "captured_at": record.get("update_utc"),
-                    "source_marks_opening": False,
-                    "raw": {"current": prices, "opening": opening, "opening_timestamp": None},
-                }],
-                "odds_opening": {"bookmaker": str(bookmaker), "european_1x2": opening,
-                                  "opening_timestamp": None},
+                "_odds_quotes": quotes,
                 "feature_scope": "prematch_odds_only",
             })
         return output
 
     if kind == "odds_markets":
+        # Keep core full-time markets; skip the large correct-score and split-period matrices.
+        market_map = {
+            "asian_handicap": "asian_handicap",
+            "european_handicap": "european_handicap",
+            "over_under": "over_under",
+            "both_teams_to_score": "both_teams_to_score",
+            "draw_no_bet": "draw_no_bet",
+            "double_chance": "double_chance",
+        }
+        grouped: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        raw_market_rows: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
         for record in records:
-            match_id = record.get("match_id")
-            if not match_id:
+            match_id = str(record.get("match_id") or "")
+            bookmaker = str(record.get("bookmaker") or "")
+            market = str(record.get("market") or "").strip().lower()
+            scope = str(record.get("scope") or "").strip().lower()
+            if not match_id or not bookmaker or scope != "full_time" or market not in market_map:
                 continue
-            try:
-                current_price = float(record.get("odds"))
-            except (TypeError, ValueError):
+            market_type = market_map[market]
+            line = str(record.get("line") or "").strip()
+            key = (match_id, bookmaker, market_type, line)
+            bucket = grouped.setdefault(key, {"current": {}, "opening": {}})
+            selection = str(record.get("selection") or "").strip().lower()
+            if not selection:
                 continue
+            for field, target in (("odds", "current"), ("odds_open", "opening")):
+                try:
+                    price = float(record.get(field))
+                except (TypeError, ValueError):
+                    continue
+                if price > 1:
+                    bucket[target][selection] = price
+            raw_market_rows.setdefault(key, []).append({
+                "bookmaker": bookmaker, "market": market, "scope": scope,
+                "line": line or None, "selection": selection,
+                "odds": record.get("odds"), "odds_open": record.get("odds_open"),
+            })
+        for (match_id, bookmaker, market_type, line), bucket in grouped.items():
+            quotes = []
+            for role, values, is_opening in (
+                ("opening", bucket["opening"], True), ("current", bucket["current"], False)
+            ):
+                if len(values) < 2:
+                    continue
+                quotes.append({
+                    "bookmaker": bookmaker, "market_type": market_type,
+                    "handicap_line": line or None, "decimal_odds": values,
+                    "captured_at": None, "source_marks_opening": is_opening,
+                    "raw": {"market": market_type, "scope": "full_time",
+                            "market_line": line or None, "price_role": role,
+                            "source_quote_timestamp": None},
+                })
+            if not quotes:
+                continue
+            row_key = (match_id, bookmaker, market_type, line)
             output.append({
-                "source_record_id": f"{match_id}:{record.get('bookmaker')}:{record.get('market')}:{record.get('scope')}:{record.get('line')}:{record.get('selection')}",
-                "openmatchday_match_id": str(match_id),
-                "match_id": str(match_id),
-                "bookmaker": record.get("bookmaker"),
-                "_market_quotes": [{
-                    "bookmaker": record.get("bookmaker"), "market": record.get("market"), "scope": record.get("scope"),
-                    "line": record.get("line"), "selection": record.get("selection"),
-                    "odds": current_price, "odds_open": record.get("odds_open"),
-                }],
+                "source_record_id": f"{match_id}:{bookmaker}:{market_type}:{line}",
+                "openmatchday_match_id": match_id, "match_id": match_id,
+                "bookmaker": bookmaker, "_odds_quotes": quotes,
+                "_market_quotes": raw_market_rows.get(row_key, []),
                 "feature_scope": "prematch_market_observation",
             })
         return output
