@@ -962,3 +962,25 @@ def test_odds_schedule_join_requires_exact_sport_event_id_not_team_names():
     assert result["matched_fixtures"][0]["odds_schedule_match_method"] == "exact_sport_event_id"
     assert result["unmatched_fixture_event_ids"] == ["sr:sport_event:200"]
     assert "no team-name" in result["join_policy"]
+
+
+def test_odds_competition_coverage_matches_exact_adult_league_ids_and_keeps_unknowns():
+    import app.providers.sportradar_batch as automatic
+
+    result = automatic._classify_odds_competition_coverage([
+        {"id": "sr:competition:17", "name": "Premier League", "gender": "men", "markets": True},
+        {"id": "sr:competition:8", "name": "LaLiga", "gender": "men", "markets": False},
+        # A matching competition ID without a men's gender flag must not be accepted.
+        {"id": "sr:competition:196", "name": "J1 League", "markets": True},
+        # A similarly named competition with another ID must not be joined.
+        {"id": "sr:competition:999", "name": "Serie A", "gender": "men", "markets": True},
+    ])
+    assert result["league_count"] == 7
+    assert result["leagues"]["EPL"]["coverage_status"] == "covered"
+    assert result["leagues"]["LALIGA"]["coverage_status"] == "not_covered"
+    assert result["leagues"]["J_LEAGUE"]["coverage_status"] == "gender_unconfirmed_or_not_mens"
+    assert result["leagues"]["SERIE_A"]["coverage_status"] == "not_listed"
+    assert "EPL" in result["covered_leagues"]
+    assert "LALIGA" in result["not_covered_leagues"]
+    assert "J_LEAGUE" in result["unconfirmed_leagues"]
+    assert "exact configured competition_id" in result["match_policy"]
