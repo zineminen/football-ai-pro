@@ -1,5 +1,10 @@
 name: upcoming-fixture-refresh
 on:
+  push:
+    branches:
+      - feature/football-ai-pro-3.10
+    paths:
+      - .github/dispatch/once.txt
   schedule:
     - cron: "0 12 * * *"
   workflow_dispatch:
