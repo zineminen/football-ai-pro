@@ -20,7 +20,7 @@ from app.models import SportradarSeasonCatalog
 from app.models_history import HistoricalMatchRecord
 from app.providers.base import ProviderNotConfigured
 from app.providers.sportradar import SportradarAPIError, SportradarClient
-from app.services.historical_repository import persist_historical_import
+from app.services.historical_repository import deduplicate_historical_match_records, persist_historical_import
 from app.services.historical_dataset import validate_historical_batch
 from app.services.result_reconciliation import extract_official_results
 from app.services.public_efl_import import is_allowed_efl_source_urls
@@ -289,6 +289,20 @@ async def import_history_page(
 
 
 
+@router.post("/v1/history/dedupe")
+def deduplicate_history_records(
+    x_collection_token: str | None = Header(default=None),
+):
+    """Merge duplicate canonical match rows before training or importing."""
+    expected = settings.fap_collection_token
+    if not expected or not x_collection_token or not secrets.compare_digest(x_collection_token, expected):
+        raise HTTPException(status_code=401, detail={"status": "unauthorized"})
+    with SessionLocal() as db:
+        result = deduplicate_historical_match_records(db)
+        db.commit()
+    return {"status": "deduplicated", **result}
+
+
 @router.post("/v1/history/public-import/efl-championship")
 def import_public_efl_championship_history(
     payload: dict[str, Any],
@@ -348,6 +362,7 @@ def public_efl_history_import_health():
     return {
         "status": "ready",
         "league_key": "EFL_CHAMPIONSHIP",
-        "source_gate_version": "efl-public-source-gate-2",
+        "source_gate_version": "efl-public-source-gate-3",
         "accepted_secondary_sources": ["openfootball", "matchdaynightly"],
+        "identity_merge_version": "canonical-match-upsert-1",
     }
