@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, Header, HTTPException, Query
-from sqlalchemy import DateTime, Integer, JSON, String, Text, select, UniqueConstraint, func, text
+from sqlalchemy import DateTime, Integer, JSON, String, Text, Boolean, select, UniqueConstraint, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.config import settings
@@ -203,6 +203,7 @@ class CrawlerRecord(Base):
     source_url: Mapped[str] = mapped_column(Text)
     source_record_id: Mapped[str] = mapped_column(String(200), index=True)
     canonical_match_key: Mapped[str | None] = mapped_column(String(320), index=True, nullable=True)
+    canonical_identity_checked: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     status: Mapped[str] = mapped_column(String(24), default="quarantined", index=True)
     quality_score: Mapped[int] = mapped_column(Integer, default=0)
     reasons: Mapped[list] = mapped_column(JSON, default=list)
@@ -575,7 +576,7 @@ async def collect_registered_sources(
                     # duplicate rows while retaining source observations and field conflicts.
                     pending_identity_count = db.scalar(select(func.count()).select_from(CrawlerRecord).where(
                         CrawlerRecord.league_key == key,
-                        CrawlerRecord.canonical_match_key.is_(None),
+                        CrawlerRecord.canonical_identity_checked.is_(False),
                     )) or 0
                     if pending_identity_count:
                         legacy_rows = list(db.scalars(select(CrawlerRecord).where(
@@ -585,6 +586,7 @@ async def collect_registered_sources(
                         for legacy in legacy_rows:
                             legacy.payload = legacy.payload or {}
                             legacy_key = canonical_match_key(key, legacy.payload)
+                            legacy.canonical_identity_checked = True
                             if not legacy_key:
                                 continue
                             prior = canonical_rows.get(legacy_key)
@@ -658,6 +660,7 @@ async def collect_registered_sources(
                         db.add(CrawlerRecord(
                             league_key=key, source_name=name, source_url=url,
                             source_record_id=record_id, canonical_match_key=match_key,
+                            canonical_identity_checked=True,
                             status="quarantined" if not reasons else "rejected",
                             quality_score=score, reasons=reasons, payload=row,
                         ))
