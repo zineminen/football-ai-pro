@@ -382,6 +382,13 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
                         "line": q.get("handicap_line"), "price_role": (q.get("raw") or {}).get("price_role"),
                         "odds": q.get("decimal_odds"), "captured_at": q.get("captured_at"),
                     } for q in quotes]
+        if block_key == "16_postmatch_team_stats":
+            stats = row.get("postmatch_team_stats") if isinstance(row.get("postmatch_team_stats"), dict) else {}
+            xg_pair = stats.get("xg") if isinstance(stats.get("xg"), dict) else None
+            if xg_pair and any(xg_pair.get(side) is not None for side in ("home", "away")):
+                block["xga"] = {"home": xg_pair.get("away"), "away": xg_pair.get("home")}
+                block["_derived_fields"] = ["xga"]
+                block["_data_origin"] = "mixed_source_and_derived"
         if block_key in {"06_team_form", "07_team_technical_trends", "08_player_form", "09_player_workload", "12_schedule_density", "13_table_pressure"} and block:
             block["_data_origin"] = "derived"
             block["_derived_from"] = "same_league_completed_matches_strictly_before_fixture"
