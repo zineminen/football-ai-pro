@@ -1356,7 +1356,7 @@ async def collect_registered_sources(
                                "odds_snapshots_stored": odds_stored,
                                "identity_rejected": identity_rejected, "dry_run": dry_run})
                 _record_source_state(key, name, status=source_status, rows_seen=len(rows),
-                                     success=bool(rows), attempted_at=now_utc, error=result.get("reason"))
+                                     success=source_status in {"parsed", "empty", "partial"}, attempted_at=now_utc, error=result.get("reason"))
                 total_stored += inserted
             except httpx.HTTPStatusError as exc:
                 result["reason"] = f"HTTP_{exc.response.status_code}"
