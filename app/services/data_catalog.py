@@ -256,14 +256,43 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
                 elif field == "over_under_odds":
                     market_quotes = row.get("_market_quotes") if isinstance(row.get("_market_quotes"), list) else []
                     value = [quote for quote in market_quotes if quote.get("market") == "over_under"] or value
+                elif field == "multi_bookmaker_average":
+                    quotes = [q for q in (row.get("_odds_quotes") or [])
+                              if isinstance(q, dict) and q.get("market_type") == "european_1x2"
+                              and isinstance(q.get("decimal_odds"), dict)]
+                    if quotes:
+                        value = {
+                            side: round(sum(float(q["decimal_odds"][side]) for q in quotes
+                                             if q["decimal_odds"].get(side) is not None) /
+                                        max(1, sum(1 for q in quotes if q["decimal_odds"].get(side) is not None)), 4)
+                            for side in ("home", "draw", "away")
+                        }
             if block_key == "15_market_movement":
                 market_quotes = row.get("_market_quotes") if isinstance(row.get("_market_quotes"), list) else []
                 if field == "line_change_timestamp":
                     value = row.get("odds_update_utc") or value
                 elif field == "bookmaker_disagreement":
                     value = sorted({str(quote.get("bookmaker")) for quote in market_quotes if quote.get("bookmaker")}) or value
+                elif field in {"opening_line", "current_line", "opening_water", "current_water", "water_movement"}:
+                    asian = [quote for quote in market_quotes if quote.get("market") == "asian_handicap"]
+                    if asian:
+                        value = [{
+                            "bookmaker": quote.get("bookmaker"), "line": quote.get("line"),
+                            "selection": quote.get("selection"),
+                            "opening_odds": quote.get("odds_open"),
+                            "current_odds": quote.get("odds"),
+                            "water_change": (
+                                round(float(quote["odds"]) - float(quote["odds_open"]), 4)
+                                if quote.get("odds") not in (None, "") and quote.get("odds_open") not in (None, "")
+                                else None
+                            ),
+                        } for quote in asian]
                 elif field == "odds_volatility":
-                    value = [quote for quote in market_quotes if quote.get("market") in {"home_draw_away", "asian_handicap"}] or value
+                    value = [{
+                        "bookmaker": quote.get("bookmaker"), "market": quote.get("market"),
+                        "scope": quote.get("scope"), "line": quote.get("line"),
+                        "opening_odds": quote.get("odds_open"), "current_odds": quote.get("odds"),
+                    } for quote in market_quotes] or value
             if _present(value):
                 block[field] = value
         if block_key in {"14_odds", "15_market_movement"}:
