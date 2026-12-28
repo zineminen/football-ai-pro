@@ -39,3 +39,19 @@ def test_filters_youth_and_women_seasons_and_keeps_verified_season_ids():
     result = _eligible_seasons(rows, "sr:competition:17")
     assert [item["id"] for item in result] == ["sr:season:1"]
     assert result[0]["competition_id"] == "sr:competition:17"
+
+
+
+def test_empty_cached_season_catalog_is_not_treated_as_complete():
+    # Empty provider catalogs must be refreshed by the endpoint, not interpreted
+    # as proof that all historical seasons have already been processed.
+    assert _eligible_seasons([], "sr:competition:17") == []
+
+
+def test_cached_catalog_with_only_excluded_seasons_is_not_eligible():
+    rows = [
+        {"id": "sr:season:20", "name": "U19 2025/2026"},
+        {"id": "sr:season:21", "name": "Women's 2025/2026"},
+        {"id": "sr:season:22", "name": "Premier League 2 2025/2026"},
+    ]
+    assert _eligible_seasons(rows, "sr:competition:17") == []
