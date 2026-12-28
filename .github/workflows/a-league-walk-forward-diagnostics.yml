@@ -15,7 +15,7 @@ permissions:
 jobs:
   diagnose:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 20
     steps:
       - name: Validate collection token
         env:
@@ -41,19 +41,34 @@ jobs:
           echo "Render API did not become ready."
           exit 1
 
-      - name: Retrain only A-League and print fold diagnostics
+      - name: Wait for the active training lock, then retrain A-League
         env:
           COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
         shell: bash
         run: |
-          code=$(curl --silent --show-error --output a-league-diagnostics.json --write-out "%{http_code}" \
-            --connect-timeout 15 --max-time 240 \
-            --request POST \
-            --header "X-Collection-Token: $COLLECTION_TOKEN" \
-            --header "Accept: application/json" \
-            https://football-ai-pro-api.onrender.com/v1/models/retrain/A_LEAGUE_MEN || true)
-          echo "A-League diagnostic retrain HTTP $code"
-          if [ "$code" != "200" ]; then cat a-league-diagnostics.json || true; exit 1; fi
+          for attempt in {1..36}; do
+            code=$(curl --silent --show-error --output a-league-diagnostics.json --write-out "%{http_code}" \
+              --connect-timeout 15 --max-time 240 \
+              --request POST \
+              --header "X-Collection-Token: $COLLECTION_TOKEN" \
+              --header "Accept: application/json" \
+              https://football-ai-pro-api.onrender.com/v1/models/retrain/A_LEAGUE_MEN || true)
+            echo "A-League diagnostic retrain attempt $attempt returned HTTP $code"
+            if [ "$code" = "200" ]; then
+              break
+            fi
+            if [ "$code" != "409" ]; then
+              cat a-league-diagnostics.json || true
+              exit 1
+            fi
+            echo "Another model training job owns the training lock; waiting 20 seconds."
+            sleep 20
+          done
+          if [ "$code" != "200" ]; then
+            cat a-league-diagnostics.json || true
+            echo "::error::Timed out waiting for the model training lock."
+            exit 1
+          fi
           python - <<'PY'
           import json
           from pathlib import Path
