@@ -297,8 +297,11 @@ def test_scheduled_enrichment_collects_only_lineups_and_injuries_for_one_verifie
     body = response.json()
     assert response.status_code == 200
     assert body["fixtures_selected"] == 1
-    assert body["fixtures_enriched"] == 1
+    assert body["fixtures_enriched"] == 0  # Neither feed contains usable fixture-specific data.
     assert body["snapshots_created"] == 2
+    assert body["results"][0]["sections"]["season_missing_players"]["usable"] is False
+    assert body["results"][0]["sections"]["season_missing_players"]["scope_status"] == "provider_team_list_missing"
+    assert body["results"][0]["sections"]["event_lineups"]["usable"] is False
     assert [x[0] for x in calls] == ["injuries", "lineups"]
     assert len(saved) == 2
     assert body["results"][0]["sections"]["event_lineups"]["lineups_confirmed"] is False
@@ -856,3 +859,42 @@ def test_odds_collection_endpoint_rejects_invalid_token(monkeypatch):
         headers={"X-Collection-Token": "incorrect-secret"},
     )
     assert response.status_code == 401
+
+
+def test_missing_player_feed_is_scoped_to_exact_fixture_teams():
+    from app.providers.sportradar_batch import _scope_missing_players_to_fixture
+
+    provider_payload = {
+        "status": "accessible",
+        "record_count": 3,
+        "missing_players": [
+            {"id": "home-id", "name": "Home FC", "players": [{"id": "p1", "name": "Home Player"}]},
+            {"id": "away-id", "name": "Away United", "players": [{"id": "p2", "name": "Away Player"}]},
+            {"id": "other-id", "name": "Other City", "players": [{"id": "p3", "name": "Unrelated Player"}]},
+        ],
+    }
+    scoped = _scope_missing_players_to_fixture(provider_payload, {
+        "home_team": "Home FC",
+        "away_team": "Away United",
+    })
+
+    assert scoped["scope_status"] == "fixture_team_records_found"
+    assert [item["name"] for item in scoped["missing_players"]] == ["Home FC", "Away United"]
+    assert scoped["matched_fixture_teams"] == ["away united", "home fc"]
+    assert scoped["record_count"] == 2
+    assert scoped["player_count"] == 2
+    assert len(scoped["provider_raw_missing_players"]) == 3
+
+
+def test_missing_player_feed_does_not_infer_no_injuries_from_empty_fixture_match():
+    from app.providers.sportradar_batch import _scope_missing_players_to_fixture
+
+    scoped = _scope_missing_players_to_fixture({
+        "status": "accessible",
+        "missing_players": [{"name": "Other City", "players": [{"id": "p3"}]}],
+    }, {"home_team": "Home FC", "away_team": "Away United"})
+
+    assert scoped["scope_status"] == "no_fixture_team_records_returned"
+    assert scoped["missing_players"] == []
+    assert scoped["player_count"] == 0
+    assert len(scoped["provider_raw_missing_players"]) == 1

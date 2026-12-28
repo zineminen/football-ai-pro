@@ -166,6 +166,11 @@ def test_walk_forward_validation_never_splits_shared_kickoff_groups():
     assert metrics["fold_count"] == 4
     assert metrics["validation_matches"] == 8
     assert metrics["validation_time_groups"] == 4
+    assert len(metrics["fold_details"]) == 4
+    assert all(item["train_matches"] < 20 for item in metrics["fold_details"])
+    assert sum(item["validation_matches"] for item in metrics["fold_details"]) == 8
+    assert all(sum(item["validation_class_counts"].values()) == item["validation_matches"] for item in metrics["fold_details"])
+    assert all("validation_start_group" in item and "validation_end_group" in item for item in metrics["fold_details"])
 
 
 def test_training_blocks_when_verified_sample_is_too_small():
