@@ -481,7 +481,7 @@ def _fit(rows: list[tuple[list[float], int]], epochs: int = TRAINING_EPOCHS) -> 
     learning_rate = 0.06
     regularization = 0.002
     for epoch in range(epochs):
-        gradients = [[0.0] * FEATURE_COUNT for _ in range(3)]
+        gradients = [[0.0] * feature_count for _ in range(3)]
         for features, label in rows:
             probabilities = _softmax([sum(w * x for w, x in zip(class_weights, features)) for class_weights in weights])
             for class_index in range(3):
@@ -509,7 +509,7 @@ def _fit_multiclass(rows: list[tuple[list[float], int]], class_count: int, epoch
     learning_rate = 0.06
     regularization = 0.002
     for epoch in range(epochs):
-        gradients = [[0.0] * FEATURE_COUNT for _ in range(class_count)]
+        gradients = [[0.0] * feature_count for _ in range(class_count)]
         for features, label in rows:
             probabilities = _softmax([
                 sum(w * x for w, x in zip(class_weights, features))
