@@ -145,7 +145,7 @@ def extract_official_results(
         fingerprint_payload = {
             name: canonical[name] for name in (
                 "league_key", "provider_match_id", "kickoff_utc",
-                "home_team_id", "away_team_id", "home_score", "away_score",
+                "home_team_id", "away_team_id", "home_score", "away_score", "source", "evidence_status",
             )
         }
         canonical["record_fingerprint"] = hashlib.sha256(
