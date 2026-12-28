@@ -207,3 +207,49 @@ def test_cross_source_merge_fills_missing_fields_and_preserves_conflicts_once():
     )
     assert len(repeated["_source_observations"]) == 1
     assert len(repeated["_field_conflicts"]) == 1
+
+
+
+def test_twenty_block_manifest_matches_user_collection_contract():
+    from app.services.data_catalog import DATA_BLOCKS
+
+    assert len(DATA_BLOCKS) == 20
+    assert DATA_BLOCKS["14_odds"]["name"] == "赔率数据"
+    assert {"european_1x2_odds", "asian_handicap_odds", "opening_odds"} <= set(DATA_BLOCKS["14_odds"]["fields"])
+    assert {"opening_line", "current_line", "water_movement", "odds_volatility"} <= set(DATA_BLOCKS["15_market_movement"]["fields"])
+    assert DATA_BLOCKS["16_postmatch_team_stats"]["phase"] == "post"
+    assert DATA_BLOCKS["17_postmatch_player_stats"]["phase"] == "post"
+    assert DATA_BLOCKS["18_event_timeline"]["phase"] == "post"
+    assert DATA_BLOCKS["19_shot_map"]["phase"] == "post"
+    assert {"available_at", "pulled_at", "is_pre_kickoff", "quality_status",
+            "source_name", "missing_rate", "update_status"} <= set(DATA_BLOCKS["20_data_quality"]["fields"])
+
+
+def test_odds_snapshots_are_due_only_at_opening_or_requested_kickoff_windows():
+    from datetime import datetime, timezone, timedelta
+    from app.services.data_catalog import due_odds_snapshot
+
+    now = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+    assert due_odds_snapshot(now + timedelta(minutes=120), now) == "T-120"
+    assert due_odds_snapshot(now + timedelta(minutes=60), now) == "T-60"
+    assert due_odds_snapshot(now + timedelta(minutes=30), now) == "T-30"
+    assert due_odds_snapshot(now + timedelta(minutes=90), now) is None
+
+
+def test_collection_plan_keeps_postmatch_labels_out_of_prematch_and_only_requests_missing_blocks():
+    from datetime import datetime, timezone, timedelta
+    from app.services.data_catalog import collection_plan
+
+    now = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+    kickoff = now + timedelta(hours=5)
+    plan = collection_plan(
+        {"kickoff_utc": kickoff.isoformat(), "match_status": "scheduled"},
+        {"02_team_identity": {"home_team_id": "h", "pulled_at": now.isoformat()}},
+        now,
+    )
+    due = {item["block"] for item in plan["collection_plan"]}
+    assert "16_postmatch_team_stats" not in due
+    assert "17_postmatch_player_stats" not in due
+    assert "18_event_timeline" not in due
+    assert "19_shot_map" not in due
+    assert "02_team_identity" not in due
