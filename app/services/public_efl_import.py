@@ -32,7 +32,13 @@ def is_allowed_efl_source_urls(urls: dict) -> bool:
 
 @router.get("/v1/history/public-import/efl-championship/health")
 def public_efl_history_health():
-    return {"status": "ready", "league_key": "EFL_CHAMPIONSHIP", "dataset_key": "efl_championship"}
+    return {
+        "status": "ready",
+        "league_key": "EFL_CHAMPIONSHIP",
+        "dataset_key": "efl_championship",
+        "source_gate_version": "efl-public-source-gate-2",
+        "accepted_secondary_sources": ["openfootball", "matchdaynightly"],
+    }
 
 @router.post("/v1/history/public-import/efl-championship")
 def import_public_efl_history(

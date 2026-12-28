@@ -30,9 +30,9 @@ jobs:
         shell: bash
         run: |
           for attempt in {1..40}; do
-            code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("target_model_version") == "fapro-softmax-1.3-kickoff-grouped" else 1)'; then
-              echo "Verified deployed commit: $GITHUB_SHA"
+            code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/history/public-import/efl-championship/health || true)
+            if [ "$code" = "200" ] && python -c 'import json; d=json.load(open("readiness.json")); raise SystemExit(0 if d.get("source_gate_version") == "efl-public-source-gate-2" and "matchdaynightly" in d.get("accepted_secondary_sources", []) else 1)'; then
+              echo "Verified deployed EFL public-source gate: efl-public-source-gate-2"
               exit 0
             fi
             sleep 15
