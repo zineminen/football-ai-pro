@@ -1290,10 +1290,11 @@ async def collect_registered_sources(
                                 for quote in row.get("_market_quotes") or []:
                                     if isinstance(quote, dict) and not quote.get("captured_at"):
                                         quote["captured_at"] = ref_payload.get("odds_update_utc")
+                        record_source_url = str(row.get("_source_url") or url)
                         row["_data_categories"] = list(source.get("data_categories") or [])
                         row["_provided_fields"] = source.get("provided_fields") or {}
                         row["_source_provider"] = str(source.get("provider") or name)
-                        row["_source_domain"] = urlparse(url).netloc
+                        row["_source_domain"] = urlparse(record_source_url).netloc
                         row.setdefault("competition", key)
                         if not row.get("source_record_id"):
                             identity_rejected += 1
@@ -1311,7 +1312,7 @@ async def collect_registered_sources(
                         ).order_by(CrawlerRecord.id.asc()).limit(1))
                         if existing:
                             existing.payload = _merge_source_observation(
-                                existing.payload or {}, row, name, url, record_id)
+                                existing.payload or {}, row, name, record_source_url, record_id)
                             existing.payload["_block_payloads"] = build_block_payloads(
                                 existing.payload, existing.source_name, now_utc,
                                 "pending_review", "enriched")
@@ -1324,20 +1325,20 @@ async def collect_registered_sources(
                             odds_stored += _store_odds_quotes(db, key, match_key, row, name, now_utc)
                             continue
                         row["_source_observations"] = [{
-                            "source": name, "source_url": url, "source_record_id": record_id,
+                            "source": name, "source_url": record_source_url, "source_record_id": record_id,
                             "observed_at": datetime.now(timezone.utc).isoformat(),
                             "data_categories": list(source.get("data_categories") or []),
                             "provided_fields": source.get("provided_fields") or {},
                             "provider": str(source.get("provider") or name),
-                            "domain": urlparse(url).netloc,
+                            "domain": urlparse(record_source_url).netloc,
                         }]
                         row["_block_payloads"] = build_block_payloads(
                             row, name, now_utc, "pending_review", "new")
-                        score, reasons = validate_record(key, row, url, name)
+                        score, reasons = validate_record(key, row, record_source_url, name)
                         row["_block_payloads"] = build_block_payloads(
                             row, name, now_utc, "quarantined" if not reasons else "rejected", "new")
                         db.add(CrawlerRecord(
-                            league_key=key, source_name=name, source_url=url,
+                            league_key=key, source_name=name, source_url=record_source_url,
                             source_record_id=record_id, canonical_match_key=match_key,
                             canonical_identity_checked=True,
                             status="quarantined" if not reasons else "rejected",
