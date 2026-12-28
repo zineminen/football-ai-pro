@@ -315,6 +315,7 @@ def test_backfill_half_time_prioritizes_newest_unchecked_match(monkeypatch):
     import app.providers.sportradar_batch as automatic
 
     newest = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 27, tzinfo=timezone.utc),
         provider_match_id="sr:sport_event:newest",
         home_team_id="sr:competitor:1",
         away_team_id="sr:competitor:2",
@@ -323,6 +324,7 @@ def test_backfill_half_time_prioritizes_newest_unchecked_match(monkeypatch):
         raw_record={},
     )
     older = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 27, tzinfo=timezone.utc),
         provider_match_id="sr:sport_event:older",
         home_team_id="sr:competitor:3",
         away_team_id="sr:competitor:4",
@@ -367,6 +369,7 @@ def test_backfill_selects_half_time_complete_match_when_team_statistics_missing(
     import app.providers.sportradar_batch as automatic
 
     candidate = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 27, tzinfo=timezone.utc),
         provider_match_id="sr:sport_event:stats-only",
         home_team_id="sr:competitor:1",
         away_team_id="sr:competitor:2",
@@ -447,6 +450,7 @@ def test_backfill_half_time_appends_only_matching_official_summary(monkeypatch):
     import app.providers.sportradar_batch as automatic
 
     candidate = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 27, tzinfo=timezone.utc),
         provider_match_id="sr:sport_event:1001",
         home_team_id="sr:competitor:1",
         away_team_id="sr:competitor:2",
@@ -506,6 +510,7 @@ def test_backfill_half_time_rejects_final_score_mismatch(monkeypatch):
     import app.providers.sportradar_batch as automatic
 
     candidate = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 27, tzinfo=timezone.utc),
         provider_match_id="sr:sport_event:1001",
         home_team_id="sr:competitor:1",
         away_team_id="sr:competitor:2",
@@ -547,6 +552,7 @@ def test_backfill_skips_events_already_checked_without_period_coverage(monkeypat
     import app.providers.sportradar_batch as automatic
 
     checked = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 27, tzinfo=timezone.utc),
         provider_match_id="sr:sport_event:1001",
         home_team_id="sr:competitor:1",
         away_team_id="sr:competitor:2",
@@ -1043,6 +1049,7 @@ def test_backfill_uses_latest_revision_per_event_and_does_not_repeat_old_uncheck
     import app.providers.sportradar_batch as automatic
 
     latest_checked_revision = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 27, tzinfo=timezone.utc),
         provider_match_id="sr:sport_event:already-checked",
         home_team_id="sr:competitor:1",
         away_team_id="sr:competitor:2",
@@ -1056,6 +1063,7 @@ def test_backfill_uses_latest_revision_per_event_and_does_not_repeat_old_uncheck
         },
     )
     stale_unchecked_revision = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 27, tzinfo=timezone.utc),
         provider_match_id="sr:sport_event:already-checked",
         home_team_id="sr:competitor:1",
         away_team_id="sr:competitor:2",
@@ -1064,6 +1072,7 @@ def test_backfill_uses_latest_revision_per_event_and_does_not_repeat_old_uncheck
         raw_record={},
     )
     next_event = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 27, tzinfo=timezone.utc),
         provider_match_id="sr:sport_event:next",
         home_team_id="sr:competitor:3",
         away_team_id="sr:competitor:4",
