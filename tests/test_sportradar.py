@@ -40,7 +40,7 @@ def test_missing_key_fails_before_network():
     (401, "authentication_or_entitlement"),
     (403, "authentication_or_entitlement"),
     (404, "endpoint"),
-    (429, "rate_limit"),
+    (429, "rate_limit_unknown"),
     (503, "upstream"),
 ])
 def test_http_errors_are_classified_and_sanitized(status, category):
@@ -442,3 +442,44 @@ def test_prematch_daily_schedules_rejects_invalid_date_and_bounds_before_network
         asyncio.run(client.fetch_prematch_daily_schedules("2026-12-28", limit=51))
     with pytest.raises(ValueError):
         asyncio.run(client.fetch_prematch_daily_schedules("2026-12-28", start=-1))
+
+
+
+@pytest.mark.parametrize("error_header,expected", [
+    ("TooManyRequestsException:http://internal", "rate_limit_throttled"),
+    ("LimitExceededException:http://internal", "quota_exceeded"),
+    ("", "rate_limit_unknown"),
+])
+def test_429_error_family_is_classified_without_exposing_provider_body(monkeypatch, error_header, expected):
+    import app.providers.sportradar as provider
+
+    cooldowns = []
+    monkeypatch.setattr(provider, "mark_provider_cooldown", lambda *args, **kwargs: cooldowns.append(kwargs))
+    client = client_with_response(httpx.Response(
+        429,
+        json={"message": "provider response detail must not be exposed"},
+        headers={"content-type": "application/json", **({"x-amzn-errortype": error_header} if error_header else {})},
+    ))
+    with pytest.raises(SportradarAPIError) as exc:
+        asyncio.run(client.test_connection())
+    assert exc.value.category == expected
+    assert "provider response detail" not in str(exc.value)
+    assert cooldowns and cooldowns[0]["reason"] == expected
+    if expected == "quota_exceeded":
+        assert cooldowns[0]["seconds"] >= 30 * 24 * 60 * 60
+
+
+def test_429_retry_after_is_respected_in_persisted_cooldown(monkeypatch):
+    import app.providers.sportradar as provider
+
+    cooldowns = []
+    monkeypatch.setattr(provider, "mark_provider_cooldown", lambda *args, **kwargs: cooldowns.append(kwargs))
+    client = client_with_response(httpx.Response(
+        429,
+        json={"message": "Too many requests"},
+        headers={"content-type": "application/json", "Retry-After": "17"},
+    ))
+    with pytest.raises(SportradarAPIError) as exc:
+        asyncio.run(client.test_connection())
+    assert exc.value.category == "rate_limit_throttled"
+    assert cooldowns[0]["seconds"] >= 17
