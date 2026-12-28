@@ -81,3 +81,23 @@ def test_ignores_incomplete_or_invalid_bookmaker_quotes():
 
     assert result["status"] == "unavailable"
     assert result["market_count"] == 0
+
+
+def test_rejects_duplicate_outcome_labels_instead_of_overwriting_prices():
+    markets = [{
+        "name": "1x2",
+        "books": [{
+            "name": "Ambiguous Book",
+            "outcomes": [
+                {"type": "home", "odds_decimal": 2.0},
+                {"type": "home", "odds_decimal": 2.2},
+                {"type": "draw", "odds_decimal": 3.2},
+                {"type": "away", "odds_decimal": 4.0},
+            ],
+        }],
+    }]
+
+    result = _summarize_prematch_markets(markets)
+
+    assert result["status"] == "unavailable"
+    assert result["market_count"] == 0
