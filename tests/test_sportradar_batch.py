@@ -1,5 +1,7 @@
 """Regression tests for server-side automatic Sportradar validation."""
 
+from datetime import datetime, timezone
+
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -315,6 +317,7 @@ def test_backfill_half_time_prioritizes_newest_unchecked_match(monkeypatch):
     import app.providers.sportradar_batch as automatic
 
     newest = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 27, tzinfo=timezone.utc),
         provider_match_id="sr:sport_event:newest",
         home_team_id="sr:competitor:1",
         away_team_id="sr:competitor:2",
@@ -323,6 +326,7 @@ def test_backfill_half_time_prioritizes_newest_unchecked_match(monkeypatch):
         raw_record={},
     )
     older = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 27, tzinfo=timezone.utc),
         provider_match_id="sr:sport_event:older",
         home_team_id="sr:competitor:3",
         away_team_id="sr:competitor:4",
@@ -367,6 +371,7 @@ def test_backfill_selects_half_time_complete_match_when_team_statistics_missing(
     import app.providers.sportradar_batch as automatic
 
     candidate = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 27, tzinfo=timezone.utc),
         provider_match_id="sr:sport_event:stats-only",
         home_team_id="sr:competitor:1",
         away_team_id="sr:competitor:2",
@@ -447,6 +452,7 @@ def test_backfill_half_time_appends_only_matching_official_summary(monkeypatch):
     import app.providers.sportradar_batch as automatic
 
     candidate = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 27, tzinfo=timezone.utc),
         provider_match_id="sr:sport_event:1001",
         home_team_id="sr:competitor:1",
         away_team_id="sr:competitor:2",
@@ -506,6 +512,7 @@ def test_backfill_half_time_rejects_final_score_mismatch(monkeypatch):
     import app.providers.sportradar_batch as automatic
 
     candidate = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 27, tzinfo=timezone.utc),
         provider_match_id="sr:sport_event:1001",
         home_team_id="sr:competitor:1",
         away_team_id="sr:competitor:2",
@@ -547,6 +554,7 @@ def test_backfill_skips_events_already_checked_without_period_coverage(monkeypat
     import app.providers.sportradar_batch as automatic
 
     checked = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 27, tzinfo=timezone.utc),
         provider_match_id="sr:sport_event:1001",
         home_team_id="sr:competitor:1",
         away_team_id="sr:competitor:2",
@@ -898,3 +906,363 @@ def test_missing_player_feed_does_not_infer_no_injuries_from_empty_fixture_match
     assert scoped["missing_players"] == []
     assert scoped["player_count"] == 0
     assert len(scoped["provider_raw_missing_players"]) == 1
+
+
+
+def test_odds_response_audit_distinguishes_transport_success_from_market_coverage():
+    import app.providers.sportradar_batch as automatic
+
+    no_field = automatic._classify_odds_response({
+        "status": "accessible",
+        "market_status": "no_markets_field",
+        "market_count": 0,
+        "response_keys": ["generated_at", "sport_event"],
+    })
+    assert no_field["market_status"] == "no_markets_field"
+    assert no_field["one_x_two_status"] == "unavailable"
+
+    empty = automatic._classify_odds_response({
+        "status": "accessible",
+        "market_status": "available",
+        "market_count": 0,
+        "odds_consensus_1x2": {"status": "unavailable", "bookmaker_count": 0},
+    })
+    assert empty["market_status"] == "empty_markets"
+
+    markets_without_1x2 = automatic._classify_odds_response({
+        "status": "accessible",
+        "market_status": "available",
+        "market_count": 4,
+        "odds_consensus_1x2": {"status": "unavailable", "bookmaker_count": 0},
+    })
+    assert markets_without_1x2["market_status"] == "markets_without_complete_1x2"
+
+    usable = automatic._classify_odds_response({
+        "status": "accessible",
+        "market_status": "available",
+        "market_count": 6,
+        "odds_consensus_1x2": {"status": "calculated", "bookmaker_count": 5},
+    })
+    assert usable["market_status"] == "usable_1x2"
+    assert usable["bookmaker_count"] == 5
+
+    failed = automatic._classify_odds_response({"status": "failed"})
+    assert failed["market_status"] == "request_unavailable"
+
+
+def test_odds_schedule_join_requires_exact_sport_event_id_not_team_names():
+    import app.providers.sportradar_batch as automatic
+
+    fixtures = [
+        {"match_id": 1, "sport_event_id": "sr:sport_event:100", "home_team": "Same FC", "away_team": "United"},
+        {"match_id": 2, "sport_event_id": "sr:sport_event:200", "home_team": "Other FC", "away_team": "City"},
+    ]
+    odds_events = [
+        {"sport_event_id": "sr:sport_event:100", "start_time": "2026-12-28T18:00:00Z"},
+        # Deliberately similar team names do not authorize a cross-event join.
+        {"sport_event_id": "sr:sport_event:999", "home_team": "Other FC", "away_team": "City"},
+        {"sport_event_id": "not-a-valid-event-id", "home_team": "Other FC", "away_team": "City"},
+    ]
+    result = automatic._match_odds_schedule_events(fixtures, odds_events)
+    assert result["matched_count"] == 1
+    assert result["unmatched_fixture_count"] == 1
+    assert result["matched_fixtures"][0]["match_id"] == 1
+    assert result["matched_fixtures"][0]["odds_schedule_match_method"] == "exact_sport_event_id"
+    assert result["unmatched_fixture_event_ids"] == ["sr:sport_event:200"]
+    assert "no team-name" in result["join_policy"]
+
+
+def test_odds_competition_coverage_matches_exact_adult_league_ids_and_keeps_unknowns():
+    import app.providers.sportradar_batch as automatic
+
+    result = automatic._classify_odds_competition_coverage([
+        {"id": "sr:competition:17", "name": "Premier League", "gender": "men", "markets": True},
+        {"id": "sr:competition:8", "name": "LaLiga", "gender": "men", "markets": False},
+        # A matching competition ID without a men's gender flag must not be accepted.
+        {"id": "sr:competition:196", "name": "J1 League", "markets": True},
+        # A similarly named competition with another ID must not be joined.
+        {"id": "sr:competition:999", "name": "Serie A", "gender": "men", "markets": True},
+    ])
+    assert result["league_count"] == 7
+    assert result["leagues"]["EPL"]["coverage_status"] == "covered"
+    assert result["leagues"]["LALIGA"]["coverage_status"] == "not_covered"
+    assert result["leagues"]["J_LEAGUE"]["coverage_status"] == "gender_unconfirmed_or_not_mens"
+    assert result["leagues"]["SERIE_A"]["coverage_status"] == "not_listed"
+    assert "EPL" in result["covered_leagues"]
+    assert "LALIGA" in result["not_covered_leagues"]
+    assert "J_LEAGUE" in result["unconfirmed_leagues"]
+    assert "exact configured competition_id" in result["match_policy"]
+
+
+def test_odds_schedule_filter_excludes_youth_and_unconfigured_competitions():
+    import app.providers.sportradar_batch as automatic
+
+    adult = lambda age: {"gender": "male", "age_group": age}
+    result = automatic._filter_odds_schedule_to_adult_competitions([
+        {"sport_event_id": "sr:sport_event:1", "competition_id": "sr:competition:17",
+         "competitors": [adult("senior"), adult("senior")]},
+        {"sport_event_id": "sr:sport_event:2", "competition_id": "sr:competition:17",
+         "competitors": [adult("U19"), adult("senior")]},
+        {"sport_event_id": "sr:sport_event:3", "competition_id": "sr:competition:999",
+         "competitors": [adult("senior"), adult("senior")]},
+        {"sport_event_id": "sr:sport_event:4", "competition_id": "sr:competition:17",
+         "competitors": [adult("U16"), adult("senior")]},
+        {"sport_event_id": "sr:sport_event:5", "competition_id": "sr:competition:17",
+         "competitors": [adult("senior"), adult("first team")]},
+        {"sport_event_id": "sr:sport_event:6", "competition_id": "sr:competition:17",
+         "competitors": [adult("under-15"), adult("senior")]},
+        {"sport_event_id": "sr:sport_event:7", "competition_id": "sr:competition:17",
+         "competitors": [adult("youth"), adult("senior")]},
+    ])
+    assert result["eligible_count"] == 2
+    assert {x["sport_event_id"] for x in result["eligible_events"]} == {
+        "sr:sport_event:1", "sr:sport_event:5"
+    }
+    assert result["excluded_count"] == 5
+    assert result["unconfirmed_count"] == 0
+    assert "both competitors must explicitly confirm adult age group" in result["eligibility_policy"]
+
+
+def test_odds_schedule_filter_holds_missing_age_gender_and_unknown_age_out():
+    import app.providers.sportradar_batch as automatic
+
+    result = automatic._filter_odds_schedule_to_adult_competitions([
+        {"sport_event_id": "sr:sport_event:8", "competition_id": "sr:competition:17",
+         "competitors": [{"gender": "male", "age_group": None}, {"gender": "male", "age_group": "senior"}]},
+        {"sport_event_id": "sr:sport_event:9", "competition_id": "sr:competition:17",
+         "competitors": [{"gender": "male", "age_group": "academy"}, {"gender": "male", "age_group": "senior"}]},
+        {"sport_event_id": "sr:sport_event:10", "competition_id": "sr:competition:17",
+         "competitors": [{"gender": None, "age_group": "senior"}, {"gender": "male", "age_group": "senior"}]},
+    ])
+    assert result["eligible_count"] == 0
+    assert result["unconfirmed_count"] == 2
+    assert result["excluded_count"] == 1
+    assert {x["reason"] for x in result["unconfirmed_events"]} == {
+        "adult_age_group_not_confirmed_for_both_competitors",
+        "mens_gender_not_confirmed_for_both_competitors",
+    }
+    assert result["excluded_events"][0]["reason"] == "youth_age_group"
+
+
+
+def test_backfill_uses_latest_revision_per_event_and_does_not_repeat_old_unchecked_revision(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    import app.providers.sportradar_batch as automatic
+
+    latest_checked_revision = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 27, tzinfo=timezone.utc),
+        provider_match_id="sr:sport_event:already-checked",
+        home_team_id="sr:competitor:1",
+        away_team_id="sr:competitor:2",
+        home_score=1,
+        away_score=0,
+        raw_record={
+            "half_time_backfill_checked_at": "2026-12-28T00:00:00Z",
+            "team_statistics_backfill_checked_at": "2026-12-28T00:00:00Z",
+            "player_statistics_backfill_checked_at": "2026-12-28T00:00:00Z",
+            "match_context_backfill_checked_at": "2026-12-28T00:00:00Z",
+        },
+    )
+    stale_unchecked_revision = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 27, tzinfo=timezone.utc),
+        provider_match_id="sr:sport_event:already-checked",
+        home_team_id="sr:competitor:1",
+        away_team_id="sr:competitor:2",
+        home_score=1,
+        away_score=0,
+        raw_record={},
+    )
+    next_event = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 27, tzinfo=timezone.utc),
+        provider_match_id="sr:sport_event:next",
+        home_team_id="sr:competitor:3",
+        away_team_id="sr:competitor:4",
+        home_score=2,
+        away_score=1,
+        raw_record={},
+    )
+
+    class FakeSession:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def scalars(self, statement):
+            compiled = str(statement)
+            assert "ORDER BY historical_match_records.kickoff_utc DESC" in compiled
+            assert "historical_match_records.id DESC" in compiled
+            return [latest_checked_revision, stale_unchecked_revision, next_event]
+
+    class FakeClient:
+        async def _get_json(self, path):
+            assert path == "sport_events/sr:sport_event:next/summary"
+            return None
+
+    monkeypatch.setattr(automatic, "SessionLocal", lambda: FakeSession())
+
+    async def invoke(league, check_name, fn):
+        assert check_name == "historical_half_time_backfill"
+        return await fn()
+
+    monkeypatch.setattr(automatic, "_invoke", invoke)
+    result = asyncio.run(automatic._backfill_half_time_history("EPL", FakeClient()))
+
+    assert result["status"] == "summary_fetch_failed"
+    assert result["event_id"] == "sr:sport_event:next"
+
+
+
+def test_schedule_history_evidence_preserves_exact_competition_id_for_adult_gate():
+    import app.providers.sportradar_batch as automatic
+
+    payload = automatic._schedule_evidence_payload(
+        {"generated_at": "2026-12-28T08:00:00Z"},
+        {
+            "sport_event_id": "sr:sport_event:123",
+            "start_time": "2026-12-27T15:00:00Z",
+            "competition_id": "sr:competition:17",
+            "competition": "Premier League",
+            "competition_gender": "men",
+            "competitors": [
+                {"id": "sr:competitor:1", "name": "Home", "qualifier": "home"},
+                {"id": "sr:competitor:2", "name": "Away", "qualifier": "away"},
+            ],
+            "status": "closed",
+            "home_score": 2,
+            "away_score": 1,
+            "period_scores": [],
+        },
+    )
+
+    event = payload["sport_event"]
+    assert event["sport_event_context"]["competition"]["id"] == "sr:competition:17"
+    assert event["sport_event_context"]["competition"]["gender"] == "men"
+    normalized = automatic.normalize_sportradar_summary("EPL", payload)
+    assert normalized["status"] == "accepted"
+    assert normalized["record"]["source_competition_id"] == "sr:competition:17"
+
+
+
+def test_schedule_identity_backfill_restores_exact_competition_id_and_preserves_richer_history(monkeypatch):
+    from types import SimpleNamespace
+    import app.providers.sportradar_batch as automatic
+
+    existing = SimpleNamespace(
+        id=10,
+        provider_match_id="sr:sport_event:123",
+        home_team_id="sr:competitor:1",
+        away_team_id="sr:competitor:2",
+        home_score=2,
+        away_score=1,
+        validation_status="accepted",
+        evidence_status="official_confirmed",
+        match_status="closed",
+        raw_record={
+            "half_time_home_score": 1,
+            "half_time_away_score": 0,
+            "team_statistics_status": "available",
+            "team_statistics": {"home": {"shots_total": 12}, "away": {"shots_total": 7}},
+        },
+    )
+
+    class FakeSession:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def scalars(self, statement): return [existing]
+
+    monkeypatch.setattr(automatic, "SessionLocal", lambda: FakeSession())
+    saved = []
+    def persist(db, rows):
+        saved.extend(rows)
+        return {"inserted": len(rows), "already_present": 0}
+    monkeypatch.setattr(automatic, "persist_historical_import", persist)
+
+    schedule = {"generated_at": "2026-12-28T08:00:00Z", "matches": [{
+        "sport_event_id": "sr:sport_event:123",
+        "start_time": "2026-12-27T15:00:00Z",
+        "competition_id": "sr:competition:17",
+        "competition": "Premier League",
+        "competition_gender": "men",
+        "competitors": [
+            {"id": "sr:competitor:1", "name": "Home", "qualifier": "home"},
+            {"id": "sr:competitor:2", "name": "Away", "qualifier": "away"},
+        ],
+        "status": "closed", "home_score": 2, "away_score": 1,
+        "period_scores": [],
+    }]}
+
+    result = automatic._backfill_existing_history_competition_identity("EPL", schedule)
+    assert result["inserted"] == 1
+    record = saved[0]["record"]
+    assert record["source_competition_id"] == "sr:competition:17"
+    assert record["is_adult_competition"] is True
+    assert record["half_time_home_score"] == 1
+    assert record["half_time_away_score"] == 0
+    assert record["team_statistics_status"] == "available"
+    assert record["team_statistics"]["home"]["shots_total"] == 12
+
+
+def test_schedule_identity_backfill_rejects_score_or_team_identity_mismatch(monkeypatch):
+    from types import SimpleNamespace
+    import app.providers.sportradar_batch as automatic
+
+    existing = SimpleNamespace(
+        id=10, provider_match_id="sr:sport_event:123",
+        home_team_id="sr:competitor:1", away_team_id="sr:competitor:2",
+        home_score=2, away_score=1, validation_status="accepted",
+        evidence_status="official_confirmed", match_status="closed", raw_record={},
+    )
+    class FakeSession:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def scalars(self, statement): return [existing]
+    monkeypatch.setattr(automatic, "SessionLocal", lambda: FakeSession())
+    monkeypatch.setattr(automatic, "persist_historical_import", lambda *args: (_ for _ in ()).throw(
+        AssertionError("conflicting schedule evidence must not be persisted")
+    ))
+    schedule = {"matches": [{
+        "sport_event_id": "sr:sport_event:123", "competition_id": "sr:competition:17",
+        "competitors": [
+            {"id": "sr:competitor:1", "qualifier": "home"},
+            {"id": "sr:competitor:2", "qualifier": "away"},
+        ],
+        "status": "closed", "home_score": 3, "away_score": 1,
+    }]}
+    result = automatic._backfill_existing_history_competition_identity("EPL", schedule)
+    assert result["inserted"] == 0
+    assert result["identity_conflicts"] == 1
+
+
+def test_detailed_summary_backfill_respects_provider_one_year_retention_window():
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    import app.providers.sportradar_batch as automatic
+
+    now = datetime(2026, 12, 28, tzinfo=timezone.utc)
+    recent = SimpleNamespace(kickoff_utc=now - timedelta(days=300))
+    archived = SimpleNamespace(kickoff_utc=now - timedelta(days=400))
+    missing_date = SimpleNamespace(kickoff_utc=None)
+    assert automatic._within_detailed_history_window(recent, now) is True
+    assert automatic._within_detailed_history_window(archived, now) is False
+    assert automatic._within_detailed_history_window(missing_date, now) is False
+
+
+
+def test_collection_logs_sanitized_provider_failure_category_and_status(monkeypatch, caplog):
+    import asyncio
+    import logging
+    import app.providers.sportradar_batch as automatic
+
+    monkeypatch.setattr(automatic, "REQUEST_GAP_SECONDS", 0)
+    caplog.set_level(logging.WARNING, logger="football_ai_pro.auto_collection")
+
+    async def fail_request():
+        raise automatic.SportradarAPIError(
+            "authentication_or_entitlement", "Sportradar rejected this product request.", 403
+        )
+
+    result = asyncio.run(automatic._invoke("J_LEAGUE", "schedule_sample", fail_request))
+    assert result is None
+    assert "auto_collection_provider_failure" in caplog.text
+    assert "league=J_LEAGUE" in caplog.text
+    assert "category=authentication_or_entitlement" in caplog.text
+    assert "upstream_status=403" in caplog.text

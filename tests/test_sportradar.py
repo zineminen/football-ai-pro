@@ -116,6 +116,9 @@ def test_season_schedule_preserves_official_final_scores():
                     "sport_event": {
                         "id": "sr:sport_event:123",
                         "start_time": "2026-01-01T12:00:00Z",
+                        "sport_event_context": {"competition": {
+                            "id": "sr:competition:17", "name": "Premier League", "gender": "men",
+                        }},
                         "competitors": [
                             {"id": "sr:competitor:1", "name": "Home", "qualifier": "home"},
                             {"id": "sr:competitor:2", "name": "Away", "qualifier": "away"},
@@ -123,6 +126,7 @@ def test_season_schedule_preserves_official_final_scores():
                     },
                     "sport_event_status": {
                         "status": "closed", "home_score": 2, "away_score": 1,
+                        "period_scores": [{"number": 1, "home_score": 1, "away_score": 0}],
                     },
                 }],
             },
@@ -139,6 +143,9 @@ def test_season_schedule_preserves_official_final_scores():
     assert match["status"] == "closed"
     assert match["home_score"] == 2
     assert match["away_score"] == 1
+    assert match["competition_id"] == "sr:competition:17"
+    assert match["competition_gender"] == "men"
+    assert match["period_scores"] == [{"number": 1, "home_score": 1, "away_score": 0}]
 
 
 def test_fetch_match_data_reads_summary_and_lineups_without_claiming_full_readiness():
@@ -353,3 +360,85 @@ def test_extended_summary_rejects_invalid_event_id_before_network():
     client = SportradarClient(api_key="test-secret")
     with pytest.raises(ValueError):
         asyncio.run(client.fetch_event_extended_summary("not-an-event"))
+
+
+def test_prematch_competitions_returns_market_coverage_flags():
+    def handler(request):
+        assert request.url.path == "/oddscomparison-prematch/trial/v2/en/sports/sr:sport:1/competitions.json"
+        assert request.headers.get("x-api-key") == "test-secret"
+        return httpx.Response(200, json={
+            "generated_at": "2026-12-28T09:00:00Z",
+            "competitions": [
+                {"id": "sr:competition:17", "name": "Premier League", "gender": "men",
+                 "category": {"country_code": "ENG"}, "markets": True},
+                {"id": "sr:competition:196", "name": "J1 League", "gender": "men",
+                 "category": {"country_code": "JPN"}, "markets": False},
+            ],
+        }, headers={"content-type": "application/json"})
+    client = SportradarClient(api_key="test-secret", transport=httpx.MockTransport(handler))
+    result = asyncio.run(client.fetch_prematch_competitions())
+    assert result["status"] == "accessible"
+    assert result["competition_count"] == 2
+    assert result["competitions"][0]["markets"] is True
+    assert result["competitions"][1]["markets"] is False
+    assert "individual events may still have no markets" in result["coverage_semantics"]
+
+
+def test_prematch_competitions_rejects_invalid_sport_id_before_network():
+    client = SportradarClient(
+        api_key="test-secret",
+        transport=httpx.MockTransport(lambda request: (_ for _ in ()).throw(
+            AssertionError("invalid sport ID must not make a request")
+        )),
+    )
+    with pytest.raises(ValueError):
+        asyncio.run(client.fetch_prematch_competitions("not-a-sport"))
+
+
+def test_prematch_daily_schedules_returns_bounded_odds_slate_and_exact_event_ids():
+    def handler(request):
+        assert request.url.path == (
+            "/oddscomparison-prematch/trial/v2/en/sports/sr:sport:1/"
+            "schedules/2026-12-28/schedules.json"
+        )
+        assert request.url.params.get("start") == "0"
+        assert request.url.params.get("limit") == "50"
+        assert request.headers.get("x-api-key") == "test-secret"
+        return httpx.Response(200, json={
+            "generated_at": "2026-12-28T09:00:00Z",
+            "schedules": [{
+                "sport_event": {
+                    "id": "sr:sport_event:123",
+                    "start_time": "2026-12-28T18:00:00Z",
+                    "start_time_confirmed": True,
+                    "status": "not_started",
+                    "competitors": [
+                        {"id": "sr:competitor:1", "name": "Home FC", "qualifier": "home", "gender": "male"},
+                        {"id": "sr:competitor:2", "name": "Away FC", "qualifier": "away", "age_group": "U19"},
+                    ],
+                }
+            }],
+        }, headers={"content-type": "application/json"})
+    client = SportradarClient(api_key="test-secret", transport=httpx.MockTransport(handler))
+    result = asyncio.run(client.fetch_prematch_daily_schedules("2026-12-28"))
+    assert result["status"] == "accessible"
+    assert result["returned_event_count"] == 1
+    assert result["events"][0]["sport_event_id"] == "sr:sport_event:123"
+    assert result["events"][0]["competitors"][1]["age_group"] == "U19"
+    assert result["pagination"]["next_start"] is None
+    assert "Exact sport_event_id match required" in result["join_policy"]
+
+
+def test_prematch_daily_schedules_rejects_invalid_date_and_bounds_before_network():
+    client = SportradarClient(
+        api_key="test-secret",
+        transport=httpx.MockTransport(lambda request: (_ for _ in ()).throw(
+            AssertionError("invalid daily schedule arguments must not make a request")
+        )),
+    )
+    with pytest.raises(ValueError):
+        asyncio.run(client.fetch_prematch_daily_schedules("2026-02-30"))
+    with pytest.raises(ValueError):
+        asyncio.run(client.fetch_prematch_daily_schedules("2026-12-28", limit=51))
+    with pytest.raises(ValueError):
+        asyncio.run(client.fetch_prematch_daily_schedules("2026-12-28", start=-1))
