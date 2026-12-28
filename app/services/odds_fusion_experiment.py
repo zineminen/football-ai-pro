@@ -25,7 +25,7 @@ router = APIRouter()
 OUTCOMES = ("home_win", "draw", "away_win")
 MARKET_KEYS = ("home", "draw", "away")
 MIN_OBSERVATIONS = 60
-ALLOWED_LEAGUES = {"EPL", "EFL_CHAMPIONSHIP"}
+ALLOWED_LEAGUES = {"EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A", "BUNDESLIGA", "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN"}
 FOLD_COUNT = 4
 BLEND_WEIGHTS = tuple(round(i / 20, 2) for i in range(21))
 
@@ -204,7 +204,7 @@ def evaluate_league(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def collect_paired_observations(db: Session) -> dict[str, Any]:
-    """Join only same-fixture, verified result, model run and pre-run odds snapshot."""
+    """Join same-fixture, verified result, model run and independent public-source pre-run odds snapshot."""
     matches = list(db.scalars(select(Match).where(
         Match.is_adult_competition.is_(True),
         Match.league_key.in_(ALLOWED_LEAGUES),
@@ -252,7 +252,7 @@ def collect_paired_observations(db: Session) -> dict[str, Any]:
     odds_by_match: dict[int, list[DataSnapshot]] = defaultdict(list)
     for snapshot in db.scalars(select(DataSnapshot).where(
         DataSnapshot.match_id.in_(match_ids),
-        DataSnapshot.source == "sportradar:prematch_odds",
+        DataSnapshot.source.like("public_odds:%"),
         DataSnapshot.source_status.in_(["accessible", "verified"]),
     )):
         if snapshot.match_id in match_by_id:
