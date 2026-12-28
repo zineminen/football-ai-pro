@@ -1,12 +1,13 @@
 name: a-league-walk-forward-diagnostics
 
 on:
-  push:
+  workflow_run:
+    workflows:
+      - retrain-multimarket-models
+    types:
+      - completed
     branches:
       - feature/football-ai-pro-3.10
-    paths:
-      - "app/services/league_model.py"
-      - ".github/workflows/a-league-walk-forward-diagnostics.yml"
   workflow_dispatch:
 
 permissions:
@@ -14,6 +15,7 @@ permissions:
 
 jobs:
   diagnose:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
