@@ -173,6 +173,17 @@ def test_walk_forward_validation_never_splits_shared_kickoff_groups():
     assert all(sum(item["predicted_class_counts"].values()) == item["validation_matches"] for item in metrics["fold_details"])
     assert all(sum(sum(row.values()) for row in item["confusion_matrix_true_by_predicted"].values()) == item["validation_matches"] for item in metrics["fold_details"])
     assert all(set(item["class_recall"]) == {"home_win", "draw", "away_win"} for item in metrics["fold_details"])
+    class_diagnostics = metrics["class_diagnostics"]
+    assert sum(class_diagnostics["validation_class_counts"].values()) == metrics["validation_matches"]
+    assert sum(class_diagnostics["predicted_class_counts"].values()) == metrics["validation_matches"]
+    assert set(class_diagnostics["class_recall"]) == {"home_win", "draw", "away_win"}
+    assert class_diagnostics["draw_direction_status"] in {
+        "no_draw_top_picks_in_walk_forward",
+        "draw_top_picks_observed_but_not_independently_calibrated",
+    }
+    assert class_diagnostics["class_recall"]["draw"] is None or (
+        0 <= class_diagnostics["class_recall"]["draw"] <= 1
+    )
     assert all(0 <= item["baseline_accuracy"] <= 1 for item in metrics["fold_details"])
     assert all("validation_start_group" in item and "validation_end_group" in item for item in metrics["fold_details"])
 
