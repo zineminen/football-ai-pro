@@ -13,6 +13,7 @@ from app.models import ProviderRequestUsage
 
 TRIAL_WINDOW_DAYS = 30
 TRIAL_REQUEST_LIMIT = 900  # reserve 100 calls below the nominal 1,000-call trial quota
+MIN_REQUEST_INTERVAL_SECONDS = 1.1  # Shared 1 QPS trial throttle across Soccer and Odds Comparison.
 _LOCK_KEY = 731104280
 
 
@@ -52,10 +53,23 @@ def reserve_provider_request(
                     "remaining": 0,
                     "window_days": window_days,
                 }
+            # Reserve a globally spaced request slot while holding the same
+            # database advisory lock used by every Render worker. Soccer and
+            # Odds Comparison share the same Sportradar key and QPS budget.
+            latest = db.scalar(
+                select(func.max(ProviderRequestUsage.requested_at))
+                .where(ProviderRequestUsage.provider == provider)
+            )
+            min_interval = MIN_REQUEST_INTERVAL_SECONDS if provider == "sportradar" else 0.0
+            slot_at = now
+            if latest is not None and min_interval > 0:
+                latest_utc = latest.replace(tzinfo=timezone.utc) if latest.tzinfo is None else latest.astimezone(timezone.utc)
+                slot_at = max(now, latest_utc + timedelta(seconds=min_interval))
+            wait_seconds = max(0.0, (slot_at - now).total_seconds())
             db.add(ProviderRequestUsage(
                 provider=provider,
                 endpoint=endpoint[:240],
-                requested_at=now,
+                requested_at=slot_at,
             ))
             db.flush()
             return {
@@ -64,4 +78,6 @@ def reserve_provider_request(
                 "limit": limit,
                 "remaining": max(0, limit - int(used) - 1),
                 "window_days": window_days,
+                "wait_seconds": wait_seconds,
+                "scheduled_at": slot_at.isoformat(),
             }
