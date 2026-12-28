@@ -79,7 +79,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             feeds[1]["record_kind"] = "results_stats"
             feeds[1]["data_categories"] = ["05_result_labels", "16_postmatch_team_stats"]
             feeds[1]["provided_fields"] = {
-                "05_result_labels": ["full_time_score", "half_time_score", "result_1x2"],
+                "05_result_labels": ["full_time_score", "half_time_score", "result_1x2", "total_goals", "goal_difference", "both_teams_scored"],
                 "16_postmatch_team_stats": ["possession", "shots", "shots_on_target", "passes", "pass_completion_rate", "fouls", "corners", "offsides", "yellow_cards", "red_cards", "xg"],
             }
             feeds.append({
