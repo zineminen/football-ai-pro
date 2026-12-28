@@ -36,7 +36,7 @@ CRAWLER_LEAGUES = frozenset(
     if cfg.get("dataset") and cfg.get("provider_collection_enabled") is True
 )
 YOUTH_MARKERS = re.compile(
-    r"(^|[^a-z0-9])(u\s?1[789]|u\s?2[013]|women|female|youth|reserve|academy)([^a-z0-9]|$)",
+    r"(^|[^a-z0-9])(u\s?1[0-9]|u\s?2[0-3]|women|womens|female|girls|youth|reserve|reserves|academy|\bii\b|\bb\s?team\b|\bdevelopment\b)([^a-z0-9]|$)",
     re.I,
 )
 
@@ -94,8 +94,8 @@ def _safe_url(url: str) -> bool:
 def validate_record(league_key: str, row: dict[str, Any], source_url: str, source_name: str) -> tuple[int, list[str]]:
     reasons: list[str] = []
     league = LEAGUES.get(league_key)
-    if not league or not league.get("dataset"):
-        reasons.append("unknown_league")
+    if league_key not in CRAWLER_LEAGUES or not league or not league.get("dataset") or league.get("provider_collection_enabled") is not True:
+        reasons.append("league_not_enabled_for_collection")
     if row.get("is_adult_competition") is not True:
         reasons.append("adult_men_competition_not_confirmed")
     competition = " ".join(str(row.get(k) or "") for k in ("competition", "home_team", "away_team"))
@@ -349,7 +349,8 @@ async def collect_registered_sources(
                 with SessionLocal() as db:
                     for index, row in enumerate(rows):
                         # A provider must explicitly map and confirm adult men's competition.
-                        row.setdefault("source_record_id", f"{name}:{key}:{index}")
+                        # Never synthesize unstable IDs or assert adult status. The provider mapping
+                        # must supply a stable source_record_id and explicit adult-men evidence.
                         row.setdefault("competition", key)
                         score, reasons = validate_record(key, row, url, name)
                         duplicate = db.scalar(select(CrawlerRecord).where(
