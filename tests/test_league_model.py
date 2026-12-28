@@ -238,7 +238,7 @@ def test_training_excludes_legacy_rows_without_exact_whitelisted_competition_id(
     db.commit()
     result = train_league_model(db, "EPL")
     assert result["status"] == "insufficient_verified_history"
-    assert result["sample_count"] == 0
+    assert result["verified_match_count"] == 0
     db.close()
 
 
