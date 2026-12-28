@@ -16,7 +16,6 @@ class Settings(BaseSettings):
     # Keep long-running ingestion out of the web process by default.
     sportradar_auto_collection_enabled: bool = False
     api_football_api_key: str | None = Field(default=None, repr=False)
-    sportmonks_api_token: str | None = Field(default=None, repr=False)
     require_verified_data: bool = True
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
