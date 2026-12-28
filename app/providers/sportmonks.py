@@ -54,7 +54,7 @@ class SportmonksClient:
 
     async def find_primeira_liga(self) -> dict[str, Any]:
         # Search by exact competition name; country + seasons are expanded for identity and coverage checks.
-        payload = await self._get("leagues/search/Primeira%20Liga", {"include":"country;seasons", "per_page":50, "page":1})
+        payload = await self._get("leagues/search/Liga%20Portugal", {"include":"country;seasons", "per_page":50, "page":1})
         rows = payload.get("data") or []
         if isinstance(rows, dict):
             rows = [rows]
@@ -68,7 +68,7 @@ class SportmonksClient:
             league_type = str(row.get("type") or "").strip().casefold()
             sub_type = str(row.get("sub_type") or "").strip().casefold()
             # Deliberately reject youth, women's, cups, and similarly named competitions.
-            if name == "primeira liga" and country_name == "portugal" and league_type == "league" and sub_type == "domestic" and row.get("sport_id") == 1:
+            if name in {"primeira liga", "liga portugal", "liga portugal betclic", "liga portugal bwin"} and country_name == "portugal" and league_type == "league" and sub_type in {"", "domestic"} and row.get("sport_id") == 1:
                 matches.append(row)
         if len(matches) != 1:
             return {"status":"identity_ambiguous" if matches else "competition_not_found", "candidate_count":len(matches), "search_result_count":len(rows)}
