@@ -65,6 +65,53 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             "timezone": tz,
             "competition_scope": "adult_men_first_team",
         }]
+        # Supplement the same match identity with goal events and player box scores.
+        # These are post-match observations only; they are never treated as confirmed
+        # pre-match lineups or pre-match player availability.
+        if league in {"EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A", "BUNDESLIGA", "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN"}:
+            feeds[1]["record_kind"] = "results_stats"
+            feeds[1]["data_categories"] = ["05_result_labels", "16_postmatch_team_stats"]
+            feeds[1]["provided_fields"] = {
+                "05_result_labels": ["full_time_score", "half_time_score", "result_1x2"],
+                "16_postmatch_team_stats": ["shots", "shots_on_target", "fouls", "corners", "yellow_cards", "red_cards"],
+            }
+            feeds.append({
+                "name": "open-matchday-goals", "provider": "open-matchday",
+                "refresh_interval_minutes": 60, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/goals_2627.csv",
+                "format": "csv", "record_kind": "goal_events", "timezone": tz,
+                "competition_scope": "adult_men_first_team", "historical_only": True,
+                "data_categories": ["18_event_timeline"],
+                "provided_fields": {"18_event_timeline": ["goals", "event_time", "player", "team", "event_sequence"]},
+            })
+            feeds.append({
+                "name": "open-matchday-players", "provider": "open-matchday",
+                "refresh_interval_minutes": 60, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/players_2627.csv",
+                "format": "csv", "record_kind": "player_box_scores", "timezone": tz,
+                "competition_scope": "adult_men_first_team", "historical_only": True,
+                "data_categories": ["17_postmatch_player_stats"],
+                "provided_fields": {"17_postmatch_player_stats": ["player_rating", "minutes", "goals", "assists", "shots", "tackles", "saves"]},
+            })
+            feeds.append({
+                "name": "open-matchday-odds-fixtures", "provider": "open-matchday",
+                "refresh_interval_minutes": 5, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_fixtures_2627.csv",
+                "format": "csv", "record_kind": "odds_fixture_index", "timezone": tz,
+                "competition_scope": "adult_men_first_team", "pre_match_only": True,
+                "data_categories": ["14_odds", "15_market_movement"],
+            })
+            feeds.append({
+                "name": "open-matchday-odds-1x2", "provider": "open-matchday",
+                "refresh_interval_minutes": 5, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_1x2_2627.csv",
+                "format": "csv", "record_kind": "odds_1x2", "timezone": tz,
+                "competition_scope": "adult_men_first_team", "pre_match_only": True,
+                "data_categories": ["14_odds", "15_market_movement"],
+            })
+            feeds.append({
+                "name": "open-matchday-odds-markets", "provider": "open-matchday",
+                "refresh_interval_minutes": 5, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_markets_2627.csv",
+                "format": "csv", "record_kind": "odds_markets", "timezone": tz,
+                "competition_scope": "adult_men_first_team", "pre_match_only": True,
+                "data_categories": ["14_odds", "15_market_movement"],
+            })
         if json_file:
             feeds.append({
                 "name": "openfootball",
