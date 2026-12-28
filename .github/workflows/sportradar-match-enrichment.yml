@@ -17,7 +17,7 @@ concurrency:
 jobs:
   enrich:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - name: Run quota-bounded staged odds-only collection
         env:
@@ -27,23 +27,46 @@ jobs:
             echo "FAP_COLLECTION_TOKEN is not configured"
             exit 1
           fi
-          for attempt in $(seq 1 18); do
+          for attempt in 1 2 3; do
             code=$(curl --silent --show-error --max-time 35 \
               --output response.json --write-out "%{http_code}" \
               --request POST \
               --header "X-Collection-Token: $COLLECTION_TOKEN" \
               "https://football-ai-pro-api.onrender.com/v1/providers/sportradar/odds-collection/run" || true)
             echo "Attempt $attempt returned HTTP $code"
-            if [ "$code" = "200" ]; then
-              cat response.json
-              exit 0
-            fi
-            if [ "$code" = "401" ] || [ "$code" = "403" ]; then
-              cat response.json
-              exit 1
-            fi
-            sleep 20
+            case "$code" in
+              200)
+                cat response.json
+                exit 0
+                ;;
+              409)
+                cat response.json || true
+                echo "Collection lock is already held; stopping to avoid duplicate POST retries."
+                exit 1
+                ;;
+              401|403)
+                cat response.json || true
+                echo "Collection authentication/authorization failed; not retrying."
+                exit 1
+                ;;
+              4??)
+                cat response.json || true
+                echo "Non-retryable client response HTTP $code."
+                exit 1
+                ;;
+              5??|000)
+                if [ "$attempt" -lt 3 ]; then
+                  echo "Transient server/transport failure; retrying once after 20 seconds."
+                  sleep 20
+                fi
+                ;;
+              *)
+                cat response.json || true
+                echo "Unexpected HTTP response $code; stopping."
+                exit 1
+                ;;
+            esac
           done
           cat response.json || true
-          echo "Enrichment endpoint did not become available"
+          echo "Odds collection endpoint remained unavailable after bounded retries."
           exit 1
