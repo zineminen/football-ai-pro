@@ -247,7 +247,7 @@ def _footballtxt_records(payload: bytes, season: str | None = None) -> list[dict
         tm = re.match(r"^(\d{1,2}:\d{2})\s+(.+)$", line)
         if tm:
             time_value, line = tm.group(1), tm.group(2).strip()
-        score_match = re.search(r"\s+(\d{1,2})-(\d{1,2})(?:\s+\\((\d{1,2})-(\d{1,2})\\))?$", line)
+        score_match = re.search(r"\s+(\d{1,2})-(\d{1,2})(?:\s+\((\d{1,2})-(\d{1,2})\))?$", line)
         score_values = [None, None, None, None]
         if score_match:
             score_values = [score_match.group(i) for i in range(1, 5)]
@@ -320,6 +320,8 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
         time_value = record.get("time") or record.get(source_config.get("time_field", "")) or row.get("match_time")
         if home and away:
             row["home_team"], row["away_team"] = str(home).strip(), str(away).strip()
+        if date_value and source_config.get("historical_only"):
+            row["match_date"] = str(date_value).strip()
         if date_value:
             try:
                 date_text = str(date_value).strip()
@@ -368,9 +370,10 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
                 home_score, away_score = None, None
         row["match_status"] = "finished" if finished else "scheduled"
         row["feature_scope"] = "historical_label_only" if source_config.get("historical_only") else "outcome_label_only"
+        season_value = record.get(source_config.get("season_field", "")) or source_config.get("season_code")
         if source_config.get("historical_only"):
             row["historical_only"] = True
-            row["season"] = source_config.get("season_code")
+            row["season"] = season_value
         row["result_label"] = {
             "home_score": int(home_score) if finished else None,
             "away_score": int(away_score) if finished else None,
@@ -378,7 +381,7 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
             "half_away_score": int(half_away) if half_away not in (None, "") else None,
         }
         if league_key and date_value and home and away:
-            season_part = f":{source_config.get('season_code')}" if source_config.get("season_code") else ""
+            season_part = f":{season_value}" if season_value else ""
             row["source_record_id"] = str(record.get("id") or f"{league_key}{season_part}:{date_value}:{home}:{away}")
             row["match_id"] = row["source_record_id"]
         if record.get("source"):
