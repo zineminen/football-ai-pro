@@ -5,6 +5,7 @@ no crawler result is promoted to the training/prediction tables by this module.
 """
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
