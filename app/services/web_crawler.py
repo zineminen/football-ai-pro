@@ -1002,6 +1002,9 @@ async def collect_registered_sources(
                                 for quote in row.get("_odds_quotes") or []:
                                     if isinstance(quote, dict) and not quote.get("captured_at"):
                                         quote["captured_at"] = ref_payload.get("odds_update_utc")
+                                for quote in row.get("_market_quotes") or []:
+                                    if isinstance(quote, dict) and not quote.get("captured_at"):
+                                        quote["captured_at"] = ref_payload.get("odds_update_utc")
                         row["_data_categories"] = list(source.get("data_categories") or [])
                         row["_provided_fields"] = source.get("provided_fields") or {}
                         row["_source_provider"] = str(source.get("provider") or name)
