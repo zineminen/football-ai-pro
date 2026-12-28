@@ -818,6 +818,13 @@ def audit_data_blocks(payload: dict[str, Any], blocks: dict[str, dict[str, Any]]
                     numeric_issues.append(f"{nested_field}:minute_out_of_range")
                 if "minutes" in nested_field and item > 130:
                     numeric_issues.append(f"{nested_field}:minutes_out_of_range")
+        source_independence_ok = len(independent_sources) >= 2 or block_key == "20_data_quality"
+        if block_key == "20_data_quality":
+            source_independence_status = "not_applicable_system_generated"
+        else:
+            source_independence_status = "passed" if len(independent_sources) >= 2 else "insufficient_independent_sources"
+        data_origin = block.get("_data_origin") or ("derived" if block_key in {"06_team_form", "07_team_technical_trends", "08_player_form", "09_player_workload", "12_schedule_density", "13_table_pressure"} else "system_generated" if block_key == "20_data_quality" else "source_observed" if completeness > 0 else "missing")
+        accepted = completeness == 1 and source_independence_ok and time_valid is True and identity_ok and not numeric_issues
         audit[block_key] = {
             "field_completeness": completeness,
             "missing_fields": [field for field in spec["fields"] if field not in block or block.get(field) in (None, "", [], {})],
@@ -828,9 +835,10 @@ def audit_data_blocks(payload: dict[str, Any], blocks: dict[str, dict[str, Any]]
             "match_identity_valid": identity_ok,
             "numeric_anomaly_checks": "failed" if numeric_issues else "passed",
             "numeric_anomalies": numeric_issues,
-            "data_origin": block.get("_data_origin") or ("derived" if block_key in {"06_team_form", "07_team_technical_trends", "08_player_form", "09_player_workload", "12_schedule_density", "13_table_pressure"} else "source_observed"),
+            "data_origin": data_origin,
+            "source_independence_status": source_independence_status,
             "derived_as_of_match_date": payload.get("derived_as_of_match_date") if block_key in {"06_team_form", "07_team_technical_trends", "08_player_form", "09_player_workload", "12_schedule_density", "13_table_pressure"} else None,
-            "acceptance_status": "accepted" if completeness == 1 and len(independent_sources) >= 2 and time_valid is True and identity_ok and not numeric_issues else "incomplete_or_unverified",
+            "acceptance_status": "accepted" if accepted else "incomplete_or_unverified",
         }
     return audit
 
