@@ -327,6 +327,11 @@ class SportradarClient:
                 "competitors": safe_competitors,
                 "coverage": item.get("coverage"),
                 "competition": competition.get("name"),
+                # Preserve provider competition identity for downstream adult-league
+                # verification; dropping this field makes every schedule import fail
+                # the exact competition-ID quality gate.
+                "competition_id": competition.get("id"),
+                "competition_gender": competition.get("gender"),
             })
         return {
             "season_id": season_id,
