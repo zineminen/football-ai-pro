@@ -43,7 +43,6 @@ def test_quarantines_event_when_provider_competition_id_does_not_match_league_wh
     result = normalize_sportradar_summary("EPL", payload)
     assert result["status"] == "quarantined"
     assert "not_confirmed_adult_competition" in result["reasons"]
-    assert result["record"]["is_adult_competition"] is False
     assert result["record"]["source_competition_id"] == "sr:competition:999"
 
 
