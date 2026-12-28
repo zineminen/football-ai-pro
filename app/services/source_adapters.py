@@ -717,6 +717,7 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
         return output
 
     if kind == "odds_1x2":
+        grouped_quotes: dict[str, list[dict[str, Any]]] = {}
         for record in records:
             match_id, bookmaker = record.get("match_id"), record.get("bookmaker")
             if not (match_id and bookmaker):
@@ -740,11 +741,12 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
                     "raw": {"price_role": "current", "source_quote_timestamp": None},
                 },
             ]
+            grouped_quotes.setdefault(str(match_id), []).extend(quotes)
+        for match_id, quotes in grouped_quotes.items():
             output.append({
-                "source_record_id": f"{match_id}:{bookmaker}",
-                "openmatchday_match_id": str(match_id),
-                "match_id": str(match_id),
-                "bookmaker": str(bookmaker),
+                "source_record_id": f"{match_id}:1x2",
+                "openmatchday_match_id": match_id,
+                "match_id": match_id,
                 "_odds_quotes": quotes,
                 "feature_scope": "prematch_odds_only",
             })
@@ -788,6 +790,7 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
                 "line": line or None, "selection": selection,
                 "odds": record.get("odds"), "odds_open": record.get("odds_open"),
             })
+        match_groups: dict[str, dict[str, list[dict[str, Any]]]] = {}
         for (match_id, bookmaker, market_type, line), bucket in grouped.items():
             quotes = []
             for role, values, is_opening in (
@@ -805,12 +808,15 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
                 })
             if not quotes:
                 continue
-            row_key = (match_id, bookmaker, market_type, line)
+            match_bucket = match_groups.setdefault(match_id, {"quotes": [], "market_quotes": []})
+            match_bucket["quotes"].extend(quotes)
+            match_bucket["market_quotes"].extend(raw_market_rows.get((match_id, bookmaker, market_type, line), []))
+        for match_id, match_bucket in match_groups.items():
             output.append({
-                "source_record_id": f"{match_id}:{bookmaker}:{market_type}:{line}",
+                "source_record_id": f"{match_id}:markets",
                 "openmatchday_match_id": match_id, "match_id": match_id,
-                "bookmaker": bookmaker, "_odds_quotes": quotes,
-                "_market_quotes": raw_market_rows.get(row_key, []),
+                "_odds_quotes": match_bucket["quotes"],
+                "_market_quotes": match_bucket["market_quotes"],
                 "feature_scope": "prematch_market_observation",
             })
         return output
