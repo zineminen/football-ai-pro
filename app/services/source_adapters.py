@@ -996,12 +996,11 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
         venue = venue if isinstance(venue, dict) else {}
         referee_items = _sm_data(fixture.get("referees"))
         referee_items = referee_items if isinstance(referee_items, list) else []
-        referee = {}
-        for item in referee_items:
-            if isinstance(item, dict):
-                type_name = (_sm_name(item.get("type")) or "").lower()
-                referee = _sm_data(item.get("referee")) if "referee" in type_name else referee or item
-                if "referee" in type_name: break
+        referee_candidates = [item for item in referee_items if isinstance(item, dict)]
+        referee_entry = next((item for item in referee_candidates if "main" in (_sm_name(item.get("type")) or "").lower()), None)
+        referee_entry = referee_entry or next((item for item in referee_candidates if "referee" in (_sm_name(item.get("type")) or "").lower()), None)
+        referee_entry = referee_entry or (referee_candidates[0] if referee_candidates else {})
+        referee = _sm_data(referee_entry.get("referee")) if isinstance(referee_entry, dict) else {}
         referee = referee if isinstance(referee, dict) else {}
         lineups = _sm_data(fixture.get("lineups"))
         lineups = lineups if isinstance(lineups, list) else []
