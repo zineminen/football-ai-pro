@@ -6,9 +6,10 @@ on:
     paths:
       - app/main.py
       - app/services/web_crawler.py
+      - app/services/source_adapters.py
       - .github/workflows/public-data-crawler.yml
   schedule:
-    - cron: "30 12 * * *"
+    - cron: "0 * * * *"
   workflow_dispatch:
 permissions:
   contents: read
@@ -54,7 +55,7 @@ jobs:
           cat readiness.json || true
           exit 1
 
-      - name: Crawl all nine target leagues into quarantine
+      - name: Verify multi-source registry is configured
         env:
           COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
         shell: bash
@@ -64,28 +65,62 @@ jobs:
             echo "::error::Missing GitHub Actions secret FAP_COLLECTION_TOKEN."
             exit 1
           fi
+          code=$(curl --silent --show-error -o sources.json -w "%{http_code}" \
+            --connect-timeout 15 --max-time 45 \
+            --header "X-Collection-Token: $COLLECTION_TOKEN" \
+            --header "Accept: application/json" \
+            https://football-ai-pro-api.onrender.com/v1/crawler/sources || true)
+          if [ "$code" != "200" ]; then
+            echo "::error::Multi-source registry endpoint unavailable (HTTP $code)."
+            cat sources.json || true
+            exit 1
+          fi
+          python - <<'PY'
+          import json
+          d=json.load(open("sources.json", encoding="utf-8"))
+          if not d.get("source_count", 0):
+              raise SystemExit("No verified sources registered. Refusing to fall back to football-data.co.uk.")
+          print(f"Verified registered sources: {d['source_count']} across {len(d.get('registered_leagues', []))} leagues")
+          PY
+
+      - name: Crawl registered sources for existing enabled leagues
+        env:
+          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed=0
           for league in EPL EFL_CHAMPIONSHIP LALIGA SERIE_A BUNDESLIGA LIGUE_1 J_LEAGUE A_LEAGUE_MEN; do
             code=$(curl --silent --show-error -o "crawler-$league.json" -w "%{http_code}" \
-              --connect-timeout 15 --max-time 90 \
+              --connect-timeout 15 --max-time 120 \
               --request POST \
               --header "X-Collection-Token: $COLLECTION_TOKEN" \
               --header "Accept: application/json" \
-              "https://football-ai-pro-api.onrender.com/v1/crawler/collect/$league?seasons=2627" || true)
-            echo "Crawler $league HTTP $code"
+              "https://football-ai-pro-api.onrender.com/v1/crawler/collect-registered/$league" || true)
+            echo "Multi-source crawler $league HTTP $code"
             if [ "$code" != "200" ]; then
-              echo "::warning::Crawler request failed for $league; no automatic retry issued."
+              echo "::error::Multi-source collection failed for $league."
               cat "crawler-$league.json" || true
+              failed=1
               continue
             fi
             python - "$league" "crawler-$league.json" <<'PY'
           import json, sys
           league, path = sys.argv[1:]
-          with open(path, encoding="utf-8") as stream:
-              report = json.load(stream)
-          if report.get("league_key") != league:
+          d=json.load(open(path, encoding="utf-8"))
+          if d.get("league_key") != league:
               raise SystemExit(f"Unexpected league identity for {league}")
-          if report.get("training_imported") != 0:
+          if d.get("status") == "no_sources_registered":
+              raise SystemExit(f"No sources registered for enabled league {league}")
+          if d.get("training_imported") != 0:
               raise SystemExit("Crawler must never write directly to model training tables")
-          print(json.dumps(report, ensure_ascii=False))
+          if d.get("sources_attempted", 0) < 1:
+              raise SystemExit(f"No source attempted for {league}")
+          print(json.dumps(d, ensure_ascii=False))
           PY
+            if [ "$?" -ne 0 ]; then failed=1; fi
           done
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::One or more target leagues did not complete registered-source collection."
+            exit 1
+          fi
