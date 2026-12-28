@@ -80,7 +80,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             feeds[1]["data_categories"] = ["05_result_labels", "16_postmatch_team_stats"]
             feeds[1]["provided_fields"] = {
                 "05_result_labels": ["full_time_score", "half_time_score", "result_1x2"],
-                "16_postmatch_team_stats": ["shots", "shots_on_target", "fouls", "corners", "yellow_cards", "red_cards"],
+                "16_postmatch_team_stats": ["possession", "shots", "shots_on_target", "passes", "pass_completion_rate", "fouls", "corners", "offsides", "yellow_cards", "red_cards", "xg", "xga"],
             }
             feeds.append({
                 "name": "open-matchday-goals", "provider": "open-matchday",
@@ -96,7 +96,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "format": "csv", "record_kind": "player_box_scores", "timezone": tz,
                 "competition_scope": "adult_men_first_team", "historical_only": True,
                 "data_categories": ["17_postmatch_player_stats"],
-                "provided_fields": {"17_postmatch_player_stats": ["player_rating", "minutes", "goals", "assists", "shots", "tackles", "saves"]},
+                "provided_fields": {"17_postmatch_player_stats": ["minutes", "goals", "assists", "shots", "saves"]},
             })
             feeds.append({
                 "name": "open-matchday-odds-fixtures", "provider": "open-matchday",
@@ -595,7 +595,8 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
             }
             for field in ("minutes", "goals", "assists", "shots", "sot", "fouls_committed",
                           "fouls_suffered", "yellow", "red", "own_goals", "saves",
-                          "goals_conceded", "shots_faced"):
+                          "goals_conceded", "shots_faced", "key_passes", "crosses",
+                          "tackles", "interceptions", "clearances", "blocks", "xg", "xa", "rating"):
                 try:
                     player[field] = int(record[field]) if record.get(field) not in (None, "") else None
                 except (TypeError, ValueError):
