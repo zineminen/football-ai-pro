@@ -1,6 +1,10 @@
 name: verified-result-reconciliation
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/verified-result-reconciliation.yml"
   schedule:
     - cron: "30 5 * * *"
   workflow_dispatch:
