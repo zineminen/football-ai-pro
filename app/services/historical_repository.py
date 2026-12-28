@@ -1,4 +1,5 @@
 """One canonical historical row per match; retain all source evidence in raw_record."""
+# Canonical identity upsert is required before any league training.
 from __future__ import annotations
 
 import hashlib
