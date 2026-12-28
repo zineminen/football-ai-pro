@@ -3,6 +3,16 @@ on:
   schedule:
     - cron: "30 6 * * *"
   workflow_dispatch:
+  # After the adult-only identity/backfill code is merged to the production branch,
+  # collect immediately instead of waiting for the next daily UTC schedule.
+  push:
+    branches:
+      - feature/football-ai-pro-3.10
+    paths:
+      - "app/providers/sportradar.py"
+      - "app/providers/sportradar_batch.py"
+      - "app/providers/sportradar_normalizer.py"
+      - ".github/workflows/daily-sportradar-collection.yml"
 permissions:
   contents: read
 concurrency:
@@ -11,9 +21,25 @@ concurrency:
 jobs:
   collect:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - name: Wake Render API and run authenticated collection
+      - name: Wait for the exact Render production commit
+        shell: bash
+        run: |
+          expected_revision="fapro-3.10-multimarket-r16"
+          expected_commit="$GITHUB_SHA"
+          for attempt in {1..32}; do
+            code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+            echo "Render readiness HTTP: $code"
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("deployment_revision") == sys.argv[1] and d.get("deployment_commit") == sys.argv[2] else 1)' "$expected_revision" "$expected_commit"; then
+              echo "Verified deployed revision: $expected_revision commit: $expected_commit"
+              exit 0
+            fi
+            if [ "$attempt" -lt 32 ]; then sleep 15; fi
+          done
+          echo "Render did not expose the exact commit; refusing to collect against stale code."
+          exit 1
+      - name: Run authenticated adult-only schedule and identity backfill
         env:
           COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
         shell: bash
@@ -28,7 +54,7 @@ jobs:
               -X POST \
               -H "X-Collection-Token: $COLLECTION_TOKEN" \
               https://football-ai-pro-api.onrender.com/v1/providers/sportradar/auto-check/run || true)
-            echo "HTTP status: $code"
+            echo "Collection HTTP status: $code"
             if [ "$code" -ge 200 ] && [ "$code" -lt 300 ]; then
               cat response.json
               exit 0
@@ -39,5 +65,5 @@ jobs:
             fi
             if [ "$attempt" -lt 8 ]; then sleep 15; fi
           done
-          echo "Collection endpoint did not become available."
+          echo "Collection endpoint did not complete successfully."
           exit 1
