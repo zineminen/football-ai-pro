@@ -1044,7 +1044,6 @@ def list_registered_sources(x_collection_token: str | None = Header(default=None
     }
 
 
-@router.post("/v1/crawler/collect-registered/{league_key}")
 def _has_observed_value(value):
     if isinstance(value, dict):
         return any(_has_observed_value(item) for item in value.values())
@@ -1092,6 +1091,19 @@ def _observed_categories_for_row(row: dict[str, Any], source: dict[str, Any]) ->
         if present:
             observed.append(category)
     return observed
+
+@router.post("/v1/crawler/collect-registered/{league_key}")
+async def collect_registered_sources_endpoint(
+    league_key: str,
+    dry_run: bool = Query(default=False),
+    x_collection_token: str | None = Header(default=None),
+):
+    def run_collection():
+        return asyncio.run(collect_registered_sources(
+            league_key, dry_run=dry_run, x_collection_token=x_collection_token
+        ))
+    return await asyncio.to_thread(run_collection)
+
 
 async def collect_registered_sources(
     league_key: str,
