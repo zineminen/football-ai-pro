@@ -11,6 +11,7 @@ import json
 import re
 import secrets
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from typing import Any
 from urllib.parse import urlparse
 
@@ -53,7 +54,7 @@ DATA_MODULES = {
 # Only sources with stable public endpoints and a clear machine-readable format.
 # football-data.co.uk historical CSVs cover these European competitions; Japan and
 # Australia are deliberately not fabricated where no equivalent free feed is configured.
-FOOTBALL_DATA_CODES = {
+LEAGUE_TIMEZONES = {\n    "EPL": "Europe/London", "EFL_CHAMPIONSHIP": "Europe/London",\n    "LALIGA": "Europe/Madrid", "SERIE_A": "Europe/Rome",\n    "BUNDESLIGA": "Europe/Berlin", "LIGUE_1": "Europe/Paris",\n    "PRIMEIRA_LIGA": "Europe/Lisbon",\n}\nFOOTBALL_DATA_CODES = {
     "EPL": "E0", "EFL_CHAMPIONSHIP": "E1", "LALIGA": "SP",
     "SERIE_A": "I1", "BUNDESLIGA": "D1", "LIGUE_1": "F1",
     "PRIMEIRA_LIGA": "P1",
@@ -135,7 +136,7 @@ def _parse_fd_csv(content: str, league_key: str, source_url: str, season: str) -
         kickoff = None
         for fmt in ("%d/%m/%Y %H:%M", "%d/%m/%y %H:%M"):
             try:
-                kickoff = datetime.strptime(f"{date_value} {time_value}", fmt).replace(tzinfo=timezone.utc).isoformat()
+                kickoff = datetime.strptime(f"{date_value} {time_value}", fmt).replace(tzinfo=ZoneInfo(LEAGUE_TIMEZONES[league_key])).astimezone(timezone.utc).isoformat()
                 break
             except ValueError:
                 continue
@@ -171,7 +172,7 @@ def _parse_fd_csv(content: str, league_key: str, source_url: str, season: str) -
 @router.post("/v1/crawler/collect/{league_key}")
 async def collect_public_data(
     league_key: str,
-    seasons: str = Query(default="2526", description="Comma-separated football-data.co.uk season codes"),
+    seasons: str = Query(default="2627", description="Comma-separated football-data.co.uk season codes"),
     dry_run: bool = Query(default=False),
     x_collection_token: str | None = Header(default=None),
 ):
