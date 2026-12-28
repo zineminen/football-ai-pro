@@ -148,6 +148,7 @@ def _summarize_prematch_markets(markets: list[dict[str, Any]]) -> dict[str, Any]
             if not book_name or book_name.lower() == "consensus":
                 continue
             implied: dict[str, float] = {}
+            duplicate_outcome = False
             outcomes = book.get("outcomes") if isinstance(book.get("outcomes"), list) else []
             for outcome in outcomes:
                 if not isinstance(outcome, dict) or outcome.get("removed"):
@@ -163,7 +164,14 @@ def _summarize_prematch_markets(markets: list[dict[str, Any]]) -> dict[str, Any]
                 except (TypeError, ValueError):
                     continue
                 if outcome_type and math.isfinite(price) and price > 1:
+                    if label in implied:
+                        duplicate_outcome = True
+                        break
                     implied[label] = 1.0 / price
+            # Duplicate selections make the quote ambiguous; never let the last
+            # occurrence silently overwrite an earlier price.
+            if duplicate_outcome:
+                continue
             # Enforce known market cardinalities; generic two-way markets remain
             # supported without hard-coding a competition or league list.
             market_name_key = market_name.lower().replace("_", " ").strip()
