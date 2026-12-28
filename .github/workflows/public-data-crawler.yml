@@ -1,0 +1,84 @@
+name: public-data-crawler
+on:
+  schedule:
+    - cron: "30 12 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: football-ai-pro-public-crawler
+  cancel-in-progress: false
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Resolve current deployed branch commit
+        id: production
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected_commit=$(curl --fail --silent --show-error \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/zineminen/football-ai-pro/branches/feature%2Ffootball-ai-pro-3.10" \
+            | python -c 'import json,sys; print(json.load(sys.stdin)["commit"]["sha"])')
+          echo "expected_commit=$expected_commit" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for exact Render deployment
+        env:
+          EXPECTED_COMMIT: ${{ steps.production.outputs.expected_commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in {1..32}; do
+            code=$(curl --silent --show-error -o readiness.json -w "%{http_code}" \
+              --connect-timeout 10 --max-time 20 \
+              https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("deployment_commit") == sys.argv[1] else 1)' "$EXPECTED_COMMIT"; then
+              echo "Exact crawler commit is deployed: $EXPECTED_COMMIT"
+              exit 0
+            fi
+            if [ "$attempt" -lt 32 ]; then sleep 15; fi
+          done
+          echo "::error::Crawler code is not deployed at the exact branch commit."
+          cat readiness.json || true
+          exit 1
+
+      - name: Crawl all nine target leagues into quarantine
+        env:
+          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$COLLECTION_TOKEN" ]; then
+            echo "::error::Missing GitHub Actions secret FAP_COLLECTION_TOKEN."
+            exit 1
+          fi
+          for league in EPL EFL_CHAMPIONSHIP LALIGA SERIE_A BUNDESLIGA LIGUE_1 J_LEAGUE A_LEAGUE_MEN PRIMEIRA_LIGA; do
+            code=$(curl --silent --show-error -o "crawler-$league.json" -w "%{http_code}" \
+              --connect-timeout 15 --max-time 90 \
+              --request POST \
+              --header "X-Collection-Token: $COLLECTION_TOKEN" \
+              --header "Accept: application/json" \
+              "https://football-ai-pro-api.onrender.com/v1/crawler/collect/$league?seasons=2627" || true)
+            echo "Crawler $league HTTP $code"
+            if [ "$code" != "200" ]; then
+              echo "::warning::Crawler request failed for $league; no automatic retry issued."
+              cat "crawler-$league.json" || true
+              continue
+            fi
+            python - "$league" "crawler-$league.json" <<'PY'
+          import json, sys
+          league, path = sys.argv[1:]
+          with open(path, encoding="utf-8") as stream:
+              report = json.load(stream)
+          if report.get("league_key") != league:
+              raise SystemExit(f"Unexpected league identity for {league}")
+          if report.get("training_imported") != 0:
+              raise SystemExit("Crawler must never write directly to model training tables")
+          print(json.dumps(report, ensure_ascii=False))
+          PY
+          done
