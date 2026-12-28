@@ -61,11 +61,20 @@ jobs:
           results = report.get("results") or []
           if not results:
               raise SystemExit("No fixture result returned by the enrichment endpoint.")
-          sections = (results[0].get("sections") or {}).values()
+          sections = list((results[0].get("sections") or {}).values())
           states = [item.get("status") for item in sections]
           if not states or all(state not in {"accessible", "skipped_fresh"} for state in states):
-              raise SystemExit(f"No usable injury/lineup feed or fresh snapshot: {states}")
-          print("snapshots_created=", report.get("snapshots_created", 0), "section_statuses=", states)
+              raise SystemExit(f"No accessible injury/lineup feed or fresh snapshot: {states}")
+          usable = [item for item in sections if item.get("usable") is True]
+          print(
+              "snapshots_created=", report.get("snapshots_created", 0),
+              "section_statuses=", states,
+              "usable_sections=", len(usable),
+          )
+          if not usable:
+              print("No usable fixture-specific injury records or confirmed lineups yet; model inputs remain unchanged.")
+          else:
+              print("Usable player-data sections:", [item.get("scope_status") or "confirmed_lineup" for item in usable])
           PY
               exit $?
             fi
