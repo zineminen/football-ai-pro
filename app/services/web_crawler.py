@@ -472,7 +472,7 @@ def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict
 
         metric_map = {
             "shots": "shots", "shots_on_target": "shots_on_target",
-            "fouls": "fouls", "corners": "corners", "possession": "possession",
+            "fouls": "fouls", "corners": "corners", "rolling_possession": "possession",
             "pass_completion_rate": "pass_completion_rate", "xg": "xg",
         }
         for target_field, source_field in metric_map.items():
