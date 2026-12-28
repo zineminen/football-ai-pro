@@ -790,6 +790,241 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
     return []
 
 
+def _sm_data(value: Any) -> Any:
+    if isinstance(value, dict) and isinstance(value.get("data"), (dict, list)):
+        return value["data"]
+    return value
+
+
+def _sm_name(value: Any) -> str | None:
+    value = _sm_data(value)
+    if isinstance(value, list):
+        value = value[0] if value else None
+    if isinstance(value, dict):
+        value = value.get("name") or value.get("display_name") or value.get("full_name")
+    return str(value) if value not in (None, "") else None
+
+
+def _sm_number(value: Any) -> float | None:
+    if isinstance(value, dict):
+        value = value.get("value", value.get("total", value.get("percentage")))
+    try:
+        return float(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _sm_timestamp(value: Any) -> str | None:
+    if value in (None, ""):
+        return None
+    try:
+        if isinstance(value, (int, float)):
+            return datetime.fromtimestamp(float(value), tz=timezone.utc).isoformat()
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).isoformat()
+    except (TypeError, ValueError, OSError):
+        return None
+
+
+def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_config: dict[str, Any], league_key: str | None) -> list[dict[str, Any]]:
+    if not league_key:
+        return []
+    aliases = source_config.get("league_aliases") or [source_config.get("league_name")]
+    expected_names = {_team_key(name) for name in aliases if name}
+    output = []
+    now = datetime.now(timezone.utc)
+    for fixture in records:
+        if not isinstance(fixture, dict):
+            continue
+        league_name = _sm_name(fixture.get("league"))
+        if expected_names and league_name and _team_key(league_name) not in expected_names:
+            continue
+        participants = _sm_data(fixture.get("participants"))
+        participants = participants if isinstance(participants, list) else []
+        home_obj = next((p for p in participants if isinstance(p, dict) and str((p.get("meta") or {}).get("location") or p.get("location") or "").lower() == "home"), None)
+        away_obj = next((p for p in participants if isinstance(p, dict) and str((p.get("meta") or {}).get("location") or p.get("location") or "").lower() == "away"), None)
+        home, away = _sm_name(home_obj), _sm_name(away_obj)
+        if not home or not away:
+            continue
+        kickoff = _sm_timestamp(fixture.get("starting_at_timestamp") or fixture.get("starting_at"))
+        if not kickoff:
+            continue
+        kickoff_dt = datetime.fromisoformat(kickoff)
+        match_date = kickoff_dt.date().isoformat()
+        home_id = str(home_obj.get("id")) if home_obj.get("id") is not None else None
+        away_id = str(away_obj.get("id")) if away_obj.get("id") is not None else None
+        side_by_id = {home_id: "home", away_id: "away"}
+        odds_items = _sm_data(fixture.get("odds"))
+        odds_items = odds_items if isinstance(odds_items, list) else []
+        market_ids = {1: "european_1x2", 12: "over_under", 28: "asian_handicap"}
+        groups = {}
+        raw_market_quotes = []
+        for odd in odds_items:
+            if not isinstance(odd, dict) or odd.get("stopped") is True:
+                continue
+            market_obj = _sm_data(odd.get("market"))
+            bookmaker_obj = _sm_data(odd.get("bookmaker"))
+            market_id = odd.get("market_id") or (market_obj.get("id") if isinstance(market_obj, dict) else None)
+            market_name = (_sm_name(market_obj) or odd.get("market_description") or "").lower()
+            market_type = market_ids.get(int(market_id)) if str(market_id or "").isdigit() else None
+            if market_type is None:
+                if "asian handicap" in market_name: market_type = "asian_handicap"
+                elif "over/under" in market_name or "over under" in market_name: market_type = "over_under"
+                elif "3way" in market_name or "3-way" in market_name or "match winner" in market_name or "result" in market_name: market_type = "european_1x2"
+            if market_type not in {"european_1x2", "over_under", "asian_handicap"}:
+                continue
+            bookmaker = _sm_name(bookmaker_obj) or odd.get("bookmaker_name")
+            bookmaker_id = odd.get("bookmaker_id") or (bookmaker_obj.get("id") if isinstance(bookmaker_obj, dict) else None)
+            label = str(odd.get("label") or odd.get("name") or "").strip().lower()
+            selection = ("home" if label in {"home", "1", "team 1"} else "draw" if label in {"draw", "x"} else "away" if label in {"away", "2", "team 2"} else "over" if "over" in label else "under" if "under" in label else None)
+            price = _sm_number(odd.get("dp3") or odd.get("value"))
+            if not selection or price is None or price <= 1:
+                continue
+            line_raw = odd.get("handicap") if market_type == "asian_handicap" else odd.get("total") if market_type == "over_under" else None
+            line = str(line_raw).strip() if line_raw not in (None, "") else ""
+            key = (str(bookmaker or ""), market_type, line)
+            bucket = groups.setdefault(key, {"odds": {}, "timestamps": [], "market_id": market_id, "bookmaker_id": bookmaker_id, "market_name": market_name})
+            bucket["odds"][selection] = price
+            stamp = _sm_timestamp(odd.get("latest_bookmaker_update") or odd.get("updated_at") or odd.get("created_at"))
+            if stamp: bucket["timestamps"].append(stamp)
+            raw_market_quotes.append({"bookmaker": bookmaker, "bookmaker_id": bookmaker_id, "market": market_type, "scope": "full_time", "line": line or None, "selection": selection, "odds": price, "captured_at": stamp})
+        odds_quotes = []
+        for (bookmaker, market_type, line), bucket in groups.items():
+            required = {"home", "draw", "away"} if market_type == "european_1x2" else {"over", "under"} if market_type == "over_under" else {"home", "away"}
+            if not bookmaker or not required.issubset(bucket["odds"]):
+                continue
+            captured_at = max(bucket["timestamps"]) if bucket["timestamps"] else None
+            odds_quotes.append({"bookmaker": bookmaker, "market_type": market_type, "handicap_line": line or None, "decimal_odds": bucket["odds"], "captured_at": captured_at, "source_marks_opening": False, "raw": {"market_id": bucket["market_id"], "bookmaker_id": bucket["bookmaker_id"], "market_name": bucket["market_name"], "source_quote_timestamp": captured_at}})
+        venue = _sm_data(fixture.get("venue"))
+        venue = venue if isinstance(venue, dict) else {}
+        referee_items = _sm_data(fixture.get("referees"))
+        referee_items = referee_items if isinstance(referee_items, list) else []
+        referee = {}
+        for item in referee_items:
+            if isinstance(item, dict):
+                type_name = (_sm_name(item.get("type")) or "").lower()
+                referee = _sm_data(item.get("referee")) if "referee" in type_name else referee or item
+                if "referee" in type_name: break
+        referee = referee if isinstance(referee, dict) else {}
+        lineups = _sm_data(fixture.get("lineups"))
+        lineups = lineups if isinstance(lineups, list) else []
+        expected_lineups = _sm_data(fixture.get("expectedLineups"))
+        expected_lineups = expected_lineups if isinstance(expected_lineups, list) else []
+        starting_xi, substitutes, player_positions, shirt_numbers, captains, player_rows, lineup_times = [], [], [], [], [], [], []
+        for entry in lineups:
+            if not isinstance(entry, dict): continue
+            player_obj = _sm_data(entry.get("player"))
+            player_obj = player_obj if isinstance(player_obj, dict) else {}
+            player_name = _sm_name(player_obj) or entry.get("player_name") or entry.get("name")
+            if not player_name: continue
+            type_name = (_sm_name(entry.get("type")) or "").lower()
+            formation_field = entry.get("formation_field") or entry.get("formation_position")
+            is_starting = "start" in type_name or bool(formation_field) or entry.get("is_starting") is True
+            is_substitute = "sub" in type_name or entry.get("is_substitute") is True
+            side = side_by_id.get(str(entry.get("participant_id") or ""))
+            position = _sm_name(entry.get("position")) or entry.get("position_name")
+            shirt = entry.get("jersey_number") or entry.get("shirt_number")
+            player_rows.append({"player_id": player_obj.get("id") or entry.get("player_id"), "name": str(player_name), "team": home if side == "home" else away if side == "away" else None, "side": side, "position": position, "starter": bool(is_starting), "minutes": _sm_number(entry.get("minutes")), "goals": _sm_number(entry.get("goals")), "assists": _sm_number(entry.get("assists")), "shots": _sm_number(entry.get("shots")), "tackles": _sm_number(entry.get("tackles")), "interceptions": _sm_number(entry.get("interceptions")), "clearances": _sm_number(entry.get("clearances")), "blocks": _sm_number(entry.get("blocks")), "saves": _sm_number(entry.get("saves")), "xg": _sm_number(entry.get("xg")), "xa": _sm_number(entry.get("xa")), "rating": _sm_number(entry.get("rating"))})
+            if is_starting: starting_xi.append(str(player_name))
+            elif is_substitute: substitutes.append(str(player_name))
+            if position: player_positions.append({"player": player_name, "position": position})
+            if shirt not in (None, ""): shirt_numbers.append({"player": player_name, "number": shirt})
+            if entry.get("captain") is True or entry.get("is_captain") is True: captains.append(str(player_name))
+            stamp = _sm_timestamp(entry.get("updated_at") or entry.get("created_at"))
+            if stamp: lineup_times.append(stamp)
+        expected_names = []
+        for entry in expected_lineups:
+            player_obj = _sm_data(entry.get("player")) if isinstance(entry, dict) else {}
+            name = _sm_name(player_obj) or (entry.get("name") if isinstance(entry, dict) else None)
+            if name: expected_names.append(str(name))
+        sidelined = _sm_data(fixture.get("sidelined"))
+        sidelined = sidelined if isinstance(sidelined, list) else []
+        absent = []
+        for item in sidelined:
+            if isinstance(item, dict):
+                absent.append({"player": _sm_name(_sm_data(item.get("player"))) or item.get("player_name"), "reason": _sm_name(item.get("type")) or item.get("category"), "status": item.get("description") or item.get("status"), "start_date": item.get("start_date"), "end_date": item.get("end_date")})
+        stats_items = _sm_data(fixture.get("statistics"))
+        stats_items = stats_items if isinstance(stats_items, list) else []
+        stat_map = {"ball possession": "possession", "possession": "possession", "total shots": "shots", "shots": "shots", "shots on target": "shots_on_target", "passes": "passes", "passes accuracy": "pass_completion_rate", "pass accuracy": "pass_completion_rate", "fouls": "fouls", "corners": "corners", "offsides": "offsides", "yellow cards": "yellow_cards", "red cards": "red_cards", "expected goals": "xg", "xg": "xg"}
+        team_stats = {}
+        for stat in stats_items:
+            if not isinstance(stat, dict): continue
+            field = stat_map.get((_sm_name(stat.get("type")) or stat.get("type_name") or "").lower())
+            side = side_by_id.get(str(stat.get("participant_id") or ""))
+            value = _sm_number(stat.get("data") or stat.get("value"))
+            if field and side and value is not None: team_stats.setdefault(field, {})[side] = value
+        events = _sm_data(fixture.get("events"))
+        events = events if isinstance(events, list) else []
+        event_rows = []
+        for index, event in enumerate(events):
+            if not isinstance(event, dict): continue
+            player = _sm_data(event.get("player"))
+            related = _sm_data(event.get("related_player"))
+            minute = event.get("minute") or event.get("sort_order")
+            try: minute = int(minute) if minute is not None else None
+            except (TypeError, ValueError): minute = None
+            event_rows.append({"minute": minute, "extra_minute": event.get("extra_minute"), "scorer": _sm_name(player), "player": _sm_name(player), "assist": _sm_name(related), "side": side_by_id.get(str(event.get("participant_id") or "")), "type": _sm_name(event.get("type")) or event.get("type_name") or event.get("info") or "event", "event_sequence": index + 1, "result": event.get("result")})
+        coordinates = _sm_data(fixture.get("ballCoordinates"))
+        coordinates = coordinates if isinstance(coordinates, list) else []
+        shot_map = []
+        for point in coordinates:
+            if not isinstance(point, dict): continue
+            type_name = (_sm_name(point.get("type")) or point.get("type_name") or "").lower()
+            if type_name and "shot" not in type_name: continue
+            x, y = _sm_number(point.get("x")), _sm_number(point.get("y"))
+            if x is not None and y is not None:
+                shot_map.append({"x": x, "y": y, "shot_location": {"x": x, "y": y}, "goal_location": point.get("goal_location"), "shot_foot_or_head": point.get("body_part"), "shot_scored": point.get("is_goal"), "shot_blocked": point.get("is_blocked"), "shot_zone": point.get("zone"), "shot_xg": _sm_number(point.get("xg") or point.get("probability")), "shot_assist_player": _sm_name(_sm_data(point.get("related_player")))})
+        score_items = _sm_data(fixture.get("scores"))
+        score_items = score_items if isinstance(score_items, list) else []
+        scores = {}
+        for score in score_items:
+            if not isinstance(score, dict): continue
+            side = side_by_id.get(str(score.get("participant_id") or ""))
+            score_type = (_sm_name(score.get("description")) or _sm_name(score.get("type")) or "").lower()
+            score_obj = score.get("score") if isinstance(score.get("score"), dict) else {}
+            value = score_obj.get("goals") if score_obj else score.get("goals")
+            try: value = int(value) if value is not None else None
+            except (TypeError, ValueError): value = None
+            if side and value is not None: scores.setdefault("half" if "half" in score_type or "1st" in score_type or "ht" in score_type else "full", {})[side] = value
+        result_label = {}
+        if {"home", "away"}.issubset(scores.get("full", {})): result_label.update({"home_score": scores["full"]["home"], "away_score": scores["full"]["away"]})
+        if {"home", "away"}.issubset(scores.get("half", {})): result_label.update({"half_home_score": scores["half"]["home"], "half_away_score": scores["half"]["away"]})
+        state_name = (_sm_name(fixture.get("state")) or "").lower()
+        if kickoff_dt > now: match_status = "scheduled"
+        elif any(x in state_name for x in ("finished", "full time", "ft")) or {"home_score", "away_score"}.issubset(result_label): match_status = "finished"
+        elif any(x in state_name for x in ("live", "half time", "in play")): match_status = "in_progress"
+        else: match_status = "unknown"
+        has_player_stats = any(any(player.get(k) is not None for k in ("minutes", "goals", "assists", "shots", "tackles", "interceptions", "clearances", "blocks", "saves", "xg", "xa", "rating")) for player in player_rows)
+        row = {
+            "source_record_id": f"sportmonks:{fixture.get('id')}", "match_id": f"sportmonks:{fixture.get('id')}",
+            "sportmonks_fixture_id": fixture.get("id"), "competition": source_config.get("league_name") or league_key,
+            "competition_category": "adult_men_first_team", "is_adult_competition": True,
+            "home_team": home, "away_team": away, "match_date": match_date, "kickoff_utc": kickoff, "match_status": match_status,
+            "result_label": result_label, "postmatch_team_stats": team_stats,
+            "postmatch_player_stats": player_rows if has_player_stats and match_status == "finished" else [],
+            "goal_events": event_rows, "event_timeline": event_rows, "shot_map": shot_map,
+            "venue_name": venue.get("name"), "venue_city": venue.get("city_name") or venue.get("city"),
+            "venue_country": _sm_name(venue.get("country")) or venue.get("country_name"), "venue_capacity": venue.get("capacity"),
+            "referee_id": str(referee.get("id")) if referee.get("id") is not None else None,
+            "referee_name": _sm_name(referee), "referee_country": _sm_name(referee.get("country")),
+            "lineup_confirmed": len(starting_xi) >= 11 if lineups else None,
+            "lineup_published_at": max(lineup_times) if lineup_times else None,
+            "formation": _sm_name(_sm_data(fixture.get("formations"))) or fixture.get("formation"),
+            "starting_xi": starting_xi if len(starting_xi) >= 11 else None, "substitutes": substitutes or None,
+            "player_positions": player_positions or None, "shirt_numbers": shirt_numbers or None, "captain": captains or None,
+            "absent_players": absent or None, "injury_suspension_list": absent or None,
+            "expected_starting_xi": expected_names or None,
+            "odds_update_utc": max((q.get("captured_at") for q in odds_quotes if q.get("captured_at")), default=None),
+            "_odds_quotes": odds_quotes, "_market_quotes": raw_market_quotes,
+            "_data_categories": list(source_config.get("data_categories") or []),
+            "_provider_fields": sorted(str(key) for key in fixture.keys()),
+            "feature_scope": "source_verified_match_details_and_pre_match_odds",
+        }
+        output.append({key: value for key, value in row.items() if value not in (None, "", [], {})})
+    return output
+
 def parse_source_payload(payload: bytes, content_type: str, fmt: str,
                          field_map: dict[str, str] | None = None,
                          source_config: dict[str, Any] | None = None,
@@ -828,6 +1063,8 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
     else:
         raise SourceConfigError(f"unsupported format: {fmt}")
     record_kind = source_config.get("record_kind")
+    if record_kind == "sportmonks_fixture_odds":
+        return _parse_sportmonks_fixture_records(records, source_config, league_key)
     if record_kind in {"results_stats", "goal_events", "player_box_scores", "odds_fixture_index", "odds_1x2", "odds_markets"}:
         return _parse_open_matchday_records(records, source_config, league_key)
     normalized = []
