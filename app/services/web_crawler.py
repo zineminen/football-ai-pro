@@ -1159,10 +1159,19 @@ async def collect_registered_sources(
                     search_name = quote(str(source.get("league_name") or LEAGUES[key]["name"]))
                     search_url = f"https://api.sportmonks.com/v3/football/leagues/search/{search_name}?include=country&per_page=50"
                     if not _safe_url(search_url):
-                        raise ValueError("unsafe SportMonks league lookup URL")
-                    search_response = await client.get(search_url, headers=request_headers)
-                    search_response.raise_for_status()
-                    search_payload = search_response.json()
+                        result.update({"status": "unsafe_url", "reason": "unsafe_SportMonks_league_lookup_URL"})
+                        _record_source_state(key, name, status="unsafe_url", error=result["reason"], attempted_at=now_utc)
+                        source_results.append(result)
+                        continue
+                    try:
+                        search_response = await client.get(search_url, headers=request_headers)
+                        search_response.raise_for_status()
+                        search_payload = search_response.json()
+                    except (httpx.HTTPError, ValueError) as exc:
+                        result.update({"status": "league_lookup_error", "reason": type(exc).__name__})
+                        _record_source_state(key, name, status="league_lookup_error", error=result["reason"], attempted_at=now_utc)
+                        source_results.append(result)
+                        continue
                     league_rows = search_payload.get("data", []) if isinstance(search_payload, dict) else []
                     aliases = {_identity_team(value) for value in (source.get("league_aliases") or [source.get("league_name")]) if value}
                     country_target = _identity_team(source.get("country_name") or "")
