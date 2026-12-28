@@ -290,6 +290,97 @@ def _extract_odds_quotes(record: dict[str, Any], source_config: dict[str, Any]) 
     return output
 
 
+def _parse_oddshistory_html(payload: bytes, source_config: dict[str, Any],
+                            league_key: str | None) -> list[dict[str, Any]]:
+    """Parse Odds History public upcoming-fixture table; keep opening and live prices distinct."""
+    if not league_key:
+        return []
+    parser = _TableParser()
+    parser.feed(payload.decode("utf-8", errors="replace"))
+    tz = ZoneInfo(source_config.get("timezone", "UTC"))
+    now = datetime.now(timezone.utc)
+    month_numbers = {name: i for i, name in enumerate(
+        ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)}
+    output: list[dict[str, Any]] = []
+    for cells in parser.rows:
+        if len(cells) < 5:
+            continue
+        kickoff_text = str(cells[0]).strip()
+        match_text = str(cells[1]).strip()
+        date_match = re.search(
+            r"(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\\s+)?(\\d{1,2})\\s+([A-Z][a-z]{2})\\s+(\\d{1,2}):(\\d{2})",
+            kickoff_text,
+        )
+        if not date_match or " v " not in match_text:
+            continue
+        day, month_name, hour, minute = date_match.groups()
+        month = month_numbers.get(month_name)
+        if not month:
+            continue
+        local_now = now.astimezone(tz)
+        year = local_now.year
+        try:
+            local_kickoff = datetime(year, month, int(day), int(hour), int(minute), tzinfo=tz)
+            if local_kickoff < local_now - timedelta(days=180):
+                local_kickoff = local_kickoff.replace(year=year + 1)
+            elif local_kickoff > local_now + timedelta(days=180):
+                local_kickoff = local_kickoff.replace(year=year - 1)
+        except ValueError:
+            continue
+        teams = re.split(r"\\s+v\\s+", match_text, maxsplit=1, flags=re.I)
+        if len(teams) != 2:
+            continue
+        home, away = (part.strip() for part in teams)
+        if not home or not away:
+            continue
+        captured_at = now.isoformat()
+        quotes: list[dict[str, Any]] = []
+
+        # Each market cell presents opening values -> latest observed values.
+        ah_parts = re.split(r"→|->", str(cells[2]))
+        ah_values = []
+        for part in ah_parts[:2]:
+            found = re.search(r"([+-]?\\d+(?:\\.\\d+)?)\\s+(\\d+(?:\\.\\d+)?)\\s*/\\s*(\\d+(?:\\.\\d+)?)", part)
+            ah_values.append(found.groups() if found else None)
+        if len(ah_values) == 2 and all(ah_values):
+            for idx, (line, home_price, away_price) in enumerate(ah_values):
+                quotes.append({
+                    "bookmaker": "Pinnacle", "market_type": "asian_handicap",
+                    "handicap_line": line, "decimal_odds": {"home": home_price, "away": away_price},
+                    "captured_at": captured_at, "source_marks_opening": idx == 0,
+                    "raw": {"market_cell": cells[2], "price_role": "opening" if idx == 0 else "current"},
+                })
+
+        # The 1X2 cell likewise contains opening H/D/A followed by latest H/D/A.
+        euro_parts = re.split(r"→|->", str(cells[4]))
+        euro_values = [re.findall(r"\\d+(?:\\.\\d+)?", part)[:3] for part in euro_parts[:2]]
+        if len(euro_values) == 2 and all(len(values) == 3 for values in euro_values):
+            for idx, values in enumerate(euro_values):
+                quotes.append({
+                    "bookmaker": "Pinnacle", "market_type": "european_1x2",
+                    "handicap_line": None,
+                    "decimal_odds": {"home": values[0], "draw": values[1], "away": values[2]},
+                    "captured_at": captured_at, "source_marks_opening": idx == 0,
+                    "raw": {"market_cell": cells[4], "price_role": "opening" if idx == 0 else "current"},
+                })
+        if not quotes:
+            continue
+        kickoff_utc = local_kickoff.astimezone(timezone.utc).isoformat()
+        match_date = local_kickoff.date().isoformat()
+        output.append({
+            "source_record_id": f"oddshistory:{league_key}:{match_date}:{home}:{away}",
+            "match_id": f"oddshistory:{league_key}:{match_date}:{home}:{away}",
+            "competition": league_key, "match_date": match_date,
+            "home_team": home, "away_team": away, "kickoff_utc": kickoff_utc,
+            "match_status": "scheduled", "is_adult_competition": True,
+            "competition_category": "adult_men_first_team",
+            "timezone": source_config.get("timezone", "UTC"),
+            "_odds_quotes": quotes,
+            "_data_categories": ["14_odds", "15_market_movement"],
+            "_provider_fields": ["kickoff", "match", "asian_handicap", "over_under", "european_1x2"],
+        })
+    return output
+
 def parse_source_payload(payload: bytes, content_type: str, fmt: str,
                          field_map: dict[str, str] | None = None,
                          source_config: dict[str, Any] | None = None,
