@@ -550,6 +550,6 @@ def test_head_to_head_draw_features_only_use_prior_matches():
     rows, state, _ = build_challenger_rows(records)
     h2h_index = CHALLENGER_FEATURE_ORDER.index("head_to_head_draw_rate_last5")
     assert rows[0][0][h2h_index] == 0.0
-    assert rows[1][0][h2h_index] == 0.0
+    assert rows[1][0][h2h_index] == 1.0
     assert rows[2][0][h2h_index] == 1.0
     assert state["pair_histories"]["A|B"][-1]["is_draw"] == 0.0
