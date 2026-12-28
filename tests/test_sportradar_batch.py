@@ -1097,3 +1097,34 @@ def test_backfill_uses_latest_revision_per_event_and_does_not_repeat_old_uncheck
 
     assert result["status"] == "summary_fetch_failed"
     assert result["event_id"] == "sr:sport_event:next"
+
+
+
+def test_schedule_history_evidence_preserves_exact_competition_id_for_adult_gate():
+    import app.providers.sportradar_batch as automatic
+
+    payload = automatic._schedule_evidence_payload(
+        {"generated_at": "2026-12-28T08:00:00Z"},
+        {
+            "sport_event_id": "sr:sport_event:123",
+            "start_time": "2026-12-27T15:00:00Z",
+            "competition_id": "sr:competition:17",
+            "competition": "Premier League",
+            "competition_gender": "men",
+            "competitors": [
+                {"id": "sr:competitor:1", "name": "Home", "qualifier": "home"},
+                {"id": "sr:competitor:2", "name": "Away", "qualifier": "away"},
+            ],
+            "status": "closed",
+            "home_score": 2,
+            "away_score": 1,
+            "period_scores": [],
+        },
+    )
+
+    event = payload["sport_event"]
+    assert event["sport_event_context"]["competition"]["id"] == "sr:competition:17"
+    assert event["sport_event_context"]["competition"]["gender"] == "men"
+    normalized = automatic.normalize_sportradar_summary("EPL", payload)
+    assert normalized["status"] == "accepted"
+    assert normalized["record"]["source_competition_id"] == "sr:competition:17"
