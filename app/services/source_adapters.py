@@ -1117,7 +1117,7 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
             scores.setdefault(score_group, {})[side] = value
         state_name = (_sm_name(fixture.get("state")) or "").lower()
         finished_state = any(token in state_name for token in ("finished", "full time", "ft", "aet", "after extra time", "after penalties"))
-        live_state = any(token in state_name for token in ("live", "half time", "in play", "1h", "2h", "ht", "extra time", "pen"))
+        live_state = any(token in state_name for token in ("live", "half time", "in play", "1h", "2h", "ht", "et", "extra time", "pen"))
         if finished_state:
             match_status = "finished"
         elif live_state:
