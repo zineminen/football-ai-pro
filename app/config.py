@@ -9,6 +9,8 @@ class Settings(BaseSettings):
     sportradar_odds_api_key: str | None = Field(default=None, repr=False)
     sportradar_extended_api_key: str | None = Field(default=None, repr=False)
     sportradar_test_token: str | None = Field(default=None, repr=False)
+    # Dedicated internal token used by GitHub Actions upcoming-fixture refresh.
+    fap_collection_token: str | None = Field(default=None, repr=False)
     # Must match the access level enabled for this API key in Sportradar.
     sportradar_access_level: str = "trial"
     sportradar_language: str = "en"
