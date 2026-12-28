@@ -383,3 +383,28 @@ def test_training_excludes_youth_and_noncanonical_datasets_even_when_league_key_
     assert result["sample_count"] == 120
     assert result["metrics"]["expanded_feature_challenger"]["validation_matches"] <= 120
     db.close()
+
+
+
+def test_unactivated_primeira_liga_cannot_train_or_fall_back_to_another_league_model():
+    db = make_db()
+    add_history(db)
+
+    # A valid EPL artifact must not authorize or supply a Primeira Liga forecast.
+    epl_result = train_league_model(db, "EPL")
+    assert epl_result["status"] == "trained"
+
+    portugal_training = train_league_model(db, "PRIMEIRA_LIGA")
+    assert portugal_training["status"] == "league_activation_blocked"
+    assert portugal_training["model_created"] is False
+
+    portugal_prediction = predict_from_league_model(
+        db, "PRIMEIRA_LIGA", "team-1", "team-2"
+    )
+    assert portugal_prediction["status"] == "blocked"
+    assert portugal_prediction["league_key"] == "PRIMEIRA_LIGA"
+    assert portugal_prediction["recommendation_eligible"] is False
+    assert "cross-league model fallback is prohibited" in portugal_prediction["reason"]
+
+    assert get_league_model_status(db, "PRIMEIRA_LIGA")["model_ready"] is False
+    db.close()
