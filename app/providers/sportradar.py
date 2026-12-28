@@ -371,6 +371,75 @@ class SportradarClient:
             "data": payload,
         }
 
+    async def fetch_prematch_competitions(self, sport_id: str = "sr:sport:1") -> dict[str, Any]:
+        """Read Odds Comparison competition coverage flags before event-market polling.
+
+        The provider's markets flag is the authoritative package-level indicator
+        for whether a competition is offered by this key. It does not guarantee
+        that every individual event has a market board.
+        """
+        if (
+            not isinstance(sport_id, str)
+            or not sport_id.startswith("sr:sport:")
+            or not sport_id.removeprefix("sr:sport:").isdigit()
+        ):
+            raise ValueError("Invalid Sportradar sport ID.")
+        api_key = getattr(settings, "sportradar_odds_api_key", None) or self._api_key
+        if not api_key or not api_key.strip():
+            raise ProviderNotConfigured("SPORTRADAR_ODDS_API_KEY or SPORTRADAR_API_KEY is not configured.")
+        endpoint = f"sports/{sport_id}/competitions"
+        self._reserve_quota(f"oddscomparison-prematch/{endpoint}")
+        url = f"https://api.sportradar.com/oddscomparison-prematch/{self.access_level}/v2/en/{endpoint}.json"
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(self.timeout_seconds, connect=min(5.0, self.timeout_seconds)),
+                transport=self._transport,
+                follow_redirects=False,
+            ) as client:
+                response = await client.get(url, headers={"accept": "application/json", "x-api-key": api_key.strip()})
+        except httpx.TimeoutException:
+            raise SportradarAPIError("timeout", "Sportradar Odds Comparison coverage request timed out.") from None
+        except httpx.RequestError:
+            raise SportradarAPIError("network", "Could not reach Sportradar Odds Comparison coverage API.") from None
+        status = response.status_code
+        if status in {401, 403}:
+            raise SportradarAPIError("authentication_or_entitlement", "Odds Comparison rejected the key or this product is not enabled.", status)
+        if status == 404:
+            raise SportradarAPIError("endpoint", "Odds Comparison competition coverage endpoint was not found.", status)
+        if status == 429:
+            raise SportradarAPIError("rate_limit", "Odds Comparison request quota/rate limit reached.", status)
+        if status >= 500:
+            raise SportradarAPIError("upstream", "Odds Comparison service returned a server error.", status)
+        if status < 200 or status >= 300:
+            raise SportradarAPIError("http", f"Odds Comparison returned HTTP {status}.", status)
+        try:
+            payload = response.json()
+        except ValueError:
+            raise SportradarAPIError("invalid_json", "Odds Comparison coverage feed returned invalid JSON.", status) from None
+        if not isinstance(payload, dict) or not isinstance(payload.get("competitions"), list):
+            raise SportradarAPIError("schema", "Odds Comparison coverage response did not contain a competitions list.", status)
+        competitions = []
+        for item in payload["competitions"]:
+            if not isinstance(item, dict):
+                continue
+            category = item.get("category") if isinstance(item.get("category"), dict) else {}
+            competitions.append({
+                "id": item.get("id"),
+                "name": item.get("name"),
+                "gender": item.get("gender"),
+                "country_code": category.get("country_code"),
+                "markets": item.get("markets"),
+            })
+        return {
+            "status": "accessible",
+            "provider": "sportradar_odds_comparison",
+            "sport_id": sport_id,
+            "generated_at": payload.get("generated_at"),
+            "competition_count": len(competitions),
+            "competitions": competitions,
+            "coverage_semantics": "markets=true means competition-level prematch package coverage; individual events may still have no markets",
+        }
+
     async def fetch_prematch_odds(self, sport_event_id: str) -> dict[str, Any]:
         """Read Odds Comparison Prematch v2; this product may be unlicensed on a Soccer key."""
         if not isinstance(sport_event_id, str) or not sport_event_id.startswith("sr:sport_event:") or not sport_event_id.removeprefix("sr:sport_event:").isdigit():
