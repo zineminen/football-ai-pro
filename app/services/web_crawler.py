@@ -23,6 +23,7 @@ from sqlalchemy import DateTime, Integer, JSON, String, Text, select
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.config import settings
+from app.providers.api_football import ApiFootballClient, ApiFootballAPIError
 from app.database import Base, SessionLocal
 from app.leagues import LEAGUES
 from app.models import utcnow
@@ -280,6 +281,84 @@ def review_quarantine_record(
                 "note": "Review status recorded. Explicit, separately validated import is still required; no model dataset was modified."}
 
 
+
+async def _collect_api_football_source(league_key: str, source: dict[str, Any], dry_run: bool) -> dict[str, Any]:
+    """Resolve provider league identity and stage fixtures only after coverage checks."""
+    from datetime import date, timedelta
+    aliases = {
+        "EPL": {"premier league"}, "EFL_CHAMPIONSHIP": {"championship", "efl championship"},
+        "LALIGA": {"la liga"}, "SERIE_A": {"serie a"}, "BUNDESLIGA": {"bundesliga"},
+        "LIGUE_1": {"ligue 1"}, "J_LEAGUE": {"j1 league"},
+        "A_LEAGUE_MEN": {"a-league", "a-league men"},
+    }
+    result = {"source": "API-Football", "provider": "api_football", "status": "failed", "rows_seen": 0, "stored": 0}
+    try:
+        client = ApiFootballClient()
+        payload = await client._get_json("leagues", {"search": source["league_name"]})
+        matches = []
+        for item in payload.get("response") or []:
+            league, country = item.get("league") or {}, item.get("country") or {}
+            name = str(league.get("name") or "").strip().casefold()
+            nation = str(country.get("name") or "").strip().casefold()
+            if name in aliases[league_key] and nation == source["country"].casefold() and str(league.get("type") or "").casefold() == "league":
+                matches.append(item)
+        if len(matches) != 1:
+            result.update({"status": "coverage_unverified", "reason": "exact_league_identity_not_unique", "identity_matches": len(matches)})
+            return result
+        league_id = (matches[0].get("league") or {}).get("id")
+        if not isinstance(league_id, int):
+            result["reason"] = "provider_league_id_missing"
+            return result
+        season = date.today().year
+        coverage = await client.fetch_league_coverage(league_id, season)
+        if coverage.get("status") != "available" or str(coverage.get("league_name") or "").strip().casefold() not in aliases[league_key]:
+            result.update({"status": "coverage_unavailable", "reason": "current_season_coverage_not_verified"})
+            return result
+        today = date.today()
+        fixtures = await client.fetch_fixtures(league_id, season, today.isoformat(), (today + timedelta(days=14)).isoformat())
+        records = fixtures.get("response") or []
+        result["rows_seen"] = len(records)
+        inserted = 0
+        with SessionLocal() as db:
+            for item in records:
+                fixture, teams, league_data = item.get("fixture") or {}, item.get("teams") or {}, item.get("league") or {}
+                home, away = teams.get("home") or {}, teams.get("away") or {}
+                comp, nation = str(league_data.get("name") or ""), str(league_data.get("country") or "")
+                fixture_id = fixture.get("id")
+                status_short = str((fixture.get("status") or {}).get("short") or "")
+                row = {
+                    "source_record_id": str(fixture_id) if fixture_id is not None else None,
+                    "competition": comp, "home_team": home.get("name"), "away_team": away.get("name"),
+                    "kickoff_utc": fixture.get("date"),
+                    "match_status": "scheduled" if status_short in {"NS", "TBD"} else status_short,
+                    "is_adult_competition": comp.strip().casefold() in aliases[league_key] and nation.strip().casefold() == source["country"].casefold() and str(league_data.get("type") or "League").casefold() == "league" and not YOUTH_MARKERS.search(comp + " " + str(home.get("name") or "") + " " + str(away.get("name") or "")),
+                    "provider_fixture_id": fixture_id, "provider_league_id": league_id, "season": season,
+                    "provider": "api_football", "data_timestamp": datetime.now(timezone.utc).isoformat(),
+                }
+                score, reasons = validate_record(league_key, row, "https://v3.football.api-sports.io/fixtures", "API-Football")
+                if not row["source_record_id"]:
+                    reasons.append("missing_source_record_id")
+                duplicate = db.scalar(select(CrawlerRecord).where(CrawlerRecord.league_key == league_key, CrawlerRecord.source_record_id == str(row.get("source_record_id") or "")))
+                if duplicate:
+                    continue
+                db.add(CrawlerRecord(league_key=league_key, source_name="API-Football", source_url="https://v3.football.api-sports.io/fixtures", source_record_id=str(row.get("source_record_id") or "missing"), status="quarantined" if not reasons else "rejected", quality_score=score, reasons=reasons, payload=row))
+                inserted += 1
+            if dry_run:
+                db.rollback()
+            else:
+                db.commit()
+        result.update({"status": "parsed", "stored": inserted, "dry_run": dry_run, "league_id": league_id, "season": season})
+        return result
+    except ApiFootballAPIError as exc:
+        result.update({"status": "provider_error", "reason": exc.category})
+        if exc.status_code:
+            result["http_status"] = exc.status_code
+        return result
+    except Exception as exc:
+        result.update({"status": "failed", "reason": type(exc).__name__})
+        return result
+
+
 # Multi-source collection route. Sources are explicit per-league registrations, not
 # discovered from arbitrary pages. Each source fails independently.
 from app.services.source_adapters import load_source_registry, parse_source_payload, SourceConfigError
@@ -296,8 +375,10 @@ def list_registered_sources(x_collection_token: str | None = Header(default=None
         "registered_leagues": sorted(registry),
         "source_count": sum(len(items) for items in registry.values()),
         "sources": [
-            {"league_key": league, "name": source["name"], "format": source["format"],
-             "url": source["url"]}
+            {"league_key": league, "name": source["name"],
+             "provider": source.get("provider", "public_feed"),
+             "status": source.get("status", "registered"),
+             "format": source.get("format"), "url": source.get("url")}
             for league, items in registry.items() for source in items
         ],
         "note": "Only explicitly registered public HTTPS sources are fetched. Empty registry means no registered multi-source feeds."
@@ -328,6 +409,12 @@ async def collect_registered_sources(
     async with httpx.AsyncClient(timeout=25, follow_redirects=False,
                                  headers={"User-Agent": "FootballAIPro-DataCollector/2.0"}) as client:
         for source in sources:
+            if source.get("provider") == "api_football":
+                result = await _collect_api_football_source(key, source, dry_run)
+                source_results.append(result)
+                total_seen += result.get("rows_seen", 0)
+                total_stored += result.get("stored", 0)
+                continue
             name, url, fmt = source["name"], source["url"], source["format"]
             result = {"source": name, "format": fmt, "url": url, "status": "failed",
                       "rows_seen": 0, "stored": 0}
