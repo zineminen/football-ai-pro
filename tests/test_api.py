@@ -399,3 +399,17 @@ def test_retrain_all_status_does_not_count_unvalidated_models_as_quality_ready(m
     assert body["quality_ready_leagues"] == 8
     assert body["market_quality_ready_leagues"] == 8
     assert body["status"] == "partial"
+
+
+def test_only_public_efl_history_import_router_is_mounted():
+    public_path = "/v1/history/public-import/efl-championship"
+    routes = [route for route in app.routes if getattr(route, "path", None) == public_path]
+    post_routes = [route for route in routes if "POST" in (getattr(route, "methods", set()) or set())]
+    get_routes = [route for route in routes if "GET" in (getattr(route, "methods", set()) or set())]
+    assert len(post_routes) == 1
+    assert len(get_routes) == 1
+    assert post_routes[0].endpoint.__module__ == "app.services.public_efl_import"
+    assert not any(
+        getattr(route, "path", "").startswith("/v1/history/import/")
+        for route in app.routes
+    )
