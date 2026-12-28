@@ -275,3 +275,92 @@ async def match_lineups_check(sport_event_id: str):
         raise HTTPException(status_code=503, detail={"status": "not_configured"}) from None
     except SportradarAPIError as exc:
         _raise_provider_error(exc)
+
+
+@router.get("/v1/providers/sportradar/competition-catalog-audit")
+async def competition_catalog_audit():
+    """Discover exact adult men's competition IDs for all nine target leagues; never guess IDs."""
+    _check_access()
+    _take_cooldown()
+    client = SportradarClient()
+    try:
+        competitions = await client.fetch_competitions()
+        return {
+            "status": "accessible",
+            "provider": "sportradar",
+            "access_level": client.access_level,
+            **client.summarize_target_competitions(competitions),
+            "catalog_generated_at": None,
+            "next_step": "Use exact returned competition IDs with the season coverage audit; no ID is inferred from a league name.",
+        }
+    except ProviderNotConfigured:
+        raise HTTPException(status_code=503, detail={"status": "not_configured"}) from None
+    except SportradarAPIError as exc:
+        _raise_provider_error(exc)
+
+
+@router.get("/v1/providers/sportradar/competition-season-coverage/{competition_id}")
+async def competition_season_coverage(competition_id: str):
+    """Inspect latest available season and its declared coverage for an exact catalog ID."""
+    _check_access()
+    if not _valid_urn(competition_id, "sr:competition"):
+        raise HTTPException(status_code=400, detail={"status": "invalid_competition_id"})
+    _take_cooldown()
+    client = SportradarClient()
+    try:
+        seasons_payload = await client.fetch_competition_seasons(competition_id)
+        seasons = seasons_payload.get("seasons") or []
+        if not seasons:
+            return {
+                "status": "no_seasons",
+                "provider": "sportradar",
+                "competition_id": competition_id,
+                "season_count": 0,
+                "coverage": None,
+            }
+        latest = sorted(
+            seasons,
+            key=lambda row: str(row.get("start_date") or row.get("year") or ""),
+            reverse=True,
+        )[0]
+        season_id = latest.get("id")
+        if not _valid_urn(season_id or "", "sr:season"):
+            raise SportradarAPIError("schema", "Latest season did not contain a valid season ID.", 200)
+        info = await client._get_json(f"seasons/{season_id}/info")
+        season = info.get("season") if isinstance(info.get("season"), dict) else {}
+        coverage = info.get("coverage") or season.get("coverage")
+        return {
+            "status": "accessible",
+            "provider": "sportradar",
+            "access_level": client.access_level,
+            "competition_id": competition_id,
+            "season_count": len(seasons),
+            "latest_season": latest,
+            "season_info_generated_at": info.get("generated_at"),
+            "coverage": coverage,
+            "coverage_present": coverage is not None,
+            "coverage_interpretation": "Season-level declared coverage only. Event-level summary, lineups and timelines must still be checked per match.",
+        }
+    except ProviderNotConfigured:
+        raise HTTPException(status_code=503, detail={"status": "not_configured"}) from None
+    except SportradarAPIError as exc:
+        _raise_provider_error(exc)
+
+
+@router.get("/v1/providers/sportradar/odds-competition-catalog-audit")
+async def odds_competition_catalog_audit():
+    """Check Odds Comparison Prematch competition flags without assuming Soccer-key entitlement."""
+    _check_access()
+    _take_cooldown()
+    client = SportradarClient()
+    try:
+        result = await client.fetch_prematch_competitions("sr:sport:1")
+        return {
+            **result,
+            "validation_scope": "Odds Comparison Prematch competition catalog only; markets=true does not guarantee opening odds for every event.",
+            "opening_odds_policy": "Capture the earliest timestamped quote observed before kickoff and retain all subsequent snapshots; do not label a first-seen quote as bookmaker opening price unless provider metadata confirms it.",
+        }
+    except ProviderNotConfigured:
+        raise HTTPException(status_code=503, detail={"status": "not_configured"}) from None
+    except SportradarAPIError as exc:
+        _raise_provider_error(exc)
