@@ -49,4 +49,3 @@ def test_finished_scores_are_isolated_as_result_labels():
     assert rows[0]["feature_scope"] == "outcome_label_only"
     assert "home_shots" not in rows[0]
     assert "home_corners" not in rows[0]
-}
