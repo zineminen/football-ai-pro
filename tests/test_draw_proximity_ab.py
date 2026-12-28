@@ -9,6 +9,7 @@ def test_summarize_uses_match_weighted_fold_metrics_and_draw_diagnostics():
                 "validation_class_counts": {"home_win": 4, "draw": 3, "away_win": 3},
                 "predicted_class_counts": {"home_win": 6, "draw": 2, "away_win": 2},
                 "class_recall": {"draw": 0.333333},
+                "draw_probability_calibration_bins": [{"lower_bound": 0.2, "upper_bound": 0.3, "matches": 10, "mean_predicted_draw_probability": 0.25, "observed_draw_rate": 0.3}],
                 "nested_draw_calibration": {
                     "status": "evaluated", "draw_logit_bias": 0.2,
                     "raw_brier_score": 0.62, "adjusted_brier_score": 0.59,
@@ -66,6 +67,7 @@ def test_summarize_uses_match_weighted_fold_metrics_and_draw_diagnostics():
     assert first_fold["validation_class_counts"]["draw"] == 3
     assert first_fold["predicted_class_counts"]["draw"] == 2
     assert first_fold["class_recall"]["draw"] == 0.333333
+    assert first_fold["draw_probability_calibration_bins"][0]["mean_predicted_draw_probability"] == 0.25
     assert first_fold["nested_draw_calibration"]["draw_logit_bias"] == 0.2
     assert first_fold["nested_draw_calibration"]["adjusted_brier_score"] == 0.59
     assert summary["fold_details"][1]["nested_draw_calibration"]["status"] == "insufficient_inner_chronological_holdout"
