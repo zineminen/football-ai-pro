@@ -406,8 +406,13 @@ def test_only_public_efl_history_import_router_is_mounted():
     routes = [route for route in app.routes if getattr(route, "path", None) == public_path]
     post_routes = [route for route in routes if "POST" in (getattr(route, "methods", set()) or set())]
     get_routes = [route for route in routes if "GET" in (getattr(route, "methods", set()) or set())]
-    assert len(post_routes) == 1
-    assert len(get_routes) == 1
+    import app.main as main
+    debug = {
+        "app_routes": [(getattr(route, "path", None), getattr(route, "methods", None)) for route in app.routes],
+        "public_router_routes": [(getattr(route, "path", None), getattr(route, "methods", None)) for route in main.public_efl_import_router.routes],
+    }
+    assert len(post_routes) == 1, debug
+    assert len(get_routes) == 1, debug
     assert post_routes[0].endpoint.__module__ == "app.services.public_efl_import"
     assert not any(
         getattr(route, "path", "").startswith("/v1/history/import/")
