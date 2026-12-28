@@ -129,3 +129,44 @@ def test_espn_scoreboard_parser_does_not_treat_scheduled_zeroes_as_final_scores(
     assert rows[0]["match_status"] == "scheduled"
     assert rows[0]["result_label"]["home_score"] is None
     assert rows[0]["kickoff_utc"] == "2026-12-29T19:30:00+00:00"
+
+
+def test_openfootball_world_text_feed_parses_historical_date_only_rows():
+    from app.services.source_adapters import parse_source_payload
+
+    payload = (
+        b"= Australia | A-League 2024/25\\n"
+        b"  Fri Oct 18 2024\\n"
+        b"    19:35  Central Coast Mariners  v Melbourne Victory        0-0\\n"
+        b"  Sat Oct 19\\n"
+        b"           Auckland FC             v Brisbane Roar            2-0 (1-0)\\n"
+    )
+    rows = parse_source_payload(payload, "text/plain", "footballtxt",
+                                source_config={"timezone":"Australia/Sydney",
+                                               "competition_scope":"adult_men_first_team",
+                                               "historical_only":True,"season_code":"2024-25"},
+                                league_key="A_LEAGUE_MEN")
+    assert len(rows) == 2
+    assert rows[0]["home_team"] == "Central Coast Mariners"
+    assert rows[0]["result_label"]["home_score"] == 0
+    assert rows[1]["match_date"] == "2024-10-19"
+    assert rows[1]["historical_only"] is True
+    assert rows[1]["kickoff_utc"] is None if "kickoff_utc" in rows[1] else True
+    assert rows[1]["source_record_id"].startswith("A_LEAGUE_MEN:2024-25:")
+
+
+def test_japan_historical_csv_accepts_date_without_invented_kickoff():
+    from app.services.source_adapters import parse_source_payload
+
+    payload = b"Season,Date,Home,Away,HG,AG,Res\\n2026,21/12/26,Tokyo FC,Osaka FC,2,1,H\\n"
+    rows = parse_source_payload(payload, "text/csv", "csv",
+                                source_config={"timezone":"Asia/Tokyo",
+                                               "competition_scope":"adult_men_first_team",
+                                               "historical_only":True,"season_field":"Season",
+                                               "date_field":"Date","home_field":"Home","away_field":"Away",
+                                               "full_time_home_field":"HG","full_time_away_field":"AG"},
+                                league_key="J_LEAGUE")
+    assert len(rows) == 1
+    assert rows[0]["match_date"] == "21/12/26"
+    assert rows[0]["historical_only"] is True
+    assert rows[0]["result_label"]["home_score"] == 2
