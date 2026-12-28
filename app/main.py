@@ -270,6 +270,9 @@ async def collect_primeira_liga_season(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={"status": "invalid_source_payload", "message": str(exc)})
     except Exception as exc:
+        upstream_response = getattr(exc, "response", None)
+        if upstream_response is not None and getattr(upstream_response, "status_code", None) == 404:
+            raise HTTPException(status_code=404, detail={"status": "season_file_unavailable", "season": season})
         logger.exception("Primeira Liga history collection failed for season %s", season)
         raise HTTPException(status_code=502, detail={"status": "upstream_collection_failed", "error_type": type(exc).__name__})
     finally:
