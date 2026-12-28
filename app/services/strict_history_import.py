@@ -22,7 +22,6 @@ from app.providers.base import ProviderNotConfigured
 from app.providers.sportradar import SportradarAPIError, SportradarClient
 from app.services.historical_repository import persist_historical_import
 from app.services.historical_dataset import validate_historical_batch
-from app.services.public_efl_history import collect_cross_checked_efl_history
 from app.services.result_reconciliation import extract_official_results
 
 router = APIRouter()
@@ -291,40 +290,46 @@ async def import_history_page(
 
 @router.post("/v1/history/public-import/efl-championship")
 def import_public_efl_championship_history(
+    payload: dict[str, Any],
     x_collection_token: str | None = Header(default=None),
 ):
-    """Import adult EFL Championship results only after exact two-archive cross-checks."""
+    """Persist only independently matched EFL results supplied by the CI importer."""
     expected = settings.fap_collection_token
     if not expected or not x_collection_token or not secrets.compare_digest(x_collection_token, expected):
         raise HTTPException(status_code=401, detail={"status": "unauthorized"})
-    try:
-        records, report = collect_cross_checked_efl_history()
-        inserted = already_present = accepted = quarantined = 0
-        with SessionLocal() as db:
-            for start in range(0, len(records), 400):
-                outcomes = validate_historical_batch(records[start:start + 400])
-                accepted += sum(1 for item in outcomes if item.get("status") == "accepted")
-                quarantined += len(outcomes) - sum(1 for item in outcomes if item.get("status") == "accepted")
-                persisted = persist_historical_import(db, outcomes)
-                inserted += persisted["inserted"]
-                already_present += persisted["already_present"]
-        return {
-            "status": "imported",
-            "league_key": "EFL_CHAMPIONSHIP",
-            "dataset_key": "efl_championship",
-            "source": "seanelvidge/England-football-results+openfootball/england",
-            "cross_check_report": report,
-            "accepted": accepted,
-            "quarantined": quarantined,
-            "inserted": inserted,
-            "already_present": already_present,
-            "kickoff_precision": "date_only",
-        }
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail={
-            "status": "public_history_import_failed",
-            "error_type": type(exc).__name__,
-            "message": str(exc)[:500],
-        }) from None
+    records = payload.get("records")
+    if not isinstance(records, list) or not records or len(records) > 500:
+        raise HTTPException(status_code=400, detail={"status": "invalid_batch_size", "max_records": 500})
+    expected_source = "seanelvidge/England-football-results+openfootball/england"
+    allowed_divisions = {"Football League Championship", "EFL Championship"}
+    for row in records:
+        raw = row.get("raw_record") if isinstance(row, dict) and isinstance(row.get("raw_record"), dict) else {}
+        cross = raw.get("cross_check") if isinstance(raw.get("cross_check"), dict) else {}
+        urls = raw.get("source_urls") if isinstance(raw.get("source_urls"), dict) else {}
+        if (
+            row.get("league_key") != "EFL_CHAMPIONSHIP"
+            or row.get("source") != expected_source
+            or row.get("evidence_status") != "independently_cross_checked"
+            or raw.get("tier") != 2
+            or raw.get("division") not in allowed_divisions
+            or cross.get("matched") is not True
+            or set(cross.get("sources") or []) != {"england_results_csv", "openfootball_season_txt"}
+            or not str(urls.get("primary") or "").startswith("https://raw.githubusercontent.com/seanelvidge/England-football-results/")
+            or not str(urls.get("secondary") or "").startswith("https://raw.githubusercontent.com/openfootball/england/")
+        ):
+            raise HTTPException(status_code=422, detail={"status": "cross_source_evidence_check_failed"})
+    outcomes = validate_historical_batch(records)
+    accepted = sum(1 for item in outcomes if item.get("status") == "accepted")
+    quarantined = len(outcomes) - accepted
+    with SessionLocal() as db:
+        persistence = persist_historical_import(db, outcomes)
+    return {
+        "status": "imported",
+        "league_key": "EFL_CHAMPIONSHIP",
+        "dataset_key": "efl_championship",
+        "received": len(records),
+        "accepted": accepted,
+        "quarantined": quarantined,
+        "persistence": persistence,
+        "evidence_policy": "independently_cross_checked_two_public_archives",
+    }
