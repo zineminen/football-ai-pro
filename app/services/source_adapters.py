@@ -859,7 +859,7 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
         side_by_id = {home_id: "home", away_id: "away"}
         odds_items = _sm_data(fixture.get("odds"))
         odds_items = odds_items if isinstance(odds_items, list) else []
-        market_ids = {1: "european_1x2", 12: "over_under", 28: "asian_handicap"}
+        market_ids = {1: "european_1x2", 4: "over_under", 6: "asian_handicap", 80: "over_under"}
         groups = {}
         raw_market_quotes = []
         for odd in odds_items:
@@ -953,7 +953,12 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
         absent = []
         for item in sidelined:
             if isinstance(item, dict):
-                absent.append({"player": _sm_name(_sm_data(item.get("player"))) or item.get("player_name"), "reason": _sm_name(item.get("type")) or item.get("category"), "status": item.get("description") or item.get("status"), "start_date": item.get("start_date"), "end_date": item.get("end_date")})
+            sideline_obj = _sm_data(item.get("sideline"))
+            sideline_obj = sideline_obj if isinstance(sideline_obj, dict) else {}
+            participant_obj = _sm_data(item.get("participant"))
+            participant_obj = participant_obj if isinstance(participant_obj, dict) else {}
+            player_obj = _sm_data(sideline_obj.get("player")) or _sm_data(participant_obj.get("player")) or participant_obj
+            absent.append({"player": _sm_name(player_obj) or item.get("player_name"), "reason": _sm_name(sideline_obj.get("type")) or _sm_name(sideline_obj.get("category")) or item.get("category"), "status": sideline_obj.get("description") or item.get("description") or item.get("status"), "start_date": item.get("start_date"), "end_date": item.get("end_date")})
         stats_items = _sm_data(fixture.get("statistics"))
         stats_items = stats_items if isinstance(stats_items, list) else []
         stat_map = {"ball possession": "possession", "possession": "possession", "total shots": "shots", "shots": "shots", "shots on target": "shots_on_target", "passes": "passes", "passes accuracy": "pass_completion_rate", "pass accuracy": "pass_completion_rate", "fouls": "fouls", "corners": "corners", "offsides": "offsides", "yellow cards": "yellow_cards", "red cards": "red_cards", "expected goals": "xg", "xg": "xg"}
