@@ -1027,8 +1027,10 @@ def test_odds_schedule_filter_holds_missing_age_gender_and_unknown_age_out():
          "competitors": [{"gender": None, "age_group": "senior"}, {"gender": "male", "age_group": "senior"}]},
     ])
     assert result["eligible_count"] == 0
-    assert result["unconfirmed_count"] == 3
+    assert result["unconfirmed_count"] == 2
+    assert result["excluded_count"] == 1
     assert {x["reason"] for x in result["unconfirmed_events"]} == {
         "adult_age_group_not_confirmed_for_both_competitors",
         "mens_gender_not_confirmed_for_both_competitors",
     }
+    assert result["excluded_events"][0]["reason"] == "youth_age_group"
