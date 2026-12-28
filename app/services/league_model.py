@@ -872,6 +872,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             "feature_order": CHALLENGER_FEATURE_ORDER,
             "weights": challenger_weights,
             "draw_weights": challenger_draw_weights,
+            "draw_decision_threshold": (challenger_validation.get("draw_decision_policy") or {}).get("production_threshold"),
             "team_state": challenger_team_state,
             "production_enabled": bool(challenger_validation.get("production_enabled")),
         },
@@ -923,6 +924,7 @@ def _draw_validation_gate(metrics: dict[str, Any], challenger_enabled: bool) -> 
             "draw_recall": (walk.get("class_recall") or {}).get("draw"),
             "draw_precision": draw_hits / draw_picks_from_matrix if draw_picks_from_matrix else None,
         }
+    draw_policy = expanded.get("draw_decision_policy") or {}
     actual = selected.get("actual_counts") or {}
     predicted = selected.get("predicted_counts") or {}
     actual_draws = int(actual.get("draw", 0) or 0)
@@ -934,7 +936,9 @@ def _draw_validation_gate(metrics: dict[str, Any], challenger_enabled: bool) -> 
     draw_recall = float(recall_value or 0.0)
     draw_precision = float(precision_value) if precision_value is not None else None
     passed = (
-        draw_top_picks >= 10
+        draw_policy.get("status") == "nested_threshold_candidate"
+        and draw_policy.get("production_threshold") is not None
+        and draw_top_picks >= 10
         and draw_recall >= 0.05
         and draw_precision is not None
         and draw_precision > draw_prevalence
@@ -948,6 +952,8 @@ def _draw_validation_gate(metrics: dict[str, Any], challenger_enabled: bool) -> 
         "draw_prevalence": draw_prevalence,
         "minimum_draw_top_picks": 10,
         "minimum_draw_recall": 0.05,
+        "decision_threshold": draw_policy.get("production_threshold"),
+        "nested_threshold_status": draw_policy.get("status", "missing"),
         "reason": None if passed else (
             "平局类别尚未达到最低滚动回测门槛：需要至少10次平局首选、"
             "平局召回率不低于5%，且平局精确率高于样本中的平局基准占比。"
@@ -1144,6 +1150,26 @@ def predict_from_league_model(
             ])[1]
             probabilities = combine_draw_probability(probabilities, draw_probability)
             one_x_two_model_source = "expanded_feature_challenger_draw_hybrid"
+    draw_decision_threshold = challenger_artifact.get("draw_decision_threshold")
+    preferred_outcome = (
+        "draw" if draw_decision_threshold is not None and probabilities[1] >= draw_decision_threshold
+        else "home_win" if probabilities[0] >= probabilities[2]
+        else "away_win"
+    )
+    one_x_two_prediction = {
+        "status": "completed" if draw_validation["status"] == "passed" else "research_only",
+        "probabilities": {
+            "home_win": round(probabilities[0] * 100, 2),
+            "draw": round(probabilities[1] * 100, 2),
+            "away_win": round(probabilities[2] * 100, 2),
+        },
+        "preferred_outcome": preferred_outcome,
+        "decision_rule": "nested_chronological_draw_threshold" if draw_decision_threshold is not None else "highest_home_away_probability_no_draw_threshold",
+        "draw_decision_threshold": draw_decision_threshold,
+        "model_source": one_x_two_model_source,
+        "recommendation_eligible": draw_validation["status"] == "passed",
+        "quality_warning": draw_validation["reason"] if draw_validation["status"] != "passed" else None,
+    }
     margin_weights = artifact.get("goal_margin_weights", [])
     handicap_quality_status = (
         ((artifact_row.metrics or {}).get("goal_margin_validation") or {}).get(
@@ -1314,6 +1340,7 @@ def predict_from_league_model(
         "status": "completed" if draw_validation["status"] == "passed" else "partial",
         "recommendation_eligible": draw_validation["status"] == "passed",
         "draw_validation": draw_validation,
+        "one_x_two_prediction": one_x_two_prediction,
         "handicap_prediction": handicap_prediction,
         "score_prediction": score_prediction,
         "totals_prediction": totals_prediction,

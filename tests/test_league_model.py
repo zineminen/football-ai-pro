@@ -276,6 +276,8 @@ def test_half_time_full_time_model_trains_only_when_verified_period_scores_exist
     assert prediction["status"] == "partial"
     assert prediction["draw_validation"]["status"] == "blocked"
     assert prediction["recommendation_eligible"] is False
+    assert prediction["one_x_two_prediction"]["status"] == "research_only"
+    assert abs(sum(prediction["one_x_two_prediction"]["probabilities"].values()) - 100) < 0.1
     htft = prediction["half_time_full_time_prediction"]
     assert htft["status"] == "completed"
     assert htft["sample_count"] == 120
@@ -369,6 +371,7 @@ def test_expanded_challenger_and_champion_are_compared_on_identical_walk_forward
     assert set(sweep["results"]) == {"champion", "challenger"}
     assert "0.30" in sweep["results"]["challenger"]
     assert 0 <= sweep["results"]["challenger"]["0.30"]["accuracy"] <= 1
+    assert report["draw_decision_policy"]["status"] in {"nested_threshold_candidate", "no_nested_threshold_candidate"}
     assert all(item["validation_matches"] == 20 for item in report["fold_details"])
 
 

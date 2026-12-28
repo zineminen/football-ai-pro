@@ -233,6 +233,98 @@ def combine_draw_probability(class_probabilities: list[float], draw_probability:
     ]
 
 
+
+def _select_nested_draw_threshold(
+    train_rows: list[tuple[list[float], int]],
+    train_group_keys: list[Any],
+) -> dict[str, Any]:
+    """Choose a draw decision threshold using only an inner chronological calibration split."""
+    from app.services.league_model import _fit, _fit_multiclass, _group_boundaries, _softmax
+
+    if len(train_rows) != len(train_group_keys) or len(train_rows) < 80:
+        return {"status": "insufficient_inner_calibration", "threshold": None}
+    boundaries = _group_boundaries(train_group_keys)
+    group_count = len(boundaries) - 1
+    if group_count < 5:
+        return {"status": "insufficient_inner_time_groups", "threshold": None}
+    split_group = max(1, int(group_count * 0.80))
+    if split_group >= group_count:
+        return {"status": "insufficient_inner_calibration", "threshold": None}
+    split = boundaries[split_group]
+    fit_rows, calibration_rows = train_rows[:split], train_rows[split:]
+    if len(fit_rows) < 40 or len(calibration_rows) < 20:
+        return {"status": "insufficient_inner_calibration", "threshold": None}
+
+    multiclass_weights = _fit(fit_rows)
+    binary_rows = [(features, 1 if label == 1 else 0) for features, label in fit_rows]
+    draw_weights = _fit_multiclass(binary_rows, 2)
+    calibration = []
+    argmax_correct = 0
+    actual_draws = 0
+    for features, label in calibration_rows:
+        base_probabilities = _softmax([
+            sum(weight * value for weight, value in zip(class_weights, features))
+            for class_weights in multiclass_weights
+        ])
+        draw_probability = _softmax([
+            sum(weight * value for weight, value in zip(class_weights, features))
+            for class_weights in draw_weights
+        ])[1]
+        probabilities = combine_draw_probability(base_probabilities, draw_probability)
+        argmax_correct += int(max(range(3), key=lambda index: probabilities[index]) == label)
+        actual_draws += int(label == 1)
+        calibration.append((probabilities, label))
+
+    if not actual_draws:
+        return {"status": "no_inner_draw_examples", "threshold": None}
+    draw_prevalence = actual_draws / len(calibration_rows)
+    argmax_accuracy = argmax_correct / len(calibration_rows)
+    candidates = [round(0.28 + index * 0.005, 3) for index in range(13)]
+    best = None
+    for threshold in candidates:
+        correct = draw_hits = draw_picks = 0
+        for probabilities, label in calibration:
+            predicted = (
+                1 if probabilities[1] >= threshold
+                else max((0, 2), key=lambda index: probabilities[index])
+            )
+            correct += int(predicted == label)
+            draw_hits += int(label == 1 and predicted == 1)
+            draw_picks += int(predicted == 1)
+        accuracy = correct / len(calibration_rows)
+        recall = draw_hits / actual_draws
+        precision = draw_hits / draw_picks if draw_picks else 0.0
+        if (
+            draw_picks < 10
+            or recall < 0.05
+            or precision <= draw_prevalence
+            or accuracy < argmax_accuracy - 0.015
+        ):
+            continue
+        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        score = (f1, accuracy, -abs(threshold - 0.31))
+        if best is None or score > best["score"]:
+            best = {
+                "score": score,
+                "threshold": threshold,
+                "accuracy": accuracy,
+                "argmax_accuracy": argmax_accuracy,
+                "draw_precision": precision,
+                "draw_recall": recall,
+                "draw_picks": draw_picks,
+                "draw_prevalence": draw_prevalence,
+            }
+    if best is None:
+        return {
+            "status": "no_inner_threshold_met_gate",
+            "threshold": None,
+            "argmax_accuracy": argmax_accuracy,
+            "draw_prevalence": draw_prevalence,
+        }
+    best.pop("score", None)
+    return {"status": "selected", **best}
+
+
 def compare_challenger_walk_forward(
     champion_rows: list[tuple[list[float], int]],
     challenger_rows: list[tuple[list[float], int]],
@@ -295,6 +387,8 @@ def compare_challenger_walk_forward(
             (features, 1 if label == 1 else 0) for features, label in challenger_train
         ]
         challenger_draw_weights = _fit_multiclass(challenger_draw_train, 2)
+        threshold_selection = _select_nested_draw_threshold(challenger_train, group_keys[:start])
+        selected_draw_threshold = threshold_selection.get("threshold")
         rates = [
             sum(1 for _, label in challenger_train if label == class_index) / len(challenger_train)
             for class_index in range(3)
@@ -325,7 +419,13 @@ def compare_challenger_walk_forward(
                 )
                 import math
                 fold_scores[name]["log_loss"] -= math.log(max(1e-12, probs[label]))
-                predicted_label = max(range(3), key=lambda i: probs[i])
+                if name == "challenger" and selected_draw_threshold is not None:
+                    predicted_label = (
+                        1 if probs[1] >= selected_draw_threshold
+                        else max((0, 2), key=lambda index: probs[index])
+                    )
+                else:
+                    predicted_label = max(range(3), key=lambda i: probs[i])
                 fold_scores[name]["correct"] += int(predicted_label == label)
                 class_counts[name]["actual"][label] += 1
                 class_counts[name]["predicted"][predicted_label] += 1
@@ -361,6 +461,8 @@ def compare_challenger_walk_forward(
             "challenger_log_loss": fold_scores["challenger"]["log_loss"],
             "champion_log_loss": fold_scores["champion"]["log_loss"],
             "challenger_brier_win": challenger_wins,
+            "draw_decision_threshold": selected_draw_threshold,
+            "inner_draw_threshold_selection": threshold_selection,
         })
         validation_matches += fold_size
 
@@ -413,6 +515,28 @@ def compare_challenger_walk_forward(
             "draw_top_picks": predicted[1],
             "mean_probabilities_by_actual_class": mean_probabilities_by_actual,
         }
+    selected_thresholds = sorted(
+        float(item["draw_decision_threshold"])
+        for item in fold_details
+        if item.get("draw_decision_threshold") is not None
+    )
+    minimum_threshold_folds = max(2, folds - 1)
+    production_threshold = None
+    if len(selected_thresholds) >= minimum_threshold_folds:
+        middle = len(selected_thresholds) // 2
+        production_threshold = (
+            selected_thresholds[middle]
+            if len(selected_thresholds) % 2
+            else (selected_thresholds[middle - 1] + selected_thresholds[middle]) / 2.0
+        )
+    draw_decision_policy = {
+        "status": "nested_threshold_candidate" if production_threshold is not None else "no_nested_threshold_candidate",
+        "threshold_by_fold": [item.get("draw_decision_threshold") for item in fold_details],
+        "selected_fold_count": len(selected_thresholds),
+        "required_selected_fold_count": minimum_threshold_folds,
+        "production_threshold": production_threshold,
+        "outer_validation_accuracy": summary["challenger"]["correct"] if validation_matches else None,
+    }
     draw_threshold_sweep = {}
     for name, thresholds in threshold_counts.items():
         draw_threshold_sweep[name] = {}
@@ -431,6 +555,7 @@ def compare_challenger_walk_forward(
         "fold_brier_wins": fold_wins,
         "metrics": summary,
         "class_diagnostics": class_diagnostics,
+        "draw_decision_policy": draw_decision_policy,
         "draw_threshold_sweep": {
             "status": "diagnostic_only_not_production",
             "thresholds_are_not_promoted": True,
