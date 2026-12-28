@@ -60,18 +60,7 @@ def main():
             "inserted": result["persistence"]["inserted"],
             "already_present": result["persistence"]["already_present"],
         }))
-    train_request = urllib.request.Request(
-        f"{API_BASE}/v1/models/retrain/EFL_CHAMPIONSHIP",
-        data=b"",
-        headers={"X-Collection-Token": TOKEN},
-        method="POST",
-    )
-    with urllib.request.urlopen(train_request, timeout=240) as response:
-        training = json.loads(response.read().decode("utf-8"))
-    if training.get("status") != "trained":
-        raise RuntimeError(f"Independent Championship model training failed: {training}")
     print(json.dumps({
-        "training": training,
         "status": "completed",
         "league_key": "EFL_CHAMPIONSHIP",
         "cross_check_report": report,
