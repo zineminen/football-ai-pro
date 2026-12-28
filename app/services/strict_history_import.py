@@ -23,6 +23,7 @@ from app.providers.sportradar import SportradarAPIError, SportradarClient
 from app.services.historical_repository import persist_historical_import
 from app.services.historical_dataset import validate_historical_batch
 from app.services.result_reconciliation import extract_official_results
+from app.services.public_efl_import import is_allowed_efl_source_urls
 
 router = APIRouter()
 TARGET_LEAGUES = {
@@ -300,22 +301,28 @@ def import_public_efl_championship_history(
     records = payload.get("records")
     if not isinstance(records, list) or not records or len(records) > 500:
         raise HTTPException(status_code=400, detail={"status": "invalid_batch_size", "max_records": 500})
-    expected_source = "seanelvidge/England-football-results+openfootball/england"
+    expected_source_prefix = "seanelvidge/England-football-results+"
     allowed_divisions = {"Football League Championship", "EFL Championship"}
+    allowed_cross_check_sources = {
+        "england_results_csv", "openfootball_season_txt", "matchdaynightly_results"
+    }
     for row in records:
         raw = row.get("raw_record") if isinstance(row, dict) and isinstance(row.get("raw_record"), dict) else {}
         cross = raw.get("cross_check") if isinstance(raw.get("cross_check"), dict) else {}
         urls = raw.get("source_urls") if isinstance(raw.get("source_urls"), dict) else {}
         if (
             row.get("league_key") != "EFL_CHAMPIONSHIP"
-            or row.get("source") != expected_source
+            or not str(row.get("source") or "").startswith(expected_source_prefix)
+            or not any(provider in str(row.get("source") or "") for provider in ("openfootball", "matchdaynightly"))
             or row.get("evidence_status") != "independently_cross_checked"
             or raw.get("tier") != 2
             or raw.get("division") not in allowed_divisions
             or cross.get("matched") is not True
-            or set(cross.get("sources") or []) != {"england_results_csv", "openfootball_season_txt"}
-            or not str(urls.get("primary") or "").startswith("https://raw.githubusercontent.com/seanelvidge/England-football-results/")
-            or not str(urls.get("secondary") or "").startswith("https://raw.githubusercontent.com/openfootball/england/")
+            or "england_results_csv" not in set(cross.get("sources") or [])
+            or not set(cross.get("sources") or []).intersection({"openfootball_season_txt", "matchdaynightly_results"})
+            or not set(cross.get("sources") or []).issubset(allowed_cross_check_sources)
+            or int(cross.get("secondary_source_count", 0) or 0) < 1
+            or not is_allowed_efl_source_urls(urls)
         ):
             raise HTTPException(status_code=422, detail={"status": "cross_source_evidence_check_failed"})
     outcomes = validate_historical_batch(records)
@@ -338,4 +345,9 @@ def import_public_efl_championship_history(
 @router.get("/v1/history/public-import/efl-championship/health")
 def public_efl_history_import_health():
     """Deployment readiness probe for the public EFL archive importer."""
-    return {"status": "ready", "league_key": "EFL_CHAMPIONSHIP"}
+    return {
+        "status": "ready",
+        "league_key": "EFL_CHAMPIONSHIP",
+        "source_gate_version": "efl-public-source-gate-2",
+        "accepted_secondary_sources": ["openfootball", "matchdaynightly"],
+    }

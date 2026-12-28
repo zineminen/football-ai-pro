@@ -29,7 +29,6 @@ from app.services.odds_fusion_experiment import router as odds_fusion_experiment
 from app.services.result_reconciliation import extract_official_results
 from app.services.strict_history_import import router as strict_history_import_router
 from app.services.web_crawler import router as web_crawler_router
-from app.services.public_efl_import import router as public_efl_import_router
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +56,6 @@ app = FastAPI(title="Football AI Pro", version="3.10.0")
 app.include_router(odds_fusion_experiment_router)
 app.include_router(strict_history_import_router)
 app.include_router(web_crawler_router)
-app.include_router(public_efl_import_router)
 _last_sportradar_test_at = 0.0
 _last_sportradar_coverage_at = 0.0
 _last_sportradar_seasons_at = 0.0

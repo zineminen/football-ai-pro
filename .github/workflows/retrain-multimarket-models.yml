@@ -8,7 +8,6 @@ on:
       - "app/services/model_challenger.py"
       - "app/services/historical_dataset.py"
       - "app/services/historical_repository.py"
-      - "app/services/strict_history_import.py"
   workflow_dispatch:
 permissions:
   contents: read
