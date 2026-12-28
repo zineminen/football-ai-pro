@@ -139,9 +139,17 @@ async def import_history_page(
             fetched_at = catalog.fetched_at if catalog is not None else None
             if fetched_at is not None and fetched_at.tzinfo is None:
                 fetched_at = fetched_at.replace(tzinfo=timezone.utc)
+            cached_eligible_seasons = (
+                _eligible_seasons(catalog.seasons, catalog.competition_id)
+                if catalog is not None and catalog.competition_id
+                else []
+            )
+            # An empty or fully filtered season cache is not evidence that every
+            # season was imported. Force a fresh provider catalog read instead.
             refresh = (
                 catalog is None
                 or catalog.competition_id is None
+                or not cached_eligible_seasons
                 or fetched_at is None
                 or fetched_at < datetime.now(timezone.utc) - CATALOG_TTL
             )
