@@ -241,7 +241,7 @@ def _authorize(token: str | None) -> None:
 
 
 def _safe_url(url: str) -> bool:
-    """Allow public HTTPS sources without credentials; block SSRF/private hosts."""
+    """Allow public HTTPS sources; keep credentials in request headers, never URLs."""
     parsed = urlparse(url)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
         return False
@@ -1145,6 +1145,8 @@ async def collect_registered_sources(
                 if not league_id:
                     search_name = quote(str(source.get("league_name") or LEAGUES[key]["name"]))
                     search_url = f"https://api.sportmonks.com/v3/football/leagues/search/{search_name}?include=country&per_page=50"
+                    if not _safe_url(search_url):
+                        raise ValueError("unsafe SportMonks league lookup URL")
                     search_response = await client.get(search_url, headers=request_headers)
                     search_response.raise_for_status()
                     search_payload = search_response.json()
