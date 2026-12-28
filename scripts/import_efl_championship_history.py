@@ -36,6 +36,16 @@ def post_batch(records):
 
 
 def main():
+    health_url = f"{API_BASE}/v1/history/public-import/efl-championship/health"
+    for attempt in range(36):
+        try:
+            with urllib.request.urlopen(health_url, timeout=15) as response:
+                if json.loads(response.read().decode()).get("status") == "ready":
+                    break
+        except Exception:
+            time.sleep(10)
+    else:
+        raise RuntimeError("Render public EFL import endpoint did not become ready.")
     if not TOKEN:
         raise RuntimeError("FAP_COLLECTION_TOKEN is required.")
     records, report = collect_cross_checked_efl_history()
@@ -50,7 +60,18 @@ def main():
             "inserted": result["persistence"]["inserted"],
             "already_present": result["persistence"]["already_present"],
         }))
+    train_request = urllib.request.Request(
+        f"{API_BASE}/v1/models/retrain/EFL_CHAMPIONSHIP",
+        data=b"",
+        headers={"X-Collection-Token": TOKEN},
+        method="POST",
+    )
+    with urllib.request.urlopen(train_request, timeout=240) as response:
+        training = json.loads(response.read().decode("utf-8"))
+    if training.get("status") != "trained":
+        raise RuntimeError(f"Independent Championship model training failed: {training}")
     print(json.dumps({
+        "training": training,
         "status": "completed",
         "league_key": "EFL_CHAMPIONSHIP",
         "cross_check_report": report,
