@@ -329,7 +329,10 @@ def test_source_refresh_configuration_has_category_scope_and_long_refresh_for_hi
     epl_sources = {item["name"]: item for item in registry["EPL"]}
     assert "01_match_basics" in epl_sources["ESPN"]["data_categories"]
     assert epl_sources["ESPN"]["refresh_interval_minutes"] == 15
-    assert epl_sources["football-data.co.uk"]["refresh_interval_minutes"] == 1440
+    assert "football-data.co.uk" not in epl_sources
+    j1_sources = {item["name"]: item for item in registry["J_LEAGUE"]}
+    assert "openfootball-world-japan" in j1_sources
+    assert len({item["provider"] for item in registry["J_LEAGUE"]}) >= 3
 
 
 
