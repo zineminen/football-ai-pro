@@ -213,16 +213,16 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "competition_scope": "adult_men_first_team", "pre_match_only": True,
             })
         sportmonks_leagues = {
-            "EPL": ("Premier League", ["Premier League"]),
-            "EFL_CHAMPIONSHIP": ("Championship", ["Championship", "EFL Championship"]),
-            "LALIGA": ("La Liga", ["La Liga", "Primera Division"]),
-            "SERIE_A": ("Serie A", ["Serie A"]),
-            "BUNDESLIGA": ("Bundesliga", ["Bundesliga"]),
-            "LIGUE_1": ("Ligue 1", ["Ligue 1"]),
-            "J_LEAGUE": ("J1 League", ["J1 League", "J League"]),
-            "A_LEAGUE_MEN": ("A-League", ["A-League", "A-League Men"]),
+            "EPL": ("Premier League", ["Premier League"], "England"),
+            "EFL_CHAMPIONSHIP": ("Championship", ["Championship", "EFL Championship"], "England"),
+            "LALIGA": ("La Liga", ["La Liga", "Primera Division"], "Spain"),
+            "SERIE_A": ("Serie A", ["Serie A"], "Italy"),
+            "BUNDESLIGA": ("Bundesliga", ["Bundesliga"], "Germany"),
+            "LIGUE_1": ("Ligue 1", ["Ligue 1"], "France"),
+            "J_LEAGUE": ("J1 League", ["J1 League", "J League"], "Japan"),
+            "A_LEAGUE_MEN": ("A-League", ["A-League", "A-League Men"], "Australia"),
         }
-        league_name, league_aliases = sportmonks_leagues[league]
+        league_name, league_aliases, country_name = sportmonks_leagues[league]
         feeds.append({
             "name": "SportMonks odds and match detail",
             "provider": "sportmonks",
@@ -232,6 +232,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             "record_kind": "sportmonks_fixture_odds",
             "league_name": league_name,
             "league_aliases": league_aliases,
+            "country_name": country_name,
             "auth_env_var": "SPORTMONKS_API_TOKEN",
             "auth_header": "Authorization",
             "competition_scope": "adult_men_first_team",
