@@ -136,6 +136,6 @@ def test_report_marks_market_as_reference_only_and_reports_coverage():
     assert group["model_on_market_covered_subset"]["same_events_as_market_reference"] is True
     assert reference["reference_only_not_model_input"] is True
     assert "no later than the model prediction timestamp" in reference["timestamp_policy"]
-    assert reference["available_snapshot_count"] == 2
+    assert reference["snapshot_present_count"] == 2
     assert reference["calculated_snapshot_count"] == 1
     assert reference["prediction_count"] == 1
