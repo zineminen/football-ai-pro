@@ -25,7 +25,7 @@ router = APIRouter()
 OUTCOMES = ("home_win", "draw", "away_win")
 MARKET_KEYS = ("home", "draw", "away")
 MIN_OBSERVATIONS = 60
-ALLOWED_LEAGUES = {"EPL", "LALIGA", "SERIE_A", "BUNDESLIGA", "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN"}
+ALLOWED_LEAGUES = {"EPL", "EFL_CHAMPIONSHIP"}
 FOLD_COUNT = 4
 BLEND_WEIGHTS = tuple(round(i / 20, 2) for i in range(21))
 
