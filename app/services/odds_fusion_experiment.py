@@ -17,7 +17,8 @@ from fastapi import APIRouter, Depends
 
 from app.database import get_db
 
-from app.models import DataSnapshot, Match, ModelRun
+from app.models import Match, ModelRun, OddsMarketSnapshot
+from app.services.web_crawler import canonical_match_key
 from app.models_history import HistoricalMatchRecord
 
 router = APIRouter()
@@ -249,14 +250,24 @@ def collect_paired_observations(db: Session) -> dict[str, Any]:
         if run.match_id in match_by_id:
             runs_by_match[run.match_id].append(run)
 
-    odds_by_match: dict[int, list[DataSnapshot]] = defaultdict(list)
-    for snapshot in db.scalars(select(DataSnapshot).where(
-        DataSnapshot.match_id.in_(match_ids),
-        DataSnapshot.source.like("public_odds:%"),
-        DataSnapshot.source_status.in_(["accessible", "verified"]),
+    canonical_to_match: dict[str, int] = {}
+    for match in matches:
+        key = canonical_match_key(match.league_key, {
+            "home_team": match.home_team, "away_team": match.away_team,
+            "kickoff_utc": match.kickoff_utc.isoformat() if match.kickoff_utc else None,
+        })
+        if key:
+            canonical_to_match[key] = match.id
+    odds_by_match: dict[int, list[OddsMarketSnapshot]] = defaultdict(list)
+    for snapshot in db.scalars(select(OddsMarketSnapshot).where(
+        OddsMarketSnapshot.league_key.in_(ALLOWED_LEAGUES),
+        OddsMarketSnapshot.market_type == "european_1x2",
+        OddsMarketSnapshot.is_pre_kickoff.is_(True),
+        OddsMarketSnapshot.quality_status.in_(["accessible", "verified"]),
     )):
-        if snapshot.match_id in match_by_id:
-            odds_by_match[snapshot.match_id].append(snapshot)
+        match_id_for_odds = canonical_to_match.get(snapshot.canonical_match_key)
+        if match_id_for_odds is not None:
+            odds_by_match[match_id_for_odds].append(snapshot)
 
     observations: dict[str, list[dict[str, Any]]] = defaultdict(list, {league: [] for league in ALLOWED_LEAGUES})
     exclusions = defaultdict(int)
@@ -285,27 +296,36 @@ def collect_paired_observations(db: Session) -> dict[str, Any]:
             continue
         run, run_at, model_prob = max(candidates, key=lambda item: item[1])
 
-        odds_candidates = []
+        latest_by_bookmaker: dict[str, tuple[datetime, list[float]]] = {}
         for snapshot in odds_by_match.get(match_id, []):
             captured = _utc(snapshot.captured_at)
-            payload = snapshot.payload if isinstance(snapshot.payload, dict) else {}
-            audit = payload.get("odds_collection_audit") if isinstance(payload.get("odds_collection_audit"), dict) else {}
-            if (
-                captured is None or captured > run_at or captured >= kickoff
-                or audit.get("model_input") is not False
-            ):
+            if captured is None or captured > run_at or captured >= kickoff:
                 continue
-            consensus = payload.get("odds_consensus_1x2")
-            if not isinstance(consensus, dict) or consensus.get("status") != "calculated":
+            raw_prob = snapshot.no_vig_probabilities if isinstance(snapshot.no_vig_probabilities, dict) else {}
+            try:
+                values = [float(raw_prob[key]) for key in MARKET_KEYS]
+            except (KeyError, TypeError, ValueError):
                 continue
-            market_prob = _probabilities(consensus.get("robust_median"), MARKET_KEYS)
-            if market_prob is None or int(consensus.get("bookmaker_count", 0)) < 2:
+            if any(value < 0 or value > 1 for value in values) or not 0.99 <= sum(values) <= 1.01:
                 continue
-            odds_candidates.append((captured, market_prob, int(consensus["bookmaker_count"])))
-        if not odds_candidates:
+            previous = latest_by_bookmaker.get(snapshot.bookmaker)
+            if previous is None or captured > previous[0]:
+                latest_by_bookmaker[snapshot.bookmaker] = (captured, values)
+        if len(latest_by_bookmaker) < 2:
             exclusions["no_fresh_pre_run_no_vig_market"] += 1
             continue
-        captured, market_prob, book_count = max(odds_candidates, key=lambda item: item[0])
+        bookmaker_values = list(latest_by_bookmaker.values())
+        market_prob = [
+            sorted(values[index] for _, values in bookmaker_values)[len(bookmaker_values) // 2]
+            if len(bookmaker_values) % 2 else
+            (sorted(values[index] for _, values in bookmaker_values)[len(bookmaker_values) // 2 - 1] +
+             sorted(values[index] for _, values in bookmaker_values)[len(bookmaker_values) // 2]) / 2
+            for index in range(3)
+        ]
+        total_market = sum(market_prob)
+        market_prob = [value / total_market for value in market_prob]
+        captured = max(value[0] for value in bookmaker_values)
+        book_count = len(bookmaker_values)
         observations[match.league_key].append({
             "match_id": match.id,
             "kickoff": kickoff,
