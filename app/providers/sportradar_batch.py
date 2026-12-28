@@ -1641,7 +1641,7 @@ def _filter_odds_schedule_to_adult_competitions(
         def _is_youth_age_group(value: str) -> bool:
             # Reject every under-age squad label, not just a short hard-coded list.
             return any(marker in value for marker in youth_markers) or bool(
-                re.search(r"\\b(?:u\\s*-?\\s*\\d{1,2}|under\\s*-?\\s*\\d{1,2})\\b", value)
+                re.search(r"\b(?:u\s*-?\s*\d{1,2}|under\s*-?\s*\d{1,2})\b", value)
             )
         if any(_is_youth_age_group(age_group) for age_group in age_groups):
             excluded.append({
