@@ -811,6 +811,19 @@ def _has_verified_half_time(raw_record: Any) -> bool:
     )
 
 
+def _within_detailed_history_window(
+    row: HistoricalMatchRecord, now: datetime | None = None
+) -> bool:
+    """Only request match-level detail while the provider still retains it."""
+    kickoff = row.kickoff_utc
+    if kickoff is None:
+        return False
+    if kickoff.tzinfo is None:
+        kickoff = kickoff.replace(tzinfo=timezone.utc)
+    observed = now or datetime.now(timezone.utc)
+    return kickoff >= observed - timedelta(days=MAX_DETAILED_HISTORY_AGE_DAYS)
+
+
 async def _backfill_half_time_history(league: str, client: SportradarClient) -> dict[str, Any]:
     """Backfill one recent missing period-score summary per league pass; append an audit revision."""
     with SessionLocal() as db:
