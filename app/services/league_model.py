@@ -262,12 +262,21 @@ def _walk_forward_validation(
         raw_draw_hits = 0
         raw_draw_picks = 0
         actual_draws = 0
+        draw_probability_bins = [
+            {"count": 0, "probability_sum": 0.0, "draws": 0}
+            for _ in range(10)
+        ]
         for features, label in validation_rows:
             validation_class_counts[label] += 1
             probabilities = _softmax([
                 sum(weight * value for weight, value in zip(class_weights, features))
                 for class_weights in weights
             ])
+            draw_probability = probabilities[1]
+            draw_bin_index = min(9, int(draw_probability * 10))
+            draw_probability_bins[draw_bin_index]["count"] += 1
+            draw_probability_bins[draw_bin_index]["probability_sum"] += draw_probability
+            draw_probability_bins[draw_bin_index]["draws"] += int(label == 1)
             predicted_label = max(range(class_count), key=lambda index: probabilities[index])
             if label == 1:
                 actual_draws += 1
@@ -352,6 +361,20 @@ def _walk_forward_validation(
                 for row in range(class_count)
             },
             "class_recall": class_recall,
+            "draw_probability_calibration_bins": [
+                {
+                    "lower_bound": index / 10,
+                    "upper_bound": (index + 1) / 10,
+                    "matches": bucket["count"],
+                    "mean_predicted_draw_probability": (
+                        bucket["probability_sum"] / bucket["count"] if bucket["count"] else None
+                    ),
+                    "observed_draw_rate": (
+                        bucket["draws"] / bucket["count"] if bucket["count"] else None
+                    ),
+                }
+                for index, bucket in enumerate(draw_probability_bins)
+            ],
             "baseline_accuracy": baseline_correct / fold_size,
             "train_class_rates": {
                 CLASS_NAMES[index]: round(class_rates[index], 6)
