@@ -64,6 +64,43 @@ def _log_loss(weights: list[list[float]], rows: list[tuple[list[float], int]]) -
     return total / len(rows)
 
 
+
+def _draw_bias_probabilities(weights: list[list[float]], features: list[float], bias: float) -> list[float]:
+    """Apply an experimental draw-logit offset; never used by production prediction."""
+    logits = [sum(w * x for w, x in zip(class_weights, features)) for class_weights in weights]
+    logits[1] += bias
+    return _softmax(logits)
+
+
+def _select_nested_draw_bias(
+    train_rows: list[tuple[list[float], int]],
+    calibration_rows: list[tuple[list[float], int]],
+) -> float | None:
+    """Choose a draw offset on a later inner holdout, isolated from outer validation."""
+    if len(train_rows) < 30 or len(calibration_rows) < 20:
+        return None
+    draw_count = sum(label == 1 for _, label in calibration_rows)
+    non_draw_count = len(calibration_rows) - draw_count
+    if draw_count < 2 or non_draw_count < 2:
+        return None
+    weights = _fit(train_rows)
+    best_bias: float | None = None
+    best_loss = float("inf")
+    for step in range(-15, 16):
+        bias = step / 10.0
+        loss = 0.0
+        for features, label in calibration_rows:
+            probabilities = _draw_bias_probabilities(weights, features, bias)
+            loss -= math.log(max(1e-12, probabilities[label]))
+        loss /= len(calibration_rows)
+        if loss < best_loss - 1e-12 or (
+            abs(loss - best_loss) <= 1e-12 and (best_bias is None or abs(bias) < abs(best_bias))
+        ):
+            best_loss = loss
+            best_bias = bias
+    return best_bias
+
+
 def _multiclass_metrics(weights: list[list[float]], rows: list[tuple[list[float], int]]) -> dict[str, float | int | None]:
     """Evaluate a multiclass head on its chronological holdout without refitting."""
     if not rows:
@@ -144,6 +181,19 @@ def _walk_forward_validation(
     improved_folds = 0
     completed_folds = 0
     fold_details: list[dict[str, Any]] = []
+    calibration_fold_count = 0
+    calibration_improved_brier_folds = 0
+    calibration_improved_logloss_folds = 0
+    calibration_raw_brier_total = 0.0
+    calibration_adjusted_brier_total = 0.0
+    calibration_raw_logloss_total = 0.0
+    calibration_adjusted_logloss_total = 0.0
+    calibration_raw_correct = 0
+    calibration_adjusted_correct = 0
+    calibration_raw_draw_hits = 0
+    calibration_adjusted_draw_hits = 0
+    calibration_actual_draws = 0
+    calibration_adjusted_draw_picks = 0
     class_count = len(CLASS_NAMES)
 
     for fold in range(folds):
@@ -157,6 +207,17 @@ def _walk_forward_validation(
             continue
 
         weights = _fit(train_rows)
+        # Nested chronological calibration: choose the draw offset using only
+        # an inner holdout from the outer training window, never outer validation.
+        inner_keys = keys[:start]
+        inner_boundaries = _group_boundaries(inner_keys)
+        inner_group_count = len(inner_boundaries) - 1
+        inner_cut_group = min(inner_group_count - 1, max(1, int(inner_group_count * 0.8))) if inner_group_count >= 2 else 0
+        inner_cut = inner_boundaries[inner_cut_group] if inner_cut_group else 0
+        nested_draw_bias = (
+            _select_nested_draw_bias(train_rows[:inner_cut], train_rows[inner_cut:])
+            if inner_cut > 0 else None
+        )
         class_rates = [
             sum(1 for _, label in train_rows if label == class_index) / len(train_rows)
             for class_index in range(class_count)
@@ -169,6 +230,14 @@ def _walk_forward_validation(
         validation_class_counts = [0] * class_count
         predicted_class_counts = [0] * class_count
         confusion = [[0] * class_count for _ in range(class_count)]
+        adjusted_brier = 0.0
+        adjusted_log_loss = 0.0
+        adjusted_correct = 0
+        adjusted_draw_hits = 0
+        adjusted_draw_picks = 0
+        raw_draw_hits = 0
+        raw_draw_picks = 0
+        actual_draws = 0
         for features, label in validation_rows:
             validation_class_counts[label] += 1
             probabilities = _softmax([
@@ -176,6 +245,21 @@ def _walk_forward_validation(
                 for class_weights in weights
             ])
             predicted_label = max(range(class_count), key=lambda index: probabilities[index])
+            if label == 1:
+                actual_draws += 1
+                raw_draw_hits += int(predicted_label == 1)
+            raw_draw_picks += int(predicted_label == 1)
+            if nested_draw_bias is not None:
+                adjusted_probabilities = _draw_bias_probabilities(weights, features, nested_draw_bias)
+                adjusted_label = max(range(class_count), key=lambda index: adjusted_probabilities[index])
+                adjusted_correct += int(adjusted_label == label)
+                adjusted_draw_hits += int(label == 1 and adjusted_label == 1)
+                adjusted_draw_picks += int(adjusted_label == 1)
+                adjusted_brier += sum(
+                    (adjusted_probabilities[index] - (1.0 if label == index else 0.0)) ** 2
+                    for index in range(class_count)
+                )
+                adjusted_log_loss -= math.log(max(1e-12, adjusted_probabilities[label]))
             predicted_class_counts[predicted_label] += 1
             confusion[label][predicted_label] += 1
             fold_correct += int(predicted_label == label)
@@ -199,6 +283,29 @@ def _walk_forward_validation(
             for index in range(class_count)
         }
         fold_improved = fold_model_brier < fold_baseline_brier
+        if nested_draw_bias is not None:
+            calibration_fold_count += 1
+            raw_fold_brier = fold_model_brier / fold_size
+            adjusted_fold_brier = adjusted_brier / fold_size
+            raw_fold_logloss = fold_log_loss / fold_size
+            adjusted_fold_logloss = adjusted_log_loss / fold_size
+            calibration_raw_brier_total += fold_model_brier
+            calibration_adjusted_brier_total += adjusted_brier
+            calibration_raw_logloss_total += fold_log_loss
+            calibration_adjusted_logloss_total += adjusted_log_loss
+            calibration_raw_correct += fold_correct
+            calibration_adjusted_correct += adjusted_correct
+            calibration_raw_draw_hits += raw_draw_hits
+            calibration_adjusted_draw_hits += adjusted_draw_hits
+            calibration_actual_draws += actual_draws
+            calibration_adjusted_draw_picks += adjusted_draw_picks
+            calibration_improved_brier_folds += int(adjusted_fold_brier < raw_fold_brier)
+            calibration_improved_logloss_folds += int(adjusted_fold_logloss < raw_fold_logloss)
+        else:
+            raw_fold_brier = None
+            adjusted_fold_brier = None
+            raw_fold_logloss = None
+            adjusted_fold_logloss = None
         fold_details.append({
             "fold": fold + 1,
             "train_matches": len(train_rows),
@@ -230,6 +337,19 @@ def _walk_forward_validation(
             "baseline_brier_score": fold_baseline_brier / fold_size,
             "model_log_loss": fold_log_loss / fold_size,
             "model_accuracy": fold_correct / fold_size,
+            "nested_draw_calibration": {
+                "status": "evaluated" if nested_draw_bias is not None else "insufficient_inner_chronological_holdout",
+                "draw_logit_bias": nested_draw_bias,
+                "raw_brier_score": raw_fold_brier,
+                "adjusted_brier_score": adjusted_fold_brier,
+                "raw_log_loss": raw_fold_logloss,
+                "adjusted_log_loss": adjusted_fold_logloss,
+                "raw_accuracy": fold_correct / fold_size if nested_draw_bias is not None else None,
+                "adjusted_accuracy": adjusted_correct / fold_size if nested_draw_bias is not None else None,
+                "raw_draw_recall": raw_draw_hits / actual_draws if actual_draws else None,
+                "adjusted_draw_recall": adjusted_draw_hits / actual_draws if actual_draws and nested_draw_bias is not None else None,
+                "adjusted_draw_picks": adjusted_draw_picks if nested_draw_bias is not None else None,
+            },
             "improved": fold_improved,
         })
 
@@ -283,9 +403,47 @@ def _walk_forward_validation(
         if aggregate_predicted_counts["draw"] == 0
         else "draw_top_picks_observed_but_not_independently_calibrated"
     )
+    calibration_brier = calibration_adjusted_brier_total / (calibration_fold_count and sum(item["validation_matches"] for item in fold_details if item["nested_draw_calibration"]["status"] == "evaluated") or 1)
+    calibration_logloss = calibration_adjusted_logloss_total / (calibration_fold_count and sum(item["validation_matches"] for item in fold_details if item["nested_draw_calibration"]["status"] == "evaluated") or 1)
+    calibration_matches = sum(item["validation_matches"] for item in fold_details if item["nested_draw_calibration"]["status"] == "evaluated")
+    raw_calibration_brier = calibration_raw_brier_total / calibration_matches if calibration_matches else None
+    raw_calibration_logloss = calibration_raw_logloss_total / calibration_matches if calibration_matches else None
+    raw_draw_recall = calibration_raw_draw_hits / calibration_actual_draws if calibration_actual_draws else None
+    adjusted_draw_recall = calibration_adjusted_draw_hits / calibration_actual_draws if calibration_actual_draws else None
+    calibration_pass = (
+        calibration_fold_count >= max(2, folds - 1)
+        and calibration_matches >= 40
+        and raw_calibration_brier is not None and calibration_brier < raw_calibration_brier
+        and raw_calibration_logloss is not None and calibration_logloss < raw_calibration_logloss
+        and raw_draw_recall is not None and adjusted_draw_recall is not None
+        and adjusted_draw_recall > raw_draw_recall
+        and calibration_adjusted_correct >= calibration_raw_correct
+        and calibration_improved_brier_folds >= calibration_fold_count - 1
+        and calibration_improved_logloss_folds >= calibration_fold_count - 1
+    )
+    nested_calibration_summary = {
+        "status": "experimental_pass" if calibration_pass else (
+            "evaluated_not_passed" if calibration_fold_count else "insufficient_inner_chronological_holdouts"
+        ),
+        "validation_matches": calibration_matches,
+        "evaluated_folds": calibration_fold_count,
+        "raw_brier_score": raw_calibration_brier,
+        "adjusted_brier_score": calibration_brier if calibration_matches else None,
+        "raw_log_loss": raw_calibration_logloss,
+        "adjusted_log_loss": calibration_logloss if calibration_matches else None,
+        "raw_accuracy": calibration_raw_correct / calibration_matches if calibration_matches else None,
+        "adjusted_accuracy": calibration_adjusted_correct / calibration_matches if calibration_matches else None,
+        "raw_draw_recall": raw_draw_recall,
+        "adjusted_draw_recall": adjusted_draw_recall,
+        "improved_brier_folds": calibration_improved_brier_folds,
+        "improved_log_loss_folds": calibration_improved_logloss_folds,
+        "production_enabled": False,
+        "promotion_rule": "Brier and log loss improve, draw recall improves, accuracy does not fall, and both proper scores improve in all but at most one evaluated fold",
+    }
     return {
         "fold_count": completed_folds,
         "validation_matches": validation_count,
+        "nested_draw_calibration_experiment": nested_calibration_summary,
         "model_brier_score": model_score,
         "baseline_brier_score": baseline_score,
         "improved_folds": improved_folds,
