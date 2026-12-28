@@ -409,6 +409,8 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
     field_map = field_map or {}
     source_config = source_config or {}
     fmt = fmt.lower()
+    if fmt == "oddshistory_html":
+        return _parse_oddshistory_html(payload, source_config, league_key)
     if fmt == "footballtxt":
         records = _footballtxt_records(payload, source_config.get("season_code"))
     elif fmt == "csv":
