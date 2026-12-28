@@ -412,6 +412,42 @@ def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict
             prior.append((match_date, payload))
     prior.sort(key=lambda item: item[0], reverse=True)
 
+    target_kickoff_dt = None
+    try:
+        target_kickoff_dt = datetime.fromisoformat(str(target.get("kickoff_utc")).replace("Z", "+00:00")) if target.get("kickoff_utc") else None
+    except ValueError:
+        target_kickoff_dt = None
+    target_match_key = target.get("canonical_match_key")
+    future_by_team: dict[str, list[dict[str, Any]]] = {side: [] for side in teams}
+    for fixture in league_payloads:
+        if str(fixture.get("match_status", "")).lower() not in {"scheduled", "not_started", "fixture", "upcoming"}:
+            continue
+        fixture_date = _date_key(fixture.get("match_date") or fixture.get("kickoff_utc"))
+        if not fixture_date:
+            continue
+        fixture_dt = None
+        try:
+            fixture_dt = datetime.fromisoformat(str(fixture.get("kickoff_utc")).replace("Z", "+00:00")) if fixture.get("kickoff_utc") else datetime.fromisoformat(fixture_date + "T00:00:00+00:00")
+        except ValueError:
+            continue
+        if target_kickoff_dt and fixture_dt < target_kickoff_dt:
+            continue
+        if not target_kickoff_dt and fixture_date < target_date:
+            continue
+        fixture_home, fixture_away = fixture.get("home_team"), fixture.get("away_team")
+        for side, team_name in teams.items():
+            if team_name and _identity_team(team_name) in {_identity_team(fixture_home), _identity_team(fixture_away)}:
+                future_by_team[side].append({
+                    "date": fixture_date, "kickoff": fixture_dt,
+                    "time": fixture.get("kickoff_utc") or fixture_date,
+                    "is_target": fixture.get("canonical_match_key") == target_match_key or (
+                        fixture_date == target_date and _identity_team(fixture_home) == _identity_team(teams.get("home"))
+                        and _identity_team(fixture_away) == _identity_team(teams.get("away"))
+                    ),
+                })
+    for side in future_by_team:
+        future_by_team[side].sort(key=lambda item: item["kickoff"])
+
     team_entries: dict[str, list[dict[str, Any]]] = {side: [] for side in teams}
     standings: dict[str, dict[str, float]] = {}
     for match_date, payload in prior:
@@ -485,6 +521,14 @@ def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict
                     "matches_last_7d": sum(1 for delta, _ in date_deltas if 0 <= delta <= 7),
                     "days_since_last_match": date_deltas[0][0] if date_deltas else None,
                 }
+        future_rows = future_by_team.get(side, [])
+        if future_rows:
+            derived_pressure.setdefault("matches_remaining", {})[side] = len(future_rows)
+            next_after_target = [item for item in future_rows if not item["is_target"] and (
+                target_kickoff_dt is None or item["kickoff"] > target_kickoff_dt
+            )]
+            if next_after_target:
+                derived_schedule.setdefault("next_match_time", {})[side] = next_after_target[0]["time"]
 
         metric_map = {
             "shots": "shots", "shots_on_target": "shots_on_target",
@@ -549,11 +593,25 @@ def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict
                      if (datetime.fromisoformat(target_date) - datetime.fromisoformat(d)).days <= 7]
             latest_date = appearances[0][0]
             rest_days = (datetime.fromisoformat(target_date) - datetime.fromisoformat(latest_date)).days
+            appearance_by_date = {date: player for date, player in appearances}
+            team_last10_dates = [entry["date"] for entry in team_entries[side][:10]]
+            consecutive_appearances = 0
             consecutive_starts = 0
-            for _, player in appearances:
-                if player.get("starter") is not True:
+            consecutive_substitute_appearances = 0
+            for match_date in team_last10_dates:
+                player = appearance_by_date.get(match_date)
+                if player is None:
                     break
-                consecutive_starts += 1
+                consecutive_appearances += 1
+                if player.get("starter") is True:
+                    consecutive_starts += 1
+                    break
+                consecutive_substitute_appearances += 1
+            substitute_to_start_count = 0
+            for newer_date, older_date in zip(team_last10_dates, team_last10_dates[1:]):
+                newer, older = appearance_by_date.get(newer_date), appearance_by_date.get(older_date)
+                if newer is not None and older is not None and newer.get("starter") is True and older.get("starter") is False:
+                    substitute_to_start_count += 1
             workload_rows.append({
                 "player_id": pid, "appearances_7d": len(last7), "appearances_14d": len(last14),
                 "appearances_30d": len(last30),
@@ -561,8 +619,11 @@ def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict
                 "minutes_14d": sum(int(p.get("minutes") or 0) for _, p in last14),
                 "minutes_30d": sum(int(p.get("minutes") or 0) for _, p in last30),
                 "rest_days": rest_days, "consecutive_starts": consecutive_starts,
+                "consecutive_appearances": consecutive_appearances,
+                "consecutive_substitute_appearances": consecutive_substitute_appearances,
+                "substitute_to_start_count": substitute_to_start_count,
             })
-            form_rows.append({
+            form_row = {
                 "player_id": pid, "name": appearances[0][1].get("name"),
                 "last5_appearances": [p for _, p in appearances[:5]],
                 "last10_appearances": [p for _, p in appearances[:10]],
@@ -573,11 +634,17 @@ def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict
                 "shots": sum(int(p.get("shots") or 0) for _, p in appearances[:5]),
                 "yellow_cards": sum(int(p.get("yellow") or 0) for _, p in appearances[:5]),
                 "red_cards": sum(int(p.get("red") or 0) for _, p in appearances[:5]),
-            })
+            }
+            for metric in ("rating", "passes", "tackles", "xg", "xa"):
+                metric_values = [float(p[metric]) for _, p in appearances[:5] if p.get(metric) is not None]
+                if metric_values:
+                    form_row["ratings" if metric == "rating" else metric] = round(sum(metric_values) / len(metric_values), 3)
+            form_rows.append(form_row)
         if workload_rows:
             for field_name in ("appearances_7d", "appearances_14d", "appearances_30d",
                                "minutes_7d", "minutes_14d", "minutes_30d",
-                               "rest_days", "consecutive_starts"):
+                               "rest_days", "consecutive_starts", "consecutive_appearances",
+                               "consecutive_substitute_appearances", "substitute_to_start_count"):
                 derived_workload.setdefault(field_name, {})[side] = [
                     item.get(field_name) for item in workload_rows
                 ]
@@ -588,6 +655,8 @@ def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict
                 "starts": "starts", "minutes": "minutes", "goals": "goals",
                 "assists": "assists", "shots": "shots",
                 "yellow_cards": "yellow_cards", "red_cards": "red_cards",
+                "ratings": "ratings", "passes": "passes", "tackles": "tackles",
+                "xg": "xg", "xa": "xa",
             }
             for target_field, source_field in field_map.items():
                 derived_player_form.setdefault(target_field, {})[side] = [
