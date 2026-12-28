@@ -67,3 +67,71 @@ def test_empty_audit_reports_unavailable_metrics_not_zero_accuracy():
     assert metrics["brier_score"] is None
     assert metrics["log_loss"] is None
     assert metrics["draw_recall"] is None
+
+
+def test_market_reference_is_scored_separately_from_model_probabilities():
+    from scripts.audit_online_predictions import summarize_market_predictions
+
+    rows = [
+        {
+            **sample_row(10, "EPL", "v1", 1, 3, {"home_win": 27.9, "draw": 23.5, "away_win": 48.6}),
+            "market_consensus": {
+                "status": "calculated",
+                "home": 18.28,
+                "draw": 22.82,
+                "away": 58.90,
+                "bookmaker_count": 6,
+            },
+        },
+        {
+            **sample_row(11, "EPL", "v1", 2, 0, {"home_win": 28.47, "draw": 23.84, "away_win": 47.68}),
+            "market_consensus": {
+                "status": "calculated",
+                "home": 46.29,
+                "draw": 26.12,
+                "away": 27.59,
+                "bookmaker_count": 6,
+            },
+        },
+        {
+            **sample_row(12, "EPL", "v1", 0, 0, {"home_win": 30, "draw": 40, "away_win": 30}),
+            "market_consensus": {
+                "status": "unavailable",
+                "bookmaker_count": 0,
+            },
+        },
+    ]
+
+    market = summarize_market_predictions(rows)
+
+    assert market["prediction_count"] == 2
+    assert market["accuracy"] == 1.0
+    assert market["draw_actual_count"] == 0
+    assert market["draw_top_picks"] == 0
+    assert market["brier_score"] > 0
+    assert market["log_loss"] > 0
+
+
+def test_report_marks_market_as_reference_only_and_reports_coverage():
+    rows = [
+        {
+            **sample_row(20, "EPL", "v1", 0, 1, {"home_win": 30, "draw": 20, "away_win": 50}),
+            "market_consensus": {"status": "calculated", "home": 20, "draw": 25, "away": 55},
+            "market_captured_at": datetime(2026, 12, 1, tzinfo=timezone.utc),
+            "market_count": "6",
+        },
+        {
+            **sample_row(21, "EPL", "v1", 1, 1, {"home_win": 30, "draw": 40, "away_win": 30}),
+            "market_consensus": {"status": "unavailable", "bookmaker_count": 0},
+            "market_captured_at": datetime(2026, 12, 1, tzinfo=timezone.utc),
+            "market_count": "0",
+        },
+    ]
+
+    report = build_report(rows)
+    reference = report["groups"]["EPL::v1"]["market_reference"]
+
+    assert reference["reference_only_not_model_input"] is True
+    assert reference["available_snapshot_count"] == 2
+    assert reference["calculated_snapshot_count"] == 1
+    assert reference["prediction_count"] == 1
