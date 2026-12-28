@@ -11,7 +11,7 @@ from typing import Any, Iterable
 from app.leagues import get_league
 
 COMPLETED_STATUSES = {"closed", "ended", "finished"}
-ACCEPTED_EVIDENCE = {"official_confirmed", "user_screenshot_confirmed"}
+ACCEPTED_EVIDENCE = {"official_confirmed", "user_screenshot_confirmed", "independently_cross_checked"}
 ADULT_AGE_CATEGORIES = {"adult", "senior"}
 
 
@@ -93,6 +93,7 @@ def validate_historical_record(record: dict[str, Any]) -> dict[str, Any]:
         "source": source.strip() if isinstance(source, str) else None,
         "evidence_status": evidence or None,
         "observed_at": observed.isoformat() if observed else None,
+        "raw_record": record.get("raw_record") if isinstance(record.get("raw_record"), dict) else {},
     }
     return {
         "status": "accepted" if not reasons else "quarantined",
