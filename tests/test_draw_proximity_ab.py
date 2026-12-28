@@ -5,7 +5,7 @@ def test_summarize_uses_match_weighted_fold_metrics_and_draw_diagnostics():
     result = {
         "fold_details": [
             {
-                "fold": 1, "validation_matches": 10, "model_accuracy": 0.5, "model_log_loss": 1.0,
+                "fold": 1, "train_matches": 6, "validation_matches": 10, "model_accuracy": 0.5, "model_log_loss": 1.0,
                 "validation_class_counts": {"home_win": 4, "draw": 3, "away_win": 3},
                 "predicted_class_counts": {"home_win": 6, "draw": 2, "away_win": 2},
                 "class_recall": {"draw": 0.333333},
@@ -18,7 +18,7 @@ def test_summarize_uses_match_weighted_fold_metrics_and_draw_diagnostics():
                 },
             },
             {
-                "fold": 2, "validation_matches": 30, "model_accuracy": 0.6, "model_log_loss": 0.8,
+                "fold": 2, "train_matches": 16, "validation_matches": 30, "model_accuracy": 0.6, "model_log_loss": 0.8,
                 "validation_class_counts": {"home_win": 10, "draw": 10, "away_win": 10},
                 "predicted_class_counts": {"home_win": 15, "draw": 5, "away_win": 10},
                 "class_recall": {"draw": 0.2},
@@ -59,7 +59,7 @@ def test_summarize_uses_match_weighted_fold_metrics_and_draw_diagnostics():
     assert len(summary["fold_details"]) == 2
     first_fold = summary["fold_details"][0]
     assert first_fold["fold"] == 1
-    assert first_fold["train_matches"] is None
+    assert first_fold["train_matches"] == 6
     assert first_fold["validation_draw_count"] == 3
     assert first_fold["validation_draw_rate"] == 0.3
     assert first_fold["draw_sample_status"] == "low_draw_sample"
