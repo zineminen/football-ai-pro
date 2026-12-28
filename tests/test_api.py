@@ -27,11 +27,12 @@ def test_leagues_has_nine_isolated_adult_competitions():
     assert leagues["EFL_CHAMPIONSHIP"]["dataset"] == "efl_championship"
 
 
-def test_expansion_leagues_remain_blocked_until_verified_data_and_model_exist():
+def test_only_championship_is_enabled_for_the_new_strict_history_pipeline():
     leagues = client.get("/v1/leagues").json()
-    for key in ("PRIMEIRA_LIGA", "EFL_CHAMPIONSHIP"):
-        assert leagues[key]["provider_collection_enabled"] is False
-        assert leagues[key]["activation_status"] == "blocked_pending_verified_provider_identity_and_history"
+    assert leagues["PRIMEIRA_LIGA"]["provider_collection_enabled"] is False
+    assert leagues["PRIMEIRA_LIGA"]["activation_status"] == "blocked_pending_verified_provider_identity_and_history"
+    assert leagues["EFL_CHAMPIONSHIP"]["provider_collection_enabled"] is True
+    assert "activation_status" not in leagues["EFL_CHAMPIONSHIP"]
 
 def test_prediction_is_not_fabricated():
     match = client.post("/v1/matches", json={"league_key": "EPL", "home_team": "Test Home", "away_team": "Test Away", "is_adult_competition": True})

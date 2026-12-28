@@ -68,3 +68,23 @@ def test_historical_import_keeps_changed_score_as_separate_audit_version():
     assert rows[1].validation_status == "quarantined"
     assert rows[1].quarantine_reasons == ["conflicting_source_result"]
     db.close()
+
+
+def test_schedule_refresh_timestamp_does_not_create_duplicate_history_rows():
+    db = make_session()
+    first = make_result()
+    first["record"]["raw_record"] = {
+        "sport_event_id": "sr:sport_event:987",
+        "provider_generated_at": "2026-12-27T00:00:00+00:00",
+        "competition_id": "sr:competition:17",
+    }
+    refreshed = make_result()
+    refreshed["record"]["raw_record"] = {
+        "sport_event_id": "sr:sport_event:987",
+        "provider_generated_at": "2026-12-28T00:00:00+00:00",
+        "competition_id": "sr:competition:17",
+    }
+    assert persist_historical_import(db, [first]) == {"inserted": 1, "already_present": 0}
+    assert persist_historical_import(db, [refreshed]) == {"inserted": 0, "already_present": 1}
+    assert db.scalar(select(func.count()).select_from(HistoricalMatchRecord)) == 1
+    db.close()

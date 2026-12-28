@@ -30,6 +30,14 @@ def _fingerprint(result: dict[str, Any]) -> str:
         key: value for key, value in record.items()
         if key not in {"observed_at", "provider_generated_at"}
     }
+    # Sportradar schedule generation timestamps are nested in raw_record;
+    # exclude them too, otherwise every daily refresh creates duplicate rows.
+    raw_record = stable_record.get("raw_record")
+    if isinstance(raw_record, dict):
+        stable_raw_record = dict(raw_record)
+        stable_raw_record.pop("provider_generated_at", None)
+        stable_raw_record.pop("generated_at", None)
+        stable_record["raw_record"] = stable_raw_record
     encoded = json.dumps(
         {"status": result.get("status"), "reasons": result.get("reasons", []),
          "record": stable_record},
