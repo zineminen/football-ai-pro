@@ -578,6 +578,37 @@ def test_sportmonks_fixture_parser_maps_bookmakers_venue_referee_events_and_shot
     assert not row.get("shot_map")
 
 
+def test_understat_parser_maps_only_completed_mens_match_shots():
+    import json
+    from app.services.source_adapters import parse_source_payload
+
+    record = {
+        "match_meta": {"id": 777, "datetime": "2026-12-20 14:00:00", "isResult": True,
+                       "h": {"id": "1", "title": "Home FC"}, "a": {"id": "2", "title": "Away FC"},
+                       "goals": {"h": "2", "a": "1"}},
+        "league_teams": {},
+        "match_data": {"shots": {
+            "h": [{"X": "0.8", "Y": "0.4", "xG": "0.31", "result": "Goal", "shotType": "RightFoot",
+                   "situation": "OpenPlay", "player": "Home Striker", "player_assisted": "Home Midfielder",
+                   "endX": "0.95", "endY": "0.5", "minute": "42"}],
+            "a": [{"X": "0.2", "Y": "0.6", "xG": "0.05", "result": "BlockedShot", "shotType": "Head",
+                   "situation": "FromCorner", "player": "Away Defender", "player_assisted": None, "minute": "70"}],
+        }},
+    }
+    rows = parse_source_payload(json.dumps([record]).encode("utf-8"), "application/json", "json",
+                                source_config={"record_kind": "understat_shot_map", "league_name": "Premier League",
+                                               "data_categories": ["19_shot_map"]}, league_key="EPL")
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["historical_only"] is True
+    assert row["match_status"] == "finished"
+    assert row["result_label"] == {"home_score": 2, "away_score": 1}
+    assert len(row["shot_map"]) == 2
+    assert row["shot_map"][0]["shot_location"] == {"x": 0.8, "y": 0.4}
+    assert row["shot_map"][0]["shot_scored"] is True
+    assert row["shot_map"][0]["goal_location"] == {"x": 0.95, "y": 0.5}
+    assert row["shot_map"][1]["shot_blocked"] is True
+
 def test_sportmonks_expected_lineups_are_not_marked_as_confirmed():
     import json
     from datetime import datetime, timedelta, timezone
