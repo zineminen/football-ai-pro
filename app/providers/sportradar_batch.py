@@ -34,6 +34,7 @@ from app.providers.sportradar_checks import TARGETS, teams_check, season_info_ch
 router = APIRouter()
 logger = logging.getLogger("football_ai_pro.auto_collection")
 AUTO_LEAGUES = list(TARGETS)
+REQUEST_GAP_SECONDS = 1.1  # Compatibility/config visibility only; pacing is enforced by the durable provider ledger.
 CYCLE_GAP_SECONDS = 24 * 60 * 60  # Budget the default 1,000-call rolling 30-day trial quota.
 ODDS_LOOKAHEAD_HOURS = 48
 MAX_ODDS_REQUESTS_PER_RUN = 2
