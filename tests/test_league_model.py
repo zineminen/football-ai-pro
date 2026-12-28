@@ -240,6 +240,8 @@ def test_walk_forward_validation_never_splits_shared_kickoff_groups():
     )
     assert all(0 <= item["baseline_accuracy"] <= 1 for item in metrics["fold_details"])
     assert all("validation_start_group" in item and "validation_end_group" in item for item in metrics["fold_details"])
+    assert all(item["validation_start_group"] == str(group_keys[item["train_matches"]]) for item in metrics["fold_details"])
+    assert all(item["validation_end_group"] == str(group_keys[item["train_matches"] + item["validation_matches"] - 1]) for item in metrics["fold_details"])
 
 
 def test_training_blocks_when_verified_sample_is_too_small():
@@ -331,6 +333,9 @@ def test_expanded_challenger_and_champion_are_compared_on_identical_walk_forward
     assert report["validation_matches"] == 80
     assert report["production_enabled"] is False or report["status"] == "validated_challenger_pass"
     assert set(report["metrics"]) == {"champion", "challenger", "prevalence"}
+    assert set(report["class_diagnostics"]) == {"champion", "challenger", "prevalence"}
+    assert all(set(item["class_recall"]) == {"home_win", "draw", "away_win"} for item in report["class_diagnostics"].values())
+    assert all(item["draw_top_picks"] >= 0 for item in report["class_diagnostics"].values())
     assert all(item["validation_matches"] == 20 for item in report["fold_details"])
 
 
