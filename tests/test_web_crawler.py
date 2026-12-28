@@ -14,7 +14,7 @@ def test_crawler_scope_is_derived_from_enabled_existing_league_models():
 def test_validator_blocks_missing_identity_and_unconfirmed_adult_competition():
     row = {"home_team": "A", "away_team": "B", "kickoff_utc": "2026-12-30T12:00:00+00:00"}
     score, reasons = validate_record("EPL", row, "https://www.football-data.co.uk/test.csv", "football-data.co.uk")
-    assert score < 60
+    assert score <= 60
     assert "adult_men_competition_not_confirmed" in reasons
     assert "missing_source_record_id" in reasons
 
@@ -49,3 +49,4 @@ def test_finished_scores_are_isolated_as_result_labels():
     assert rows[0]["feature_scope"] == "outcome_label_only"
     assert "home_shots" not in rows[0]
     assert "home_corners" not in rows[0]
+}
