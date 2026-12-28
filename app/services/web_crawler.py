@@ -1114,7 +1114,7 @@ async def collect_registered_sources(
                     _SPORTMONKS_LEAGUE_ID_CACHE[key] = league_id
                 past_week = (now_utc - timedelta(days=7)).date().isoformat()
                 week_ahead = (now_utc + timedelta(days=7)).date().isoformat()
-                include = "odds.market;odds.bookmaker;participants;league;venue;referees.referee;referees.type;lineups.player;lineups.type;lineups.position;expectedLineups.player;sidelined.player;sidelined.type;events.type;events.player;events.related_player;statistics.type;ballCoordinates.type;state;scores"
+                include = "odds.market;odds.bookmaker;participants;league;venue;referees.referee;referees.type;lineups.player;lineups.type;lineups.position;lineups.details;lineups.details.type;expectedLineups.player;sidelined.player;sidelined.type;events.type;events.player;events.related_player;statistics.type;ballCoordinates.type;state;scores"
                 url = (f"https://api.sportmonks.com/v3/football/fixtures/between/{past_week}/{week_ahead}"
                        f"?include={include}&filters=fixtureLeagues:{league_id}&filters=markets:1,12,28&per_page=50")
                 result["url"] = url
