@@ -302,35 +302,35 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
     observations = list(merged.get('_source_observations') or [])
     conflicts = list(merged.get('_field_conflicts') or [])
     observed_at = datetime.now(timezone.utc).isoformat()
-    already_seen = any(item.get('source') == source_name and
-                       item.get('source_record_id') == source_record_id for item in observations)
-    if not already_seen:
-        observations.append({'source': source_name, 'source_url': source_url,
-                             'source_record_id': source_record_id, 'observed_at': observed_at,
-                             'data_categories': list(incoming.get('_data_categories') or []),
-                             'provided_fields': incoming.get('_provided_fields') or {},
-                             'provider': incoming.get('_source_provider'),
-                             'domain': incoming.get('_source_domain')})
+    observation = next((item for item in observations if item.get("source") == source_name
+                        and item.get("source_record_id") == source_record_id), None)
+    observation_data = {
+        "source": source_name, "source_url": source_url, "source_record_id": source_record_id,
+        "observed_at": observed_at,
+        "data_categories": list(incoming.get("_data_categories") or []),
+        "provided_fields": incoming.get("_provided_fields") or {},
+        "provider": incoming.get("_source_provider"), "domain": incoming.get("_source_domain"),
+    }
+    if observation is None:
+        observations.append(observation_data)
+    else:
+        observation.update(observation_data)
     protected = {'_source_observations', '_field_conflicts', '_odds_quotes', '_market_quotes', '_block_payloads', '_data_categories', '_provided_fields', '_source_provider', '_source_domain', 'goal_events', 'event_timeline', 'shot_map', 'postmatch_player_stats', 'postmatch_team_stats', 'odds_opening'}
     incoming_quotes = incoming.get("_odds_quotes") if isinstance(incoming.get("_odds_quotes"), list) else []
     if incoming_quotes:
-        merged_quotes = list(merged.get("_odds_quotes") or [])
-        known_quotes = {
-            (q.get("bookmaker"), q.get("market_type"), str(q.get("handicap_line")),
-             q.get("captured_at"), q.get("source_marks_opening"))
-            for q in merged_quotes if isinstance(q, dict)
-        }
-        for quote in incoming_quotes:
-            if not isinstance(quote, dict):
-                continue
-            quote_key = (quote.get("bookmaker"), quote.get("market_type"),
-                         str(quote.get("handicap_line")), quote.get("captured_at"),
-                         quote.get("source_marks_opening"))
-            if quote_key not in known_quotes:
-                merged_quotes.append(quote)
-                known_quotes.add(quote_key)
-        merged["_odds_quotes"] = merged_quotes
-    for list_field in ("goal_events", "event_timeline", "shot_map", "postmatch_player_stats", "_market_quotes"):
+        retained_quotes = [q for q in (merged.get("_odds_quotes") or [])
+                           if not isinstance(q, dict) or q.get("_source_name") != source_name]
+        retained_quotes.extend({**quote, "_source_name": source_name} for quote in incoming_quotes
+                               if isinstance(quote, dict))
+        merged["_odds_quotes"] = retained_quotes
+    incoming_market_quotes = incoming.get("_market_quotes") if isinstance(incoming.get("_market_quotes"), list) else []
+    if incoming_market_quotes:
+        retained_market_quotes = [q for q in (merged.get("_market_quotes") or [])
+                                  if not isinstance(q, dict) or q.get("_source_name") != source_name]
+        retained_market_quotes.extend({**quote, "_source_name": source_name} for quote in incoming_market_quotes
+                                      if isinstance(quote, dict))
+        merged["_market_quotes"] = retained_market_quotes
+    for list_field in ("goal_events", "event_timeline", "shot_map", "postmatch_player_stats"):
         incoming_items = incoming.get(list_field)
         if isinstance(incoming_items, list) and incoming_items:
             current_items = list(merged.get(list_field) or [])
