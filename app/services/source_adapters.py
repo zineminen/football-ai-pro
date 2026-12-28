@@ -69,6 +69,21 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "timezone": tz,
                 "competition_scope": "adult_men_first_team",
             })
+        espn_slugs = {
+            "EPL": "eng.1", "EFL_CHAMPIONSHIP": "eng.2",
+            "LALIGA": "esp.1", "SERIE_A": "ita.1",
+            "BUNDESLIGA": "ger.1", "LIGUE_1": "fra.1",
+        }
+        if league in espn_slugs:
+            feeds.append({
+                "name": "ESPN",
+                "provider": "espn",
+                "url": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/scoreboard?dates={{today}}-{{week_ahead}}&limit=500",
+                "format": "json",
+                "timezone": tz,
+                "competition_scope": "adult_men_first_team",
+                "record_kind": "fixture_and_result",
+            })
         if fd_code:
             feeds.append({
                 "name": "football-data.co.uk",
@@ -184,7 +199,9 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
         if isinstance(obj, list):
             records = obj
         elif isinstance(obj, dict):
-            candidates = next((v for v in obj.values() if isinstance(v, list)), None)
+            candidates = obj.get("events") if isinstance(obj.get("events"), list) else None
+            if candidates is None:
+                candidates = next((v for v in obj.values() if isinstance(v, list)), None)
             records = candidates if candidates is not None else [obj]
         else:
             records = []
@@ -204,28 +221,42 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
         if not isinstance(record, dict):
             continue
         row = {canonical: record.get(provider) for provider, canonical in field_map.items()}
+        espn_competition = (record.get("competitions") or [{}])[0] if record.get("competitions") else {}
+        espn_competitors = espn_competition.get("competitors", []) if isinstance(espn_competition, dict) else []
+        espn_home = next((x for x in espn_competitors if x.get("homeAway") == "home"), {})
+        espn_away = next((x for x in espn_competitors if x.get("homeAway") == "away"), {})
         home = (record.get("team1") or record.get("home") or
-                record.get(source_config.get("home_field", "")) or row.get("home_team"))
+                record.get(source_config.get("home_field", "")) or
+                (espn_home.get("team", {}).get("displayName") if espn_home else None) or row.get("home_team"))
         away = (record.get("team2") or record.get("away") or
-                record.get(source_config.get("away_field", "")) or row.get("away_team"))
+                record.get(source_config.get("away_field", "")) or
+                (espn_away.get("team", {}).get("displayName") if espn_away else None) or row.get("away_team"))
         date_value = record.get("date") or record.get(source_config.get("date_field", "")) or row.get("match_date")
         time_value = record.get("time") or record.get(source_config.get("time_field", "")) or row.get("match_time")
         if home and away:
             row["home_team"], row["away_team"] = str(home).strip(), str(away).strip()
-        if date_value and time_value:
+        if date_value:
             try:
                 date_text = str(date_value).strip()
-                local_dt = None
-                for date_format in ("%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y"):
-                    try:
-                        local_dt = datetime.strptime(f"{date_text} {str(time_value).strip()}", f"{date_format} %H:%M")
-                        break
-                    except ValueError:
-                        continue
-                if local_dt is None:
-                    raise ValueError("unsupported date/time")
-                local_dt = local_dt.replace(tzinfo=ZoneInfo(source_config.get("timezone", "UTC")))
-                row["kickoff_utc"] = local_dt.astimezone(timezone.utc).isoformat()
+                if "T" in date_text:
+                    parsed_dt = datetime.fromisoformat(date_text.replace("Z", "+00:00"))
+                    if parsed_dt.tzinfo is None:
+                        parsed_dt = parsed_dt.replace(tzinfo=ZoneInfo(source_config.get("timezone", "UTC")))
+                elif time_value:
+                    parsed_dt = None
+                    for date_format in ("%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y"):
+                        try:
+                            parsed_dt = datetime.strptime(f"{date_text} {str(time_value).strip()}", f"{date_format} %H:%M")
+                            break
+                        except ValueError:
+                            continue
+                    if parsed_dt is None:
+                        raise ValueError("unsupported date/time")
+                    parsed_dt = parsed_dt.replace(tzinfo=ZoneInfo(source_config.get("timezone", "UTC")))
+                else:
+                    parsed_dt = None
+                if parsed_dt is not None:
+                    row["kickoff_utc"] = parsed_dt.astimezone(timezone.utc).isoformat()
             except (ValueError, KeyError):
                 pass
         if league_key and source_config.get("competition_scope") == "adult_men_first_team":
@@ -235,6 +266,8 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
         ft = score.get("ft") if isinstance(score, dict) else None
         home_score = record.get("ft_home") if record.get("ft_home") is not None else record.get(source_config.get("full_time_home_field", ""))
         away_score = record.get("ft_away") if record.get("ft_away") is not None else record.get(source_config.get("full_time_away_field", ""))
+        if espn_home or espn_away:
+            home_score, away_score = espn_home.get("score"), espn_away.get("score")
         if isinstance(ft, list) and len(ft) == 2:
             home_score, away_score = ft[0], ft[1]
         ht = score.get("ht") if isinstance(score, dict) else None
@@ -252,7 +285,7 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
             "half_away_score": int(half_away) if half_away not in (None, "") else None,
         }
         if league_key and date_value and home and away:
-            row["source_record_id"] = f"{league_key}:{date_value}:{home}:{away}"
+            row["source_record_id"] = str(record.get("id") or f"{league_key}:{date_value}:{home}:{away}")
             row["match_id"] = row["source_record_id"]
         if record.get("source"):
             row["_upstream_source"] = str(record.get("source"))
