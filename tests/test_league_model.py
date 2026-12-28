@@ -189,12 +189,13 @@ def test_simultaneous_fixtures_share_identical_pre_match_features():
         away_team="A", home_score=0, away_score=2,
         record_fingerprint="b" * 64, raw_record={},
     )
-    rows, ratings_forward, _, _ = _build_rows([first, second])
-    reverse_rows, ratings_reverse, _, _ = _build_rows([second, first])
+    rows, ratings_forward, form_forward, _ = _build_rows([first, second])
+    reverse_rows, ratings_reverse, form_reverse, _ = _build_rows([second, first])
     assert len(rows) == 2
     assert len(reverse_rows) == 2
     assert rows[0][0] == rows[1][0]
     assert ratings_forward == ratings_reverse
+    assert form_forward == form_reverse
     db.close()
 
 
