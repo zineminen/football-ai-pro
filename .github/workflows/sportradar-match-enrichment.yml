@@ -1,69 +1,120 @@
 name: sportradar-odds-collection
-# Every 30 minutes, the API selects only fixtures due under the 24h/6h/1h/30m policy.
-# Each run is capped at two requests and the rolling 30-day odds quota is soft-capped.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - ".github/workflows/sportradar-match-enrichment.yml"
   schedule:
     - cron: "*/30 * * * *"
   workflow_dispatch:
-
 permissions:
   contents: read
-
 concurrency:
   group: sportradar-odds-collection
   cancel-in-progress: false
-
 jobs:
   enrich:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
-      - name: Validate collection token
+      - name: Resolve current production branch commit
+        id: production
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected_commit=$(curl --fail --silent --show-error \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/zineminen/football-ai-pro/branches/feature%2Ffootball-ai-pro-3.10" \
+            | python -c 'import json,sys; print(json.load(sys.stdin)["commit"]["sha"])')
+          if ! [[ "$expected_commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Could not resolve production branch commit."
+            exit 1
+          fi
+          echo "expected_commit=$expected_commit" >> "$GITHUB_OUTPUT"
+          echo "Production branch commit: $expected_commit"
+
+      - name: Wait for the exact Render production commit
+        shell: bash
+        env:
+          EXPECTED_COMMIT: ${{ steps.production.outputs.expected_commit }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..32}; do
+            code=$(curl --silent --show-error -o readiness.json -w "%{http_code}" \
+              --connect-timeout 10 --max-time 20 \
+              https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+            echo "Render readiness HTTP: $code"
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("deployment_commit") == sys.argv[1] else 1)' "$EXPECTED_COMMIT"; then
+              echo "Verified exact deployed production commit: $EXPECTED_COMMIT"
+              exit 0
+            fi
+            if [ "$attempt" -lt 32 ]; then sleep 15; fi
+          done
+          echo "::error::Render did not expose the latest production branch commit; refusing to run against stale code."
+          cat readiness.json || true
+          exit 1
+
+      - name: Run one quota-bounded prematch odds collection pass
         env:
           COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
         shell: bash
         run: |
+          set -euo pipefail
           if [ -z "$COLLECTION_TOKEN" ]; then
             echo "::error::FAP_COLLECTION_TOKEN is not configured."
             exit 1
           fi
-
-      - name: Collect due prematch odds with quota protection
-        env:
-          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
-          API_BASE_URL: https://football-ai-pro-api.onrender.com
-        shell: bash
-        run: |
-          for attempt in {1..5}; do
-            code=$(curl --silent --show-error --output response.json --write-out "%{http_code}" \
-              --connect-timeout 15 --max-time 90 \
-              --request POST \
-              --header "X-Collection-Token: $COLLECTION_TOKEN" \
-              "$API_BASE_URL/v1/providers/sportradar/odds-collection/run" || true)
-            echo "Odds collection attempt $attempt HTTP $code"
-            if [ "$code" = "200" ]; then
-              cat response.json
-              python - <<'PY'
+          code=$(curl --silent --show-error --output response.json --write-out "%{http_code}" \
+            --connect-timeout 15 --max-time 90 \
+            --request POST \
+            --header "X-Collection-Token: $COLLECTION_TOKEN" \
+            --header "Accept: application/json" \
+            "https://football-ai-pro-api.onrender.com/v1/providers/sportradar/odds-collection/run" || true)
+          echo "Odds collection HTTP $code"
+          cat response.json || true
+          if [ "$code" = "409" ]; then
+            echo "Another provider collection is running; this interval is skipped without a duplicate request."
+            exit 0
+          fi
+          if [ "$code" != "200" ]; then
+            echo "::error::Odds endpoint failed; no retry was issued."
+            exit 1
+          fi
+          python - <<'PY'
           import json
-          from pathlib import Path
-          report = json.loads(Path("response.json").read_text())
-          allowed = {"completed", "nothing_due", "no_upcoming_fixtures", "odds_soft_quota_cap"}
-          if report.get("status") not in allowed:
-              raise SystemExit(f"Unexpected odds collection status: {report.get('status')}")
+          import sys
+          with open("response.json", encoding="utf-8") as stream:
+              report = json.load(stream)
+          status = report.get("status")
+          if status in {"no_upcoming_fixtures", "nothing_due"}:
+              print(f"No odds snapshot was due: {status}")
+              sys.exit(0)
+          if status == "odds_soft_quota_cap":
+              print("Odds collection paused by the rolling 30-day safety cap; no provider call was made.")
+              sys.exit(0)
+          if status != "completed":
+              print(f"Unexpected odds collection status: {status}")
+              sys.exit(1)
+          requests = int(report.get("odds_requests") or 0)
+          snapshots = int(report.get("snapshots_created") or 0)
+          results = report.get("results") or []
+          if requests == 0:
+              print("No provider request was made in this pass.")
+              sys.exit(0)
+          unusable = [
+              item for item in results
+              if item.get("status") != "snapshot_saved"
+              or item.get("market_status") != "usable_1x2"
+              or item.get("one_x_two_status") != "calculated"
+              or int(item.get("bookmaker_count") or 0) < 1
+          ]
+          if snapshots != requests or len(results) != requests or unusable:
+              print(
+                  "Odds pass is incomplete:",
+                  f"requests={requests}",
+                  f"snapshots={snapshots}",
+                  f"unusable={len(unusable)}",
+              )
+              print(json.dumps(unusable, ensure_ascii=False))
+              sys.exit(1)
+          print(f"Saved {snapshots} complete pre-match 1X2 odds snapshots.")
           PY
-              exit 0
-            fi
-            if [ "$code" = "401" ] || [ "$code" = "403" ] || [ "$code" = "404" ]; then
-              cat response.json || true
-              exit 1
-            fi
-            cat response.json || true
-            if [ "$attempt" -lt 5 ]; then sleep 20; fi
-          done
-          echo "Odds collection endpoint remained unavailable after retries."
-          exit 1
