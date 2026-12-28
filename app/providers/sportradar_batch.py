@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
@@ -1636,8 +1637,13 @@ def _filter_odds_schedule_to_adult_competitions(
             for item in competitors
             if isinstance(item, dict) and item.get("age_group") not in (None, "")
         ]
-        youth_markers = ("u17", "u18", "u19", "u20", "u21", "u23", "youth", "junior")
-        if any(any(marker in age_group for marker in youth_markers) for age_group in age_groups):
+        youth_markers = ("youth", "junior", "academy")
+        def _is_youth_age_group(value: str) -> bool:
+            # Reject every under-age squad label, not just a short hard-coded list.
+            return any(marker in value for marker in youth_markers) or bool(
+                re.search(r"\\b(?:u\\s*-?\\s*\\d{1,2}|under\\s*-?\\s*\\d{1,2})\\b", value)
+            )
+        if any(_is_youth_age_group(age_group) for age_group in age_groups):
             excluded.append({
                 "sport_event_id": event.get("sport_event_id"),
                 "reason": "youth_age_group",
