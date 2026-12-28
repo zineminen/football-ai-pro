@@ -750,7 +750,7 @@ def retrain_all_models(
 ):
     """Run authenticated provider-free training synchronously; return only after commits."""
     global _model_retrain_all_running
-    expected_token = settings.sportradar_test_token
+    expected_token = settings.fap_collection_token or settings.sportradar_test_token
     if not expected_token or not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
         raise HTTPException(status_code=401, detail={"status": "unauthorized"})
     if _model_retrain_all_running:
@@ -802,7 +802,7 @@ def retrain_one_league(
     x_collection_token: str | None = Header(default=None),
 ):
     """Authenticated synchronous retraining for one league, safe to run as a short job."""
-    expected_token = settings.sportradar_test_token
+    expected_token = settings.fap_collection_token or settings.sportradar_test_token
     if not expected_token or not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
         raise HTTPException(status_code=401, detail={"status": "unauthorized"})
     key = league_key.upper()
@@ -847,7 +847,7 @@ async def reconcile_official_results(
 ):
     """Import official completed results from bounded adult-league Sportradar schedules."""
     global _last_result_reconcile_at
-    expected_token = settings.sportradar_test_token
+    expected_token = settings.fap_collection_token or settings.sportradar_test_token
     if not expected_token or not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
         raise HTTPException(status_code=401, detail={"status": "unauthorized"})
     if not settings.sportradar_api_key:
