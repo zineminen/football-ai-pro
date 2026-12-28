@@ -248,6 +248,30 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "18_event_timeline": ["goals", "yellow_cards", "red_cards", "substitutions", "var", "penalties", "own_goals", "stoppage_time", "event_time", "player", "team", "event_sequence"],
             },
         })
+        understat_leagues = {
+            "EPL": ("EPL", "Premier League"),
+            "LALIGA": ("La_Liga", "La Liga"),
+            "SERIE_A": ("Serie_A", "Serie A"),
+            "BUNDESLIGA": ("Bundesliga", "Bundesliga"),
+            "LIGUE_1": ("Ligue_1", "Ligue 1"),
+        }
+        if league in understat_leagues:
+            league_slug, league_name = understat_leagues[league]
+            feeds.append({
+                "name": "Understat shot locations",
+                "provider": "understat",
+                "refresh_interval_minutes": 1440,
+                "url": f"https://understat.com/getLeagueData/{league_slug}/{{season_year}}",
+                "format": "json",
+                "record_kind": "understat_shot_map",
+                "league_slug": league_slug,
+                "league_name": league_name,
+                "competition_scope": "adult_men_first_team",
+                "data_categories": ["19_shot_map"],
+                "provided_fields": {
+                    "19_shot_map": ["shot_location", "shot_foot_or_head", "shot_scored", "shot_blocked", "shot_zone", "shot_xg", "shot_assist_player"],
+                },
+            })
         registry[league] = feeds
     return registry
 
