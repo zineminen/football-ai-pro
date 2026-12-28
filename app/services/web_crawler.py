@@ -702,11 +702,12 @@ async def collect_registered_sources(
                         db.rollback()
                     else:
                         db.commit()
-                result.update({"status": "parsed", "stored": inserted,
+                source_status = "parsed" if rows else "empty"
+                result.update({"status": source_status, "stored": inserted,
                                "odds_snapshots_stored": odds_stored,
                                "identity_rejected": identity_rejected, "dry_run": dry_run})
-                _record_source_state(key, name, status="parsed", rows_seen=len(rows),
-                                     success=True, attempted_at=now_utc)
+                _record_source_state(key, name, status=source_status, rows_seen=len(rows),
+                                     success=bool(rows), attempted_at=now_utc)
                 total_stored += inserted
             except httpx.HTTPStatusError as exc:
                 result["reason"] = f"HTTP_{exc.response.status_code}"
