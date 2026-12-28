@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: "15 3 * * *"
   workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/verified-result-reconciliation.yml"
 
 permissions:
   contents: read
@@ -27,7 +30,7 @@ jobs:
           fi
       - name: Reconcile official completed results
         env:
-          COLLECTION_TOKEN: ${{ secrets.SPORTRADAR_TEST_TOKEN }}
+          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
           API_BASE_URL: https://football-ai-pro-api.onrender.com
         run: |
           curl --fail-with-body --silent --show-error \
