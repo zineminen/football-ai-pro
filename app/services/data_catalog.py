@@ -1,0 +1,158 @@
+"""Canonical 20-block collection contract and freshness-aware crawl planner.
+
+The manifest mirrors the user's 20-block API screenshot. It separates pre-match
+features from post-match labels so results and in-play facts cannot leak into
+pre-kickoff prediction features.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+DATA_BLOCKS: dict[str, dict[str, Any]] = {
+    "01_match_basics": {"name": "比赛基础信息", "phase": "both", "fields": [
+        "match_id", "competition_name", "competition_id", "season", "round", "stage",
+        "group", "kickoff_utc", "timezone", "match_type", "competition_category", "match_status"]},
+    "02_team_identity": {"name": "主客队信息", "phase": "pre", "fields": [
+        "home_team_id", "away_team_id", "home_team_name_zh", "away_team_name_zh",
+        "home_team_name_en", "away_team_name_en", "team_country", "league_membership",
+        "team_abbreviation", "team_logo", "team_category", "team_relationship"]},
+    "03_venue": {"name": "场地信息", "phase": "pre", "fields": [
+        "venue_name", "venue_city", "venue_country", "venue_capacity", "home_away_marker",
+        "neutral_venue", "venue_altitude", "venue_type"]},
+    "04_referee": {"name": "裁判信息", "phase": "pre", "fields": [
+        "referee_id", "referee_name", "referee_country", "referee_matches_officiated",
+        "yellow_card_tendency", "red_card_tendency", "penalty_tendency",
+        "historical_refereeing_profile", "referee_announced_at"]},
+    "05_result_labels": {"name": "比赛结果标签", "phase": "post", "fields": [
+        "full_time_score", "half_time_score", "result_1x2", "total_goals", "goal_difference",
+        "both_teams_scored", "over_under_result", "asian_handicap_result"]},
+    "06_team_form": {"name": "赛前球队状态", "phase": "pre", "fields": [
+        "last5_results", "last10_results", "goals_for", "goals_against", "points",
+        "avg_goals_for", "avg_goals_against", "home_away_form", "away_fatigue", "form_cycle"]},
+    "07_team_technical_trends": {"name": "赛前球队技术趋势", "phase": "pre", "fields": [
+        "rolling_possession", "shots", "shots_on_target", "pass_completion_rate",
+        "tackles", "interceptions", "fouls", "corners", "xg", "xga", "transition_efficiency"]},
+    "08_player_form": {"name": "赛前球员状态", "phase": "pre", "fields": [
+        "player_last5_appearances", "player_last10_appearances", "starts", "minutes",
+        "goals", "assists", "ratings", "shots", "passes", "tackles", "xg", "xa",
+        "yellow_cards", "red_cards"]},
+    "09_player_workload": {"name": "球员负荷/疲劳", "phase": "pre", "fields": [
+        "appearances_7d", "appearances_14d", "appearances_30d", "minutes_7d",
+        "minutes_14d", "minutes_30d", "rest_days", "consecutive_starts",
+        "consecutive_appearances", "consecutive_substitute_appearances",
+        "substitute_to_start_count"]},
+    "10_lineup": {"name": "阵容信息", "phase": "pre", "fields": [
+        "lineup_confirmed", "lineup_published_at", "formation", "starting_xi",
+        "substitutes", "player_positions", "shirt_numbers", "captain",
+        "absent_players", "injury_suspension_list"]},
+    "11_squad_strength": {"name": "阵容强度", "phase": "pre", "fields": [
+        "starting_xi_market_value", "average_player_rating", "missing_core_players",
+        "starting_lineup_stability", "average_age", "experience", "formation_structure",
+        "bench_depth"]},
+    "12_schedule_density": {"name": "赛程密集度", "phase": "pre", "fields": [
+        "previous_match_time", "next_match_time", "matches_7d", "matches_14d",
+        "matches_30d", "consecutive_away_matches", "cross_border_travel",
+        "cross_continent_travel", "cup_league_schedule_mix"]},
+    "13_table_pressure": {"name": "积分/排名压力", "phase": "pre", "fields": [
+        "pre_match_rank", "pre_match_points", "gap_to_team_above", "gap_to_european_places",
+        "gap_to_relegation_zone", "matches_remaining", "qualification_situation",
+        "knockout_situation"]},
+    "14_odds": {"name": "赔率数据", "phase": "pre", "fields": [
+        "european_1x2_odds", "asian_handicap_odds", "over_under_odds",
+        "opening_odds", "opening_timestamp", "bookmaker", "multi_bookmaker_average"]},
+    "15_market_movement": {"name": "盘口变化", "phase": "pre", "fields": [
+        "opening_line", "current_line", "pre_match_line", "opening_water",
+        "current_water", "water_movement", "line_direction", "line_change_timestamp",
+        "bookmaker_disagreement", "odds_volatility"]},
+    "16_postmatch_team_stats": {"name": "赛后球队统计", "phase": "post", "fields": [
+        "possession", "shots", "shots_on_target", "passes", "pass_completion_rate",
+        "fouls", "corners", "offsides", "yellow_cards", "red_cards", "xg", "xga"]},
+    "17_postmatch_player_stats": {"name": "赛后球员统计", "phase": "post", "fields": [
+        "player_rating", "minutes", "goals", "assists", "shots", "key_passes",
+        "crosses", "tackles", "interceptions", "clearances", "blocks", "saves", "xg", "xa"]},
+    "18_event_timeline": {"name": "事件时间线", "phase": "post", "fields": [
+        "goals", "yellow_cards", "red_cards", "substitutions", "var", "penalties",
+        "own_goals", "stoppage_time", "event_time", "player", "team", "event_sequence"]},
+    "19_shot_map": {"name": "射门图", "phase": "post", "fields": [
+        "shot_location", "goal_location", "shot_foot_or_head", "shot_scored",
+        "shot_blocked", "shot_zone", "shot_xg", "shot_assist_player"]},
+    "20_data_quality": {"name": "数据质量字段", "phase": "both", "fields": [
+        "available_at", "pulled_at", "is_pre_kickoff", "quality_status",
+        "source_name", "missing_rate", "update_status"]},
+}
+
+# Maximum age by block. Odds are handled by explicit kickoff-relative snapshots.
+MAX_AGE_MINUTES = {
+    "01_match_basics": 360, "02_team_identity": 10080, "03_venue": 10080,
+    "04_referee": 360, "06_team_form": 360, "07_team_technical_trends": 720,
+    "08_player_form": 360, "09_player_workload": 360, "10_lineup": 15,
+    "11_squad_strength": 360, "12_schedule_density": 360, "13_table_pressure": 360,
+    "14_odds": 5, "15_market_movement": 5, "20_data_quality": 5,
+}
+ODDS_SNAPSHOT_MINUTES = {"T-120": 120, "T-60": 60, "T-30": 30}
+ODDS_SNAPSHOT_TOLERANCE_MINUTES = 7
+
+
+def _present(value: Any) -> bool:
+    return value is not None and value != "" and value != [] and value != {}
+
+
+def missing_fields(block_key: str, payload: dict[str, Any]) -> list[str]:
+    fields = DATA_BLOCKS[block_key]["fields"]
+    return [field for field in fields if not _present(payload.get(field))]
+
+
+def due_odds_snapshot(kickoff_utc: datetime, now_utc: datetime | None = None) -> str | None:
+    now = now_utc or datetime.now(timezone.utc)
+    kickoff = kickoff_utc if kickoff_utc.tzinfo else kickoff_utc.replace(tzinfo=timezone.utc)
+    minutes_to_kickoff = (kickoff.astimezone(timezone.utc) - now.astimezone(timezone.utc)).total_seconds() / 60
+    for slot, target in ODDS_SNAPSHOT_MINUTES.items():
+        if abs(minutes_to_kickoff - target) <= ODDS_SNAPSHOT_TOLERANCE_MINUTES:
+            return slot
+    return None
+
+
+def collection_plan(match_payload: dict[str, Any], category_payloads: dict[str, dict[str, Any]],
+                    now_utc: datetime | None = None) -> dict[str, Any]:
+    """Return only missing, stale, or kickoff-window-due blocks for this fixture."""
+    now = now_utc or datetime.now(timezone.utc)
+    kickoff_raw = match_payload.get("kickoff_utc")
+    kickoff = None
+    if kickoff_raw:
+        try:
+            kickoff = datetime.fromisoformat(str(kickoff_raw).replace("Z", "+00:00"))
+        except ValueError:
+            kickoff = None
+    finished = str(match_payload.get("match_status", "")).lower() in {"finished", "closed", "ended"}
+    due: list[dict[str, Any]] = []
+    for key, spec in DATA_BLOCKS.items():
+        if key == "20_data_quality":
+            due.append({"block": key, "missing_fields": missing_fields(key, category_payloads.get(key, {})),
+                        "reason": "quality_audit"})
+            continue
+        if spec["phase"] == "post" and not finished:
+            continue
+        if spec["phase"] == "pre" and finished:
+            continue
+        current = category_payloads.get(key, {})
+        absent = missing_fields(key, current)
+        stale = False
+        pulled = current.get("pulled_at")
+        max_age = MAX_AGE_MINUTES.get(key)
+        if pulled and max_age:
+            try:
+                captured = datetime.fromisoformat(str(pulled).replace("Z", "+00:00"))
+                stale = (now - captured.astimezone(timezone.utc)).total_seconds() > max_age * 60
+            except ValueError:
+                stale = True
+        elif not pulled and current:
+            stale = True
+        if key in {"14_odds", "15_market_movement"}:
+            slot = due_odds_snapshot(kickoff, now) if kickoff else None
+            if slot:
+                due.append({"block": key, "missing_fields": absent, "reason": "scheduled_odds_snapshot", "snapshot_slot": slot})
+                continue
+        if absent or stale:
+            due.append({"block": key, "missing_fields": absent, "reason": "missing_or_stale"})
+    return {"blocks_total": len(DATA_BLOCKS), "blocks_due": len(due), "collection_plan": due}
