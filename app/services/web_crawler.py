@@ -1218,7 +1218,7 @@ async def collect_registered_sources(
                     cutoff_date = (now_utc - timedelta(days=45)).date()
                     selected_matches = []
                     for match_item in match_items if isinstance(match_items, list) else []:
-                        if not isinstance(match_item, dict) or not (match_item.get("isResult") is True or str(match_item.get("isResult") or "").lower() == "true"):
+                        if not isinstance(match_item, dict) or not (match_item.get("isResult") is True or str(match_item.get("isResult") or "").lower() in {"true", "1"}):
                             continue
                         match_date_value = str(match_item.get("datetime") or match_item.get("date") or "")[:10]
                         try:
