@@ -1117,11 +1117,14 @@ async def collect_registered_sources(
                 source_results.append({"source": source.get("name", "blocked_provider"), "status": "blocked", "reason": "provider_explicitly_excluded"})
                 continue
             name, fmt = source["name"], source["format"]
+            provider = str(source.get("provider") or name).strip().lower()
             now_utc = datetime.now(timezone.utc)
+            season_year = now_utc.year if now_utc.month >= 7 else now_utc.year - 1
             url = str(source["url"]).replace("{today}", now_utc.strftime("%Y%m%d")).replace(
                 "{week_ahead}", (now_utc + timedelta(days=7)).strftime("%Y%m%d")).replace(
                 "{past_week_iso}", (now_utc - timedelta(days=7)).date().isoformat()).replace(
-                "{week_ahead_iso}", (now_utc + timedelta(days=7)).date().isoformat())
+                "{week_ahead_iso}", (now_utc + timedelta(days=7)).date().isoformat()).replace(
+                "{season_year}", str(season_year))
             result = {"source": name, "provider": str(source.get("provider") or name),
                       "format": fmt, "url": url, "status": "failed",
                       "rows_seen": 0, "stored": 0}
@@ -1133,7 +1136,15 @@ async def collect_registered_sources(
                 continue
             _record_source_state(key, name, status="fetching", attempted_at=now_utc)
             request_headers = {}
-            if str(source.get("provider") or "").strip().lower() == "sportmonks":
+            understat_errors = []
+            if provider == "understat":
+                request_headers = {
+                    "User-Agent": "Mozilla/5.0 (compatible; FootballAIProCrawler/1.0)",
+                    "X-Requested-With": "XMLHttpRequest",
+                    "Referer": "https://understat.com/",
+                    "Accept": "application/json, text/javascript, */*; q=0.01",
+                }
+            if provider == "sportmonks":
                 token = os.getenv(str(source.get("auth_env_var") or "SPORTMONKS_API_TOKEN"), "")
                 if not token:
                     result.update({"status": "missing_credentials", "reason": "SPORTMONKS_API_TOKEN_not_configured"})
@@ -1183,15 +1194,60 @@ async def collect_registered_sources(
                 source_results.append(result)
                 continue
             try:
-                response = await client.get(url)
+                response = await client.get(url, headers=request_headers, timeout=45 if request_headers else 25)
                 response.raise_for_status()
                 if len(response.content) > 15_000_000:
                     result["reason"] = "response_too_large"
                     source_results.append(result)
                     continue
-                rows = parse_source_payload(response.content, response.headers.get("content-type", ""),
-                                            fmt, source.get("field_map", {}),
-                                            source_config=source, league_key=key)
+                if provider == "understat":
+                    league_data = response.json()
+                    match_items = league_data.get("dates", []) if isinstance(league_data, dict) else []
+                    league_teams = league_data.get("teams", {}) if isinstance(league_data, dict) else {}
+                    cutoff_date = (now_utc - timedelta(days=45)).date()
+                    selected_matches = []
+                    for match_item in match_items if isinstance(match_items, list) else []:
+                        if not isinstance(match_item, dict) or not (match_item.get("isResult") is True or str(match_item.get("isResult") or "").lower() == "true"):
+                            continue
+                        match_date_value = str(match_item.get("datetime") or match_item.get("date") or "")[:10]
+                        try:
+                            if datetime.fromisoformat(match_date_value).date() >= cutoff_date:
+                                selected_matches.append(match_item)
+                        except ValueError:
+                            continue
+                    semaphore = asyncio.Semaphore(4)
+                    async def fetch_understat_match(match_item):
+                        match_id = match_item.get("id")
+                        if match_id is None:
+                            return []
+                        match_url = f"https://understat.com/getMatchData/{quote(str(match_id))}"
+                        if not _safe_url(match_url):
+                            understat_errors.append("unsafe_match_url")
+                            return []
+                        async with semaphore:
+                            try:
+                                match_response = await client.get(match_url, headers=request_headers, timeout=45)
+                                if match_response.status_code != 200:
+                                    understat_errors.append(f"match_{match_id}_http_{match_response.status_code}")
+                                    return []
+                                if len(match_response.content) > MAX_RESPONSE_BYTES:
+                                    understat_errors.append(f"match_{match_id}_response_too_large")
+                                    return []
+                                match_record = {"match_meta": match_item, "league_teams": league_teams, "match_data": match_response.json()}
+                                match_payload = json.dumps([match_record]).encode("utf-8")
+                                return parse_source_payload(match_payload, "application/json", "json",
+                                                            source_config=source, league_key=key)
+                            except (httpx.HTTPError, ValueError) as exc:
+                                understat_errors.append(f"match_{match_id}_{type(exc).__name__}")
+                                return []
+                    match_results = await asyncio.gather(*(fetch_understat_match(item) for item in selected_matches))
+                    rows = [row for group in match_results for row in group]
+                    result["understat_matches_considered"] = len(selected_matches)
+                    result["understat_match_fetch_errors"] = len(understat_errors)
+                else:
+                    rows = parse_source_payload(response.content, response.headers.get("content-type", ""),
+                                                fmt, source.get("field_map", {}),
+                                                source_config=source, league_key=key)
                 result["rows_seen"] = len(rows)
                 total_seen += len(rows)
                 inserted = 0
@@ -1282,12 +1338,14 @@ async def collect_registered_sources(
                         db.rollback()
                     else:
                         db.commit()
-                source_status = "parsed" if rows else "empty"
+                source_status = ("partial" if rows else "error") if provider == "understat" and understat_errors else "parsed" if rows else "empty"
+                if understat_errors:
+                    result["reason"] = f"{len(understat_errors)} Understat match detail requests failed"
                 result.update({"status": source_status, "stored": inserted,
                                "odds_snapshots_stored": odds_stored,
                                "identity_rejected": identity_rejected, "dry_run": dry_run})
                 _record_source_state(key, name, status=source_status, rows_seen=len(rows),
-                                     success=bool(rows), attempted_at=now_utc)
+                                     success=bool(rows), attempted_at=now_utc, error=result.get("reason"))
                 total_stored += inserted
             except httpx.HTTPStatusError as exc:
                 result["reason"] = f"HTTP_{exc.response.status_code}"
@@ -1330,7 +1388,7 @@ async def collect_registered_sources(
     return {"status": "completed", "league_key": key, "sources_attempted": len(sources),
             "derived_records_updated": derived_records_updated,
             "block_quality_counts": block_quality_counts,
-            "sources_parsed": sum(1 for x in source_results if x["status"] == "parsed"),
+            "sources_parsed": sum(1 for x in source_results if x["status"] in {"parsed", "partial"}),
             "sources_skipped_fresh": sum(1 for x in source_results if x["status"] == "skipped_fresh"),
             "rows_seen": total_seen, "stored": total_stored, "training_imported": 0,
             "source_results": source_results,
