@@ -26,7 +26,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.config import settings
 from app.database import Base, SessionLocal
 from app.leagues import LEAGUES
-from app.models import utcnow
+from app.models import utcnow, OddsMarketSnapshot
 
 router = APIRouter()
 
@@ -95,6 +95,76 @@ def _source_refresh_due(db, league_key: str, source: dict[str, Any], now: dateti
             if any(payload.get(field) in (None, "", [], {}) for field in required):
                 return True, "required_fields_missing"
     return False, "fresh_and_complete"
+
+
+
+
+
+def _store_odds_quotes(db, league_key: str, match_key: str, row: dict[str, Any],
+                       source_name: str, observed_at: datetime) -> int:
+    kickoff_raw = row.get("kickoff_utc")
+    if not kickoff_raw:
+        return 0
+    try:
+        kickoff = datetime.fromisoformat(str(kickoff_raw).replace("Z", "+00:00"))
+    except ValueError:
+        return 0
+    stored = 0
+    for quote in row.get("_odds_quotes") or []:
+        bookmaker = str(quote.get("bookmaker") or "").strip()
+        market_type = quote.get("market_type")
+        odds = quote.get("decimal_odds")
+        line = quote.get("handicap_line")
+        if not bookmaker or not isinstance(odds, dict):
+            continue
+        captured_raw = quote.get("captured_at")
+        captured = observed_at
+        if captured_raw:
+            try:
+                captured = datetime.fromisoformat(str(captured_raw).replace("Z", "+00:00"))
+            except ValueError:
+                continue
+        stage = classify_snapshot_stage(
+            kickoff, captured,
+            source_marks_opening=quote.get("source_marks_opening") is True,
+        )
+        if stage is None:
+            continue
+        try:
+            normalized = validate_market_snapshot(
+                str(market_type), str(line) if line is not None else None,
+                odds, is_pre_kickoff=captured < kickoff,
+            )
+        except (TypeError, ValueError):
+            continue
+        line_key = str(line) if line is not None else ""
+        snapshot = db.scalar(select(OddsMarketSnapshot).where(
+            OddsMarketSnapshot.league_key == league_key,
+            OddsMarketSnapshot.canonical_match_key == match_key,
+            OddsMarketSnapshot.source_name == source_name,
+            OddsMarketSnapshot.bookmaker == bookmaker,
+            OddsMarketSnapshot.market_type == market_type,
+            OddsMarketSnapshot.handicap_line == line_key,
+            OddsMarketSnapshot.snapshot_stage == stage,
+        ))
+        if snapshot is None:
+            snapshot = OddsMarketSnapshot(
+                league_key=league_key, canonical_match_key=match_key,
+                source_name=source_name, bookmaker=bookmaker,
+                market_type=market_type, handicap_line=line_key,
+                snapshot_stage=stage, captured_at=captured, kickoff_utc=kickoff,
+            )
+            db.add(snapshot)
+        snapshot.captured_at = captured
+        snapshot.kickoff_utc = kickoff
+        snapshot.decimal_odds = normalized["decimal_odds"]
+        snapshot.no_vig_probabilities = normalized["no_vig_probabilities"]
+        snapshot.overround = normalized["overround"]
+        snapshot.is_pre_kickoff = captured < kickoff
+        snapshot.quality_status = "accessible"
+        snapshot.raw_payload = quote.get("raw") or {}
+        stored += 1
+    return stored
 
 
 def _record_source_state(league_key: str, source_name: str, *, status: str,
@@ -192,7 +262,7 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
     if not already_seen:
         observations.append({'source': source_name, 'source_url': source_url,
                              'source_record_id': source_record_id, 'observed_at': observed_at})
-    protected = {'_source_observations', '_field_conflicts'}
+    protected = {'_source_observations', '_field_conflicts', '_odds_quotes'}
     for field, value in incoming.items():
         if field in protected or value in (None, '', [], {}):
             continue
@@ -408,6 +478,7 @@ def review_quarantine_record(
 # Multi-source collection route. Sources are explicit per-league registrations, not
 # discovered from arbitrary pages. Each source fails independently.
 from app.services.source_adapters import load_source_registry, parse_source_payload, SourceConfigError
+from app.services.odds_math import classify_snapshot_stage, validate_market_snapshot
 
 
 @router.get("/v1/crawler/sources")
@@ -489,6 +560,7 @@ async def collect_registered_sources(
                 result["rows_seen"] = len(rows)
                 total_seen += len(rows)
                 inserted = 0
+                odds_stored = 0
                 identity_rejected = 0
                 with SessionLocal() as db:
                     # Backfill canonical identities for prior crawler rows once per league.
@@ -532,6 +604,7 @@ async def collect_registered_sources(
                             score, reasons = validate_record(key, existing.payload, existing.source_url, existing.source_name)
                             existing.quality_score, existing.reasons = score, reasons
                             existing.status = "quarantined" if not reasons else "rejected"
+                            odds_stored += _store_odds_quotes(db, key, match_key, row, name, now_utc)
                             continue
                         row["_source_observations"] = [{
                             "source": name, "source_url": url, "source_record_id": record_id,
@@ -544,12 +617,14 @@ async def collect_registered_sources(
                             status="quarantined" if not reasons else "rejected",
                             quality_score=score, reasons=reasons, payload=row,
                         ))
+                        odds_stored += _store_odds_quotes(db, key, match_key, row, name, now_utc)
                         inserted += 1
                     if dry_run:
                         db.rollback()
                     else:
                         db.commit()
                 result.update({"status": "parsed", "stored": inserted,
+                               "odds_snapshots_stored": odds_stored,
                                "identity_rejected": identity_rejected, "dry_run": dry_run})
                 _record_source_state(key, name, status="parsed", rows_seen=len(rows),
                                      success=True, attempted_at=now_utc)
