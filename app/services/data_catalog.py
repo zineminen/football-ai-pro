@@ -208,19 +208,50 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
                     values = [player.get(source_field) for player in players if player.get(source_field) is not None]
                     value = values or value
             elif block_key == "18_event_timeline":
-                events = row.get("goal_events") if isinstance(row.get("goal_events"), list) else []
-                if field == "goals" or field == "event_sequence":
+                events = row.get("event_timeline") if isinstance(row.get("event_timeline"), list) else row.get("goal_events") if isinstance(row.get("goal_events"), list) else []
+                event_types = [str(event.get("type") or "").casefold() for event in events]
+                if field == "goals":
+                    value = [event for event in events if "goal" in str(event.get("type") or "").casefold() or event.get("scorer")] or value
+                elif field == "event_sequence":
                     value = events or value
                 elif field == "event_time":
                     value = [event.get("minute") for event in events if event.get("minute") is not None] or value
                 elif field == "player":
-                    value = [event.get("scorer") for event in events if event.get("scorer")] or value
+                    value = [event.get("player") or event.get("scorer") for event in events if event.get("player") or event.get("scorer")] or value
                 elif field == "team":
                     value = [event.get("side") for event in events if event.get("side")] or value
+                elif field == "yellow_cards":
+                    value = [event for event in events if "yellow" in str(event.get("type") or "").casefold()] or value
+                elif field == "red_cards":
+                    value = [event for event in events if "red" in str(event.get("type") or "").casefold()] or value
+                elif field == "substitutions":
+                    value = [event for event in events if "substitution" in str(event.get("type") or "").casefold() or "substitution" in str(event.get("type") or "").casefold()] or value
+                elif field == "var":
+                    value = [event for event in events if "var" in str(event.get("type") or "").casefold()] or value
+                elif field == "stoppage_time":
+                    value = [event for event in events if event.get("extra_minute") not in (None, "", 0, "0")] or value
                 elif field == "penalties":
                     value = [event for event in events if "penalty" in str(event.get("type") or "").casefold()] or value
                 elif field == "own_goals":
                     value = [event for event in events if "own goal" in str(event.get("type") or "").casefold()] or value
+            elif block_key == "19_shot_map":
+                shots = row.get("shot_map") if isinstance(row.get("shot_map"), list) else []
+                if field == "shot_location":
+                    value = [shot.get("shot_location") or {"x": shot.get("x"), "y": shot.get("y")} for shot in shots if shot.get("x") is not None and shot.get("y") is not None] or value
+                elif field == "goal_location":
+                    value = [shot.get("goal_location") for shot in shots if shot.get("goal_location") is not None] or value
+                elif field == "shot_foot_or_head":
+                    value = [shot.get("shot_foot_or_head") for shot in shots if shot.get("shot_foot_or_head")] or value
+                elif field == "shot_scored":
+                    value = [shot.get("shot_scored") for shot in shots if shot.get("shot_scored") is not None] or value
+                elif field == "shot_blocked":
+                    value = [shot.get("shot_blocked") for shot in shots if shot.get("shot_blocked") is not None] or value
+                elif field == "shot_zone":
+                    value = [shot.get("shot_zone") for shot in shots if shot.get("shot_zone") is not None] or value
+                elif field == "shot_xg":
+                    value = [shot.get("shot_xg") for shot in shots if shot.get("shot_xg") is not None] or value
+                elif field == "shot_assist_player":
+                    value = [shot.get("shot_assist_player") for shot in shots if shot.get("shot_assist_player")] or value
             elif block_key == "06_team_form":
                 derived = row.get("derived_team_form") if isinstance(row.get("derived_team_form"), dict) else {}
                 value = derived.get(field, value)
