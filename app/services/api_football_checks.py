@@ -72,4 +72,5 @@ async def api_football_coverage_check(x_collection_token: str | None = Header(de
             "category": exc.category,
             "upstream_status": exc.status_code,
             "message": str(exc),
+            "diagnostics": exc.diagnostics,
         }) from None

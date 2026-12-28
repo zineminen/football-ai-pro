@@ -61,12 +61,17 @@ def test_api_football_coverage_check_sanitizes_auth_failure(monkeypatch):
             return ProviderStatus("api_football", True, "configured")
 
         async def fetch_league_coverage(self, league_id, season):
-            raise ApiFootballAPIError("authentication_or_entitlement", "API-Football rejected the key.", 403)
+            raise ApiFootballAPIError("provider_error", "API-Football reported a provider-side query error.", 200, {
+                "provider_error_shape": "object",
+                "provider_error_fields": ["season"],
+                "provider_error_count": 1,
+            })
 
     monkeypatch.setattr(checks, "ApiFootballClient", FakeClient)
     monkeypatch.setattr(checks.settings, "sportradar_test_token", "collection-test-token")
     monkeypatch.setattr(checks, "_last_check_at", -1_000_000.0)
     response = client.post("/v1/providers/api-football/coverage-check", headers={"X-Collection-Token": "collection-test-token"})
     assert response.status_code == 502
-    assert response.json()["detail"]["category"] == "authentication_or_entitlement"
+    assert response.json()["detail"]["category"] == "provider_error"
+    assert response.json()["detail"]["diagnostics"]["provider_error_fields"] == ["season"]
     assert "API_FOOTBALL_API_KEY" not in response.text
