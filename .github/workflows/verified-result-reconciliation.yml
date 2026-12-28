@@ -1,7 +1,6 @@
 name: verified-result-reconciliation
 
 on:
-  # The API enforces a six-hour full-pass cooldown; schedule after that window.
   schedule:
     - cron: "0 9 * * *"
   workflow_dispatch:
@@ -16,36 +15,95 @@ concurrency:
 jobs:
   reconcile:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - name: Validate collection token
+      - name: Resolve current production branch commit
+        id: production
         env:
-          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
-          if [ -z "$COLLECTION_TOKEN" ]; then
-            echo "::error::Repository secret FAP_COLLECTION_TOKEN is not configured."
+          set -euo pipefail
+          expected_commit=$(curl --fail --silent --show-error \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/zineminen/football-ai-pro/branches/feature%2Ffootball-ai-pro-3.10" \
+            | python -c 'import json,sys; print(json.load(sys.stdin)["commit"]["sha"])')
+          if ! [[ "$expected_commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Could not resolve production branch commit."
             exit 1
           fi
+          echo "expected_commit=$expected_commit" >> "$GITHUB_OUTPUT"
 
-      - name: Reconcile official completed results
+      - name: Wait for the exact Render production commit
+        shell: bash
+        env:
+          EXPECTED_COMMIT: ${{ steps.production.outputs.expected_commit }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..32}; do
+            code=$(curl --silent --show-error -o readiness.json -w "%{http_code}" \
+              --connect-timeout 10 --max-time 20 \
+              https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("deployment_commit") == sys.argv[1] else 1)' "$EXPECTED_COMMIT"; then
+              echo "Verified exact deployed production commit: $EXPECTED_COMMIT"
+              exit 0
+            fi
+            if [ "$attempt" -lt 32 ]; then sleep 15; fi
+          done
+          echo "::error::Render is not serving the current production branch commit."
+          cat readiness.json || true
+          exit 1
+
+      - name: Reconcile official adult-league results once
         env:
           COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
           API_BASE_URL: https://football-ai-pro-api.onrender.com
+        shell: bash
         run: |
-          curl --fail-with-body --silent --show-error \
-            --connect-timeout 30 --max-time 300 \
-            --retry 2 --retry-delay 10 --retry-all-errors \
-            -X POST "$API_BASE_URL/v1/results/reconcile" \
-            -H "X-Collection-Token: $COLLECTION_TOKEN" \
-            -H "Accept: application/json" \
-            -o reconciliation-report.json
+          set -euo pipefail
+          if [ -z "$COLLECTION_TOKEN" ]; then
+            echo "::error::FAP_COLLECTION_TOKEN is not configured."
+            exit 1
+          fi
+          code=$(curl --silent --show-error --output reconciliation-report.json --write-out "%{http_code}" \
+            --connect-timeout 15 --max-time 300 \
+            --request POST "$API_BASE_URL/v1/results/reconcile" \
+            --header "X-Collection-Token: $COLLECTION_TOKEN" \
+            --header "Accept: application/json" || true)
+          echo "Reconciliation HTTP $code"
+          cat reconciliation-report.json || true
+          if [ "$code" != "200" ]; then
+            echo "::error::Reconciliation did not complete; no retry was issued."
+            exit 1
+          fi
           python - <<'PY'
           import json
-          from pathlib import Path
-          report = json.loads(Path("reconciliation-report.json").read_text())
-          print(json.dumps(report, ensure_ascii=False, indent=2))
-          if report.get("status") != "completed_with_possible_partial_coverage":
-              raise SystemExit("Result reconciliation was partial or failed.")
-          if report.get("failed_leagues"):
-              raise SystemExit("One or more leagues failed reconciliation.")
+          import sys
+          with open("reconciliation-report.json", encoding="utf-8") as stream:
+              report = json.load(stream)
+          leagues = report.get("leagues") or {}
+          failed = report.get("failed_leagues") or []
+          planned = int(report.get("provider_requests_planned") or 0)
+          made = int(report.get("provider_requests_made") or 0)
+          unprocessed = [key for key, value in leagues.items() if value.get("status") != "processed"]
+          print(
+              "Result reconciliation:",
+              f"status={report.get('status')}",
+              f"provider_requests={made}/{planned}",
+              f"failed_leagues={failed}",
+              f"unprocessed={unprocessed}",
+              f"inserted={report.get('inserted', 0)}",
+              f"already_present={report.get('already_present', 0)}",
+          )
+          if (
+              report.get("status") != "completed_with_possible_partial_coverage"
+              or planned != 7
+              or made != planned
+              or failed
+              or unprocessed
+          ):
+              print("Result reconciliation was partial; do not count it as a verified refresh.")
+              sys.exit(1)
+          print("All seven adult-league result feeds were processed.")
           PY
