@@ -1549,6 +1549,53 @@ def _classify_odds_response(data: Any) -> dict[str, Any]:
     }
 
 
+def _match_odds_schedule_events(
+    fixtures: list[dict[str, Any]],
+    odds_events: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Join the local adult-fixture slate to the Odds Comparison slate by exact SR event ID only.
+
+    Local fixtures are already constrained to verified adult competitions. Do not
+    fall back to team names or kickoff proximity: ambiguous joins can attach another
+    competition, age group, or event's market prices to the wrong match.
+    """
+    schedule_by_id: dict[str, dict[str, Any]] = {}
+    for event in odds_events if isinstance(odds_events, list) else []:
+        if not isinstance(event, dict):
+            continue
+        event_id = event.get("sport_event_id")
+        if (
+            isinstance(event_id, str)
+            and event_id.startswith("sr:sport_event:")
+            and event_id.removeprefix("sr:sport_event:").isdigit()
+        ):
+            schedule_by_id[event_id] = event
+
+    matched = []
+    unmatched_fixture_ids = []
+    for fixture in fixtures if isinstance(fixtures, list) else []:
+        if not isinstance(fixture, dict):
+            continue
+        event_id = fixture.get("sport_event_id")
+        if isinstance(event_id, str) and event_id in schedule_by_id:
+            matched.append({
+                **fixture,
+                "odds_schedule_event": schedule_by_id[event_id],
+                "odds_schedule_match_method": "exact_sport_event_id",
+            })
+        else:
+            unmatched_fixture_ids.append(event_id)
+
+    return {
+        "matched_count": len(matched),
+        "unmatched_fixture_count": len(unmatched_fixture_ids),
+        "schedule_event_count": len(schedule_by_id),
+        "matched_fixtures": matched,
+        "unmatched_fixture_event_ids": unmatched_fixture_ids,
+        "join_policy": "exact_sport_event_id_only; no team-name or kickoff-time fallback",
+    }
+
+
 def _odds_collection_stage(kickoff_utc: datetime, now: datetime | None = None) -> tuple[str, timedelta, float]:
     """Return a kickoff-relative odds collection stage and its refresh cadence."""
     observed = now or datetime.now(timezone.utc)
