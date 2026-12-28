@@ -21,6 +21,15 @@ MIN_TRAINING_MATCHES = 100
 MIN_TEAMS = 8
 MODEL_VERSION = "fapro-softmax-1.4-draw-proximity"
 FEATURE_COUNT = 7
+FEATURE_NAMES = [
+    "intercept",
+    "elo_difference",
+    "recent_points_difference",
+    "recent_goal_difference",
+    "elo_closeness",
+    "recent_points_closeness",
+    "recent_goal_difference_closeness",
+]
 CLASS_NAMES = ["home_win", "draw", "away_win"]
 MARGIN_CLASS_NAMES = ["away_3plus", "away_2", "away_1", "level", "home_1", "home_2", "home_3plus"]
 
@@ -862,7 +871,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         "half_time_full_time_classes": ["home_home", "home_draw", "home_away", "draw_home", "draw_draw", "draw_away", "away_home", "away_draw", "away_away"],
         "goal_class_names": ["0", "1", "2", "3", "4+"],
         "total_goal_class_names": ["0", "1", "2", "3", "4", "5", "6+"],
-        "feature_order": ["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference", "elo_closeness", "recent_points_closeness", "recent_goal_difference_closeness"],
+        "feature_order": FEATURE_NAMES,
         "weights": weights,
         "team_ratings": ratings,
         "team_form": form,
@@ -1223,7 +1232,7 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
             "goal_totals": ((artifact_row.metrics or {}).get("total_goal_validation") or {}).get("quality_status", "not_evaluated"),
         },
         "trained_through": artifact.get("trained_through"),
-        "feature_values": dict(zip(["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"], features)),
+        "feature_values": dict(zip(FEATURE_NAMES, features)),
         "prediction_scope": "league-isolated historical multi-market baseline: 1X2, goal-margin handicap, exact-score bands and totals; exact score joint distribution assumes independent home/away goal marginals; HT/FT only when at least 100 verified period-score records exist; current injuries, official lineups, market odds, weather, corners and set-piece events are not model inputs",
     }
 
