@@ -292,3 +292,41 @@ def test_post_kickoff_odds_cannot_be_stored_as_prematch_input():
     with pytest.raises(ValueError):
         validate_market_snapshot("european_1x2", None,
                                  {"home": 2.0, "draw": 3.0, "away": 4.0}, False)
+
+
+
+def test_public_odds_quotes_are_parsed_only_when_source_mapping_is_explicit():
+    from app.services.source_adapters import parse_source_payload
+
+    payload = (
+        b'{"id":"event-1","date":"2026-12-30T19:30:00Z","team1":"Arsenal","team2":"Chelsea",'
+        b'"odds":[{"bookmaker":"Book A","market_type":"european_1x2",'
+        b'"decimal_odds":{"home":2.0,"draw":3.5,"away":4.0},"is_opening":true},'
+        b'{"bookmaker":"Book B","market_type":"asian_handicap","handicap_line":"-0.5",'
+        b'"decimal_odds":{"home":1.91,"away":1.95}}]}'
+    )
+    rows = parse_source_payload(
+        payload, "application/json", "json",
+        source_config={
+            "timezone": "Europe/London",
+            "competition_scope": "adult_men_first_team",
+            "odds_field": "odds",
+            "data_categories": ["14_odds", "15_market_movement"],
+        },
+        league_key="EPL",
+    )
+    assert len(rows) == 1
+    assert rows[0]["_data_categories"] == ["14_odds", "15_market_movement"]
+    assert len(rows[0]["_odds_quotes"]) == 2
+    assert rows[0]["_odds_quotes"][0]["source_marks_opening"] is True
+    assert rows[0]["_odds_quotes"][1]["handicap_line"] == "-0.5"
+
+
+def test_source_refresh_configuration_has_category_scope_and_long_refresh_for_history():
+    from app.services.source_adapters import _default_public_registry
+
+    registry = _default_public_registry()
+    epl_sources = {item["name"]: item for item in registry["EPL"]}
+    assert "01_match_basics" in epl_sources["ESPN"]["data_categories"]
+    assert epl_sources["ESPN"]["refresh_interval_minutes"] == 15
+    assert epl_sources["football-data.co.uk"]["refresh_interval_minutes"] == 1440
