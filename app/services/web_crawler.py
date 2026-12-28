@@ -90,6 +90,8 @@ def _source_refresh_due(db, league_key: str, source: dict[str, Any], now: dateti
             CrawlerRecord.status == "quarantined",
         )).all()
         for payload in payloads:
+            if payload.get("historical_only") is True:
+                continue
             if any(payload.get(field) in (None, "", [], {}) for field in required):
                 return True, "required_fields_missing"
     return False, "fresh_and_complete"
