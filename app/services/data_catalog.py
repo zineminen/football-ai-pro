@@ -384,28 +384,38 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
                     block["bookmaker_disagreement"] = bookmakers
                 asian_open = [q for q in opening if q.get("market_type") == "asian_handicap"]
                 asian_now = [q for q in current if q.get("market_type") == "asian_handicap"]
+                if asian_open:
+                    block["opening_line"] = [q.get("handicap_line") for q in asian_open]
+                    block["opening_water"] = [q.get("decimal_odds") for q in asian_open]
+                if asian_now:
+                    block["current_line"] = [q.get("handicap_line") for q in asian_now]
+                    block["current_water"] = [q.get("decimal_odds") for q in asian_now]
                 movement = []
-                for old in asian_open:
-                    new = next((q for q in asian_now if q.get("bookmaker") == old.get("bookmaker")), None)
+                for old in opening:
+                    new = next((q for q in current if q.get("bookmaker") == old.get("bookmaker") and q.get("market_type") == old.get("market_type") and q.get("handicap_line") == old.get("handicap_line")), None)
                     if new:
-                        old_line, new_line = old.get("handicap_line"), new.get("handicap_line")
                         old_prices, new_prices = old.get("decimal_odds") or {}, new.get("decimal_odds") or {}
-                        movement.append({
-                            "bookmaker": old.get("bookmaker"), "opening_line": old_line, "current_line": new_line,
-                            "opening_water": old_prices, "current_water": new_prices,
-                            "water_movement": {side: round(float(new_prices[side]) - float(old_prices[side]), 4)
-                                               for side in ("home", "away") if side in new_prices and side in old_prices},
-                        })
+                        price_changes = {selection: round(float(new_prices[selection]) - float(old_prices[selection]), 4)
+                                          for selection in old_prices if selection in new_prices}
+                        movement.append({"bookmaker": old.get("bookmaker"), "market": old.get("market_type"),
+                                         "line": old.get("handicap_line"), "opening_water": old_prices,
+                                         "current_water": new_prices, "water_movement": price_changes})
+                market_quotes = row.get("_market_quotes") if isinstance(row.get("_market_quotes"), list) else []
+                for quote in market_quotes:
+                    try:
+                        old_price, new_price = float(quote.get("odds_open")), float(quote.get("odds"))
+                    except (TypeError, ValueError):
+                        continue
+                    movement.append({"bookmaker": quote.get("bookmaker"), "market": quote.get("market"),
+                                     "line": quote.get("line"), "selection": quote.get("selection"),
+                                     "opening_water": old_price, "current_water": new_price,
+                                     "water_movement": round(new_price - old_price, 4)})
                 if movement:
-                    block["opening_line"] = [x["opening_line"] for x in movement]
-                    block["current_line"] = [x["current_line"] for x in movement]
-                    block["opening_water"] = [x["opening_water"] for x in movement]
-                    block["current_water"] = [x["current_water"] for x in movement]
                     block["water_movement"] = movement
                     block["line_direction"] = [
                         "home_line_increased" if float(x["current_line"]) > float(x["opening_line"]) else
                         "home_line_decreased" if float(x["current_line"]) < float(x["opening_line"]) else "unchanged"
-                        for x in movement if x["current_line"] not in (None, "") and x["opening_line"] not in (None, "")
+                        for x in movement if x.get("current_line") not in (None, "") and x.get("opening_line") not in (None, "")
                     ]
                 if quotes:
                     block["odds_volatility"] = [{
