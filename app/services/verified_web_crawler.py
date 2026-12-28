@@ -56,8 +56,8 @@ def normalize_dataset(payload: dict[str, Any], league_key: str, season: str) -> 
         raise ValueError("season must use YYYY-YY format")
     expected_name = TARGET_DATASETS[league_key][1].casefold()
     competition = str(payload.get("name") or "").casefold()
-    if expected_name not in competition:
-        raise ValueError("dataset competition title does not match requested league")
+    if expected_name not in competition or any(marker in competition for marker in ("women", "womens", " u19", "u-19", "youth", "reserve", "academy")):
+        raise ValueError("dataset competition title does not match requested adult league")
     rows = payload.get("matches")
     if not isinstance(rows, list):
         raise ValueError("dataset has no matches array")
@@ -200,7 +200,7 @@ def verify_and_release(
         raise ValueError("only quarantined records can be reviewed")
     required = ("source", "source_url", "verified_at", "home_team", "away_team",
                 "kickoff_date", "home_score", "away_score")
-    if any(not evidence.get(key) for key in required):
+    if any(key not in evidence or evidence[key] is None or evidence[key] == "" for key in required):
         raise ValueError("independent evidence is incomplete")
     if evidence["source"] == SOURCE_NAME or evidence["source_url"].startswith(
         "https://raw.githubusercontent.com/openfootball/football.json/"
