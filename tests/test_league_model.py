@@ -170,6 +170,10 @@ def test_walk_forward_validation_never_splits_shared_kickoff_groups():
     assert all(item["train_matches"] < 20 for item in metrics["fold_details"])
     assert sum(item["validation_matches"] for item in metrics["fold_details"]) == 8
     assert all(sum(item["validation_class_counts"].values()) == item["validation_matches"] for item in metrics["fold_details"])
+    assert all(sum(item["predicted_class_counts"].values()) == item["validation_matches"] for item in metrics["fold_details"])
+    assert all(sum(sum(row.values()) for row in item["confusion_matrix_true_by_predicted"].values()) == item["validation_matches"] for item in metrics["fold_details"])
+    assert all(set(item["class_recall"]) == {"home_win", "draw", "away_win"} for item in metrics["fold_details"])
+    assert all(0 <= item["baseline_accuracy"] <= 1 for item in metrics["fold_details"])
     assert all("validation_start_group" in item and "validation_end_group" in item for item in metrics["fold_details"])
 
 
