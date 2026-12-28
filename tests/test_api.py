@@ -409,7 +409,7 @@ def test_only_public_efl_history_import_router_is_mounted():
     import app.main as main
     assert len(post_routes) == 1
     assert len(get_routes) == 1
-    assert post_routes[0].endpoint.__module__ == "app.services.strict_history_import"
+    assert post_routes[0].endpoint.__module__ == "app.services.public_efl_import"
     assert not any(
         getattr(route, "path", "").startswith("/v1/history/import/")
         for route in app.routes
