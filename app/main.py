@@ -69,8 +69,8 @@ COLLECTION_INTERVAL_SECONDS = 300
 
 
 async def _registered_collection_loop():
-    # Let Render complete HTTP port detection before the first batch collection.
-    await asyncio.sleep(45)
+    # Keep Render startup and health checks responsive before the first collection cycle.
+    await asyncio.sleep(360)
     logger.info("public crawler background loop started")
     while True:
         if not settings.fap_collection_token:
@@ -78,10 +78,12 @@ async def _registered_collection_loop():
             return
         for league_key in COLLECTION_LEAGUES:
             try:
-                result = await collect_registered_sources(
-                    league_key, dry_run=False,
-                    x_collection_token=settings.fap_collection_token,
-                )
+                def run_collection(current_league=league_key):
+                    return asyncio.run(collect_registered_sources(
+                        current_league, dry_run=False,
+                        x_collection_token=settings.fap_collection_token,
+                    ))
+                result = await asyncio.to_thread(run_collection)
                 logger.info(
                     "public crawler league=%s status=%s sources=%s rows=%s odds=%s",
                     league_key, result.get("status"), result.get("sources_attempted"),
