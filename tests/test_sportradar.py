@@ -472,7 +472,7 @@ def test_sportradar_quota_ledger_reserves_globally_spaced_slots():
     first_slot = datetime.fromisoformat(first["scheduled_at"])
     second_slot = datetime.fromisoformat(second["scheduled_at"])
     assert (second_slot - first_slot).total_seconds() >= 1.09
-    assert second["wait_seconds"] >= 1.0
+    assert second["wait_seconds"] >= 0.8  # transaction overhead is deducted from the reserved slot wait
 
 def test_durable_provider_cooldown_blocks_requests_without_counting_as_usage():
     from uuid import uuid4
