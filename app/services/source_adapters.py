@@ -280,6 +280,37 @@ def _footballtxt_records(payload: bytes, season: str | None = None) -> list[dict
     return records
 
 
+def _extract_odds_quotes(record: dict[str, Any], source_config: dict[str, Any]) -> list[dict[str, Any]]:
+    """Extract only explicitly mapped bookmaker quotes; never infer market or bookmaker."""
+    odds_field = source_config.get("odds_field")
+    if not odds_field:
+        return []
+    raw_quotes = record.get(odds_field)
+    if isinstance(raw_quotes, dict):
+        raw_quotes = [raw_quotes]
+    if not isinstance(raw_quotes, list):
+        return []
+    output = []
+    for quote in raw_quotes:
+        if not isinstance(quote, dict):
+            continue
+        bookmaker = quote.get(source_config.get("odds_bookmaker_field", "bookmaker"))
+        market_type = quote.get(source_config.get("odds_market_field", "market_type"))
+        odds = quote.get(source_config.get("odds_values_field", "decimal_odds"))
+        if not bookmaker or market_type not in {"european_1x2", "asian_handicap"} or not isinstance(odds, dict):
+            continue
+        output.append({
+            "bookmaker": str(bookmaker),
+            "market_type": str(market_type),
+            "handicap_line": quote.get(source_config.get("odds_line_field", "handicap_line")),
+            "decimal_odds": odds,
+            "captured_at": quote.get(source_config.get("odds_timestamp_field", "captured_at")),
+            "source_marks_opening": quote.get(source_config.get("odds_opening_field", "is_opening")) is True,
+            "raw": quote,
+        })
+    return output
+
+
 def parse_source_payload(payload: bytes, content_type: str, fmt: str,
                          field_map: dict[str, str] | None = None,
                          source_config: dict[str, Any] | None = None,
@@ -401,5 +432,9 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
         if record.get("source"):
             row["_upstream_source"] = str(record.get("source"))
         row["_provider_fields"] = sorted(str(k) for k in record.keys())
+        row["_data_categories"] = list(source_config.get("data_categories") or [])
+        odds_quotes = _extract_odds_quotes(record, source_config)
+        if odds_quotes:
+            row["_odds_quotes"] = odds_quotes
         normalized.append(row)
     return normalized
