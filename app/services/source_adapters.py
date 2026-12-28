@@ -828,6 +828,69 @@ def _sm_timestamp(value: Any) -> str | None:
         return None
 
 
+def _parse_understat_match_records(records: list[dict[str, Any]], source_config: dict[str, Any], league_key: str | None) -> list[dict[str, Any]]:
+    if not league_key:
+        return []
+    output = []
+    for record in records:
+        if not isinstance(record, dict): continue
+        meta = record.get("match_meta") if isinstance(record.get("match_meta"), dict) else {}
+        teams = record.get("league_teams") if isinstance(record.get("league_teams"), dict) else {}
+        match_data = record.get("match_data") if isinstance(record.get("match_data"), dict) else {}
+        match_id = meta.get("id")
+        home_obj = meta.get("h") if isinstance(meta.get("h"), dict) else {}
+        away_obj = meta.get("a") if isinstance(meta.get("a"), dict) else {}
+        home_team_obj = teams.get(str(home_obj.get("id"))) if isinstance(teams.get(str(home_obj.get("id"))), dict) else {}
+        away_team_obj = teams.get(str(away_obj.get("id"))) if isinstance(teams.get(str(away_obj.get("id"))), dict) else {}
+        home = home_obj.get("title") or home_team_obj.get("title")
+        away = away_obj.get("title") or away_team_obj.get("title")
+        match_datetime = str(meta.get("datetime") or meta.get("date") or "")
+        match_date = match_datetime[:10]
+        is_result = meta.get("isResult") is True or str(meta.get("isResult") or "").lower() == "true"
+        if not match_id or not home or not away or not match_date or not is_result:
+            continue
+        goals = meta.get("goals") if isinstance(meta.get("goals"), dict) else {}
+        try:
+            home_score = int(goals.get("h", meta.get("home_score"))) if goals.get("h", meta.get("home_score")) is not None else None
+            away_score = int(goals.get("a", meta.get("away_score"))) if goals.get("a", meta.get("away_score")) is not None else None
+        except (TypeError, ValueError):
+            home_score = away_score = None
+        if home_score is None or away_score is None:
+            continue
+        shot_groups = match_data.get("shots") if isinstance(match_data.get("shots"), dict) else {}
+        shot_map = []
+        for side_key, side in (("h", "home"), ("a", "away")):
+            shots = shot_groups.get(side_key) if isinstance(shot_groups.get(side_key), list) else []
+            for shot in shots:
+                if not isinstance(shot, dict): continue
+                x = _sm_number(shot.get("X") or shot.get("x"))
+                y = _sm_number(shot.get("Y") or shot.get("y"))
+                if x is None or y is None: continue
+                result = str(shot.get("result") or "")
+                shot_map.append({
+                    "x": x, "y": y, "shot_location": {"x": x, "y": y},
+                    "shot_foot_or_head": shot.get("shotType"),
+                    "shot_scored": result.casefold() == "goal",
+                    "shot_blocked": result.casefold() == "blockedshot",
+                    "shot_zone": shot.get("situation"), "shot_xg": _sm_number(shot.get("xG") or shot.get("xg")),
+                    "shot_assist_player": shot.get("player_assisted"),
+                    "player": shot.get("player"), "side": side, "minute": shot.get("minute"),
+                })
+        if not shot_map:
+            continue
+        output.append({
+            "source_record_id": f"understat:{match_id}", "match_id": f"understat:{match_id}",
+            "provider_match_id": str(match_id), "competition": source_config.get("league_name") or league_key,
+            "competition_category": "adult_men_first_team", "is_adult_competition": True,
+            "home_team": str(home), "away_team": str(away), "match_date": match_date,
+            "historical_only": True, "match_status": "finished",
+            "result_label": {"home_score": home_score, "away_score": away_score},
+            "shot_map": shot_map, "_data_categories": list(source_config.get("data_categories") or ["19_shot_map"]),
+            "_provider_fields": ["match_meta", "shots", "rosters", "tmpl"],
+            "feature_scope": "post_match_shot_map_only",
+        })
+    return output
+
 def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_config: dict[str, Any], league_key: str | None) -> list[dict[str, Any]]:
     if not league_key:
         return []
@@ -1094,6 +1157,8 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
     else:
         raise SourceConfigError(f"unsupported format: {fmt}")
     record_kind = source_config.get("record_kind")
+    if record_kind == "understat_shot_map":
+        return _parse_understat_match_records(records, source_config, league_key)
     if record_kind == "sportmonks_fixture_odds":
         return _parse_sportmonks_fixture_records(records, source_config, league_key)
     if record_kind in {"results_stats", "goal_events", "player_box_scores", "odds_fixture_index", "odds_1x2", "odds_markets"}:
