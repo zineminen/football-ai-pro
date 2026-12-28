@@ -898,3 +898,139 @@ def test_missing_player_feed_does_not_infer_no_injuries_from_empty_fixture_match
     assert scoped["missing_players"] == []
     assert scoped["player_count"] == 0
     assert len(scoped["provider_raw_missing_players"]) == 1
+
+
+
+def test_odds_response_audit_distinguishes_transport_success_from_market_coverage():
+    import app.providers.sportradar_batch as automatic
+
+    no_field = automatic._classify_odds_response({
+        "status": "accessible",
+        "market_status": "no_markets_field",
+        "market_count": 0,
+        "response_keys": ["generated_at", "sport_event"],
+    })
+    assert no_field["market_status"] == "no_markets_field"
+    assert no_field["one_x_two_status"] == "unavailable"
+
+    empty = automatic._classify_odds_response({
+        "status": "accessible",
+        "market_status": "available",
+        "market_count": 0,
+        "odds_consensus_1x2": {"status": "unavailable", "bookmaker_count": 0},
+    })
+    assert empty["market_status"] == "empty_markets"
+
+    markets_without_1x2 = automatic._classify_odds_response({
+        "status": "accessible",
+        "market_status": "available",
+        "market_count": 4,
+        "odds_consensus_1x2": {"status": "unavailable", "bookmaker_count": 0},
+    })
+    assert markets_without_1x2["market_status"] == "markets_without_complete_1x2"
+
+    usable = automatic._classify_odds_response({
+        "status": "accessible",
+        "market_status": "available",
+        "market_count": 6,
+        "odds_consensus_1x2": {"status": "calculated", "bookmaker_count": 5},
+    })
+    assert usable["market_status"] == "usable_1x2"
+    assert usable["bookmaker_count"] == 5
+
+    failed = automatic._classify_odds_response({"status": "failed"})
+    assert failed["market_status"] == "request_unavailable"
+
+
+def test_odds_schedule_join_requires_exact_sport_event_id_not_team_names():
+    import app.providers.sportradar_batch as automatic
+
+    fixtures = [
+        {"match_id": 1, "sport_event_id": "sr:sport_event:100", "home_team": "Same FC", "away_team": "United"},
+        {"match_id": 2, "sport_event_id": "sr:sport_event:200", "home_team": "Other FC", "away_team": "City"},
+    ]
+    odds_events = [
+        {"sport_event_id": "sr:sport_event:100", "start_time": "2026-12-28T18:00:00Z"},
+        # Deliberately similar team names do not authorize a cross-event join.
+        {"sport_event_id": "sr:sport_event:999", "home_team": "Other FC", "away_team": "City"},
+        {"sport_event_id": "not-a-valid-event-id", "home_team": "Other FC", "away_team": "City"},
+    ]
+    result = automatic._match_odds_schedule_events(fixtures, odds_events)
+    assert result["matched_count"] == 1
+    assert result["unmatched_fixture_count"] == 1
+    assert result["matched_fixtures"][0]["match_id"] == 1
+    assert result["matched_fixtures"][0]["odds_schedule_match_method"] == "exact_sport_event_id"
+    assert result["unmatched_fixture_event_ids"] == ["sr:sport_event:200"]
+    assert "no team-name" in result["join_policy"]
+
+
+def test_odds_competition_coverage_matches_exact_adult_league_ids_and_keeps_unknowns():
+    import app.providers.sportradar_batch as automatic
+
+    result = automatic._classify_odds_competition_coverage([
+        {"id": "sr:competition:17", "name": "Premier League", "gender": "men", "markets": True},
+        {"id": "sr:competition:8", "name": "LaLiga", "gender": "men", "markets": False},
+        # A matching competition ID without a men's gender flag must not be accepted.
+        {"id": "sr:competition:196", "name": "J1 League", "markets": True},
+        # A similarly named competition with another ID must not be joined.
+        {"id": "sr:competition:999", "name": "Serie A", "gender": "men", "markets": True},
+    ])
+    assert result["league_count"] == 7
+    assert result["leagues"]["EPL"]["coverage_status"] == "covered"
+    assert result["leagues"]["LALIGA"]["coverage_status"] == "not_covered"
+    assert result["leagues"]["J_LEAGUE"]["coverage_status"] == "gender_unconfirmed_or_not_mens"
+    assert result["leagues"]["SERIE_A"]["coverage_status"] == "not_listed"
+    assert "EPL" in result["covered_leagues"]
+    assert "LALIGA" in result["not_covered_leagues"]
+    assert "J_LEAGUE" in result["unconfirmed_leagues"]
+    assert "exact configured competition_id" in result["match_policy"]
+
+
+def test_odds_schedule_filter_excludes_youth_and_unconfigured_competitions():
+    import app.providers.sportradar_batch as automatic
+
+    adult = lambda age: {"gender": "male", "age_group": age}
+    result = automatic._filter_odds_schedule_to_adult_competitions([
+        {"sport_event_id": "sr:sport_event:1", "competition_id": "sr:competition:17",
+         "competitors": [adult("senior"), adult("senior")]},
+        {"sport_event_id": "sr:sport_event:2", "competition_id": "sr:competition:17",
+         "competitors": [adult("U19"), adult("senior")]},
+        {"sport_event_id": "sr:sport_event:3", "competition_id": "sr:competition:999",
+         "competitors": [adult("senior"), adult("senior")]},
+        {"sport_event_id": "sr:sport_event:4", "competition_id": "sr:competition:17",
+         "competitors": [adult("U16"), adult("senior")]},
+        {"sport_event_id": "sr:sport_event:5", "competition_id": "sr:competition:17",
+         "competitors": [adult("senior"), adult("first team")]},
+        {"sport_event_id": "sr:sport_event:6", "competition_id": "sr:competition:17",
+         "competitors": [adult("under-15"), adult("senior")]},
+        {"sport_event_id": "sr:sport_event:7", "competition_id": "sr:competition:17",
+         "competitors": [adult("youth"), adult("senior")]},
+    ])
+    assert result["eligible_count"] == 2
+    assert {x["sport_event_id"] for x in result["eligible_events"]} == {
+        "sr:sport_event:1", "sr:sport_event:5"
+    }
+    assert result["excluded_count"] == 5
+    assert result["unconfirmed_count"] == 0
+    assert "both competitors must explicitly confirm adult age group" in result["eligibility_policy"]
+
+
+def test_odds_schedule_filter_holds_missing_age_gender_and_unknown_age_out():
+    import app.providers.sportradar_batch as automatic
+
+    result = automatic._filter_odds_schedule_to_adult_competitions([
+        {"sport_event_id": "sr:sport_event:8", "competition_id": "sr:competition:17",
+         "competitors": [{"gender": "male", "age_group": None}, {"gender": "male", "age_group": "senior"}]},
+        {"sport_event_id": "sr:sport_event:9", "competition_id": "sr:competition:17",
+         "competitors": [{"gender": "male", "age_group": "academy"}, {"gender": "male", "age_group": "senior"}]},
+        {"sport_event_id": "sr:sport_event:10", "competition_id": "sr:competition:17",
+         "competitors": [{"gender": None, "age_group": "senior"}, {"gender": "male", "age_group": "senior"}]},
+    ])
+    assert result["eligible_count"] == 0
+    assert result["unconfirmed_count"] == 2
+    assert result["excluded_count"] == 1
+    assert {x["reason"] for x in result["unconfirmed_events"]} == {
+        "adult_age_group_not_confirmed_for_both_competitors",
+        "mens_gender_not_confirmed_for_both_competitors",
+    }
+    assert result["excluded_events"][0]["reason"] == "youth_age_group"

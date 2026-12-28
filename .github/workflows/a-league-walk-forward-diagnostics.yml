@@ -1,13 +1,8 @@
-name: a-league-walk-forward-diagnostics
+name: a-league-manual-walk-forward-retrain
 
 on:
-  workflow_run:
-    workflows:
-      - retrain-multimarket-models
-    types:
-      - completed
-    branches:
-      - feature/football-ai-pro-3.10
+  # A-League is one of the seven supported leagues, but this endpoint retrains
+  # its live artifact. Keep it manual to avoid a duplicate post-retrain mutation.
   workflow_dispatch:
 
 permissions:

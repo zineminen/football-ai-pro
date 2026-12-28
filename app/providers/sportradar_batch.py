@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
@@ -1513,6 +1514,232 @@ async def run_upcoming_match_enrichment(x_collection_token: str | None = Header(
 
 
 
+def _classify_odds_response(data: Any) -> dict[str, Any]:
+    """Classify transport success separately from usable 1X2 market coverage."""
+    if not isinstance(data, dict) or data.get("status") != "accessible":
+        return {"market_status": "request_unavailable", "market_count": 0, "one_x_two_status": "unavailable", "bookmaker_count": 0}
+    market_status = data.get("market_status")
+    market_count = data.get("market_count")
+    try:
+        market_count = max(0, int(market_count))
+    except (TypeError, ValueError):
+        market_count = 0
+    consensus = data.get("odds_consensus_1x2")
+    consensus = consensus if isinstance(consensus, dict) else {}
+    bookmaker_count = consensus.get("bookmaker_count")
+    try:
+        bookmaker_count = max(0, int(bookmaker_count))
+    except (TypeError, ValueError):
+        bookmaker_count = 0
+    if market_status == "no_markets_field":
+        normalized_status = "no_markets_field"
+    elif market_status == "available" and market_count == 0:
+        normalized_status = "empty_markets"
+    elif market_count > 0 and consensus.get("status") == "calculated" and bookmaker_count > 0:
+        normalized_status = "usable_1x2"
+    elif market_count > 0:
+        normalized_status = "markets_without_complete_1x2"
+    else:
+        normalized_status = "coverage_unknown"
+    return {
+        "market_status": normalized_status,
+        "market_count": market_count,
+        "one_x_two_status": consensus.get("status", "unavailable"),
+        "bookmaker_count": bookmaker_count,
+        "response_keys": data.get("response_keys") if isinstance(data.get("response_keys"), list) else [],
+    }
+
+
+def _classify_odds_competition_coverage(
+    competitions: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Map Odds Comparison coverage flags to configured adult leagues by exact competition URN."""
+    configured_by_id = {
+        target["competition_id"]: league_key
+        for league_key, target in TARGETS.items()
+    }
+    observed: dict[str, dict[str, Any]] = {}
+    for item in competitions if isinstance(competitions, list) else []:
+        if not isinstance(item, dict):
+            continue
+        competition_id = item.get("id")
+        if isinstance(competition_id, str) and competition_id in configured_by_id:
+            observed[competition_id] = item
+
+    leagues = {}
+    for competition_id, league_key in configured_by_id.items():
+        item = observed.get(competition_id)
+        if item is None:
+            leagues[league_key] = {
+                "competition_id": competition_id,
+                "coverage_status": "not_listed",
+                "markets": None,
+            }
+            continue
+        gender = str(item.get("gender") or "").strip().lower()
+        if gender not in {"men", "male"}:
+            leagues[league_key] = {
+                "competition_id": competition_id,
+                "coverage_status": "gender_unconfirmed_or_not_mens",
+                "markets": item.get("markets") if isinstance(item.get("markets"), bool) else None,
+                "observed_gender": item.get("gender"),
+            }
+            continue
+        markets = item.get("markets")
+        if not isinstance(markets, bool):
+            status = "markets_flag_missing"
+            markets_value = None
+        else:
+            status = "covered" if markets else "not_covered"
+            markets_value = markets
+        leagues[league_key] = {
+            "competition_id": competition_id,
+            "coverage_status": status,
+            "markets": markets_value,
+            "observed_gender": item.get("gender"),
+            "competition_name": item.get("name"),
+        }
+
+    return {
+        "league_count": len(leagues),
+        "covered_leagues": sorted(k for k, v in leagues.items() if v["coverage_status"] == "covered"),
+        "not_covered_leagues": sorted(k for k, v in leagues.items() if v["coverage_status"] == "not_covered"),
+        "unconfirmed_leagues": sorted(k for k, v in leagues.items() if v["coverage_status"] not in {"covered", "not_covered"}),
+        "leagues": leagues,
+        "match_policy": "exact configured competition_id; require explicit men/male gender; missing flags remain unknown",
+    }
+
+
+def _filter_odds_schedule_to_adult_competitions(
+    odds_events: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Keep only explicitly verified adult events from the seven configured leagues."""
+    configured_ids = {
+        target["competition_id"]
+        for target in TARGETS.values()
+    }
+    eligible = []
+    excluded = []
+    unconfirmed = []
+    adult_labels = {"senior", "adult", "men", "male", "first team"}
+    youth_markers = ("youth", "junior", "academy")
+
+    def _is_youth_age_group(value: str) -> bool:
+        return any(marker in value for marker in youth_markers) or bool(
+            re.search(r"\b(?:u\s*-?\s*\d{1,2}|under\s*-?\s*\d{1,2})\b", value)
+        )
+
+    for event in odds_events if isinstance(odds_events, list) else []:
+        if not isinstance(event, dict):
+            continue
+        competition_id = event.get("competition_id")
+        event_id = event.get("sport_event_id")
+        if not isinstance(competition_id, str) or competition_id not in configured_ids:
+            excluded.append({
+                "sport_event_id": event_id,
+                "reason": "competition_not_in_configured_adult_leagues",
+            })
+            continue
+
+        competitors = event.get("competitors")
+        if not isinstance(competitors, list) or len(competitors) != 2 or not all(
+            isinstance(item, dict) for item in competitors
+        ):
+            unconfirmed.append({
+                "sport_event_id": event_id,
+                "reason": "competitor_identity_or_age_group_missing",
+            })
+            continue
+
+        age_groups = [
+            str(item.get("age_group") or "").strip().lower()
+            for item in competitors
+        ]
+        if any(_is_youth_age_group(value) for value in age_groups):
+            excluded.append({
+                "sport_event_id": event_id,
+                "reason": "youth_age_group",
+                "age_groups": age_groups,
+            })
+            continue
+
+        if any(value not in adult_labels for value in age_groups):
+            unconfirmed.append({
+                "sport_event_id": event_id,
+                "reason": "adult_age_group_not_confirmed_for_both_competitors",
+                "age_groups": age_groups,
+            })
+            continue
+
+        genders = [str(item.get("gender") or "").strip().lower() for item in competitors]
+        if any(value not in {"men", "male"} for value in genders):
+            unconfirmed.append({
+                "sport_event_id": event_id,
+                "reason": "mens_gender_not_confirmed_for_both_competitors",
+                "genders": genders,
+            })
+            continue
+
+        eligible.append(event)
+
+    return {
+        "eligible_count": len(eligible),
+        "excluded_count": len(excluded),
+        "unconfirmed_count": len(unconfirmed),
+        "eligible_events": eligible,
+        "excluded_events": excluded,
+        "unconfirmed_events": unconfirmed,
+        "eligibility_policy": "exact seven-league competition ID; both competitors must explicitly confirm adult age group and men's gender; youth excluded; missing or unknown identity held out",
+    }
+
+
+def _match_odds_schedule_events(
+    fixtures: list[dict[str, Any]],
+    odds_events: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Join the local adult-fixture slate to the Odds Comparison slate by exact SR event ID only.
+
+    Local fixtures are already constrained to verified adult competitions. Do not
+    fall back to team names or kickoff proximity: ambiguous joins can attach another
+    competition, age group, or event's market prices to the wrong match.
+    """
+    schedule_by_id: dict[str, dict[str, Any]] = {}
+    for event in odds_events if isinstance(odds_events, list) else []:
+        if not isinstance(event, dict):
+            continue
+        event_id = event.get("sport_event_id")
+        if (
+            isinstance(event_id, str)
+            and event_id.startswith("sr:sport_event:")
+            and event_id.removeprefix("sr:sport_event:").isdigit()
+        ):
+            schedule_by_id[event_id] = event
+
+    matched = []
+    unmatched_fixture_ids = []
+    for fixture in fixtures if isinstance(fixtures, list) else []:
+        if not isinstance(fixture, dict):
+            continue
+        event_id = fixture.get("sport_event_id")
+        if isinstance(event_id, str) and event_id in schedule_by_id:
+            matched.append({
+                **fixture,
+                "odds_schedule_event": schedule_by_id[event_id],
+                "odds_schedule_match_method": "exact_sport_event_id",
+            })
+        else:
+            unmatched_fixture_ids.append(event_id)
+
+    return {
+        "matched_count": len(matched),
+        "unmatched_fixture_count": len(unmatched_fixture_ids),
+        "schedule_event_count": len(schedule_by_id),
+        "matched_fixtures": matched,
+        "unmatched_fixture_event_ids": unmatched_fixture_ids,
+        "join_policy": "exact_sport_event_id_only; no team-name or kickoff-time fallback",
+    }
+
+
 def _odds_collection_stage(kickoff_utc: datetime, now: datetime | None = None) -> tuple[str, timedelta, float]:
     """Return a kickoff-relative odds collection stage and its refresh cadence."""
     observed = now or datetime.now(timezone.utc)
@@ -1657,9 +1884,19 @@ async def run_scheduled_odds_collection(x_collection_token: str | None = Header(
                 lambda event_id=fixture["sport_event_id"]: client.fetch_prematch_odds(event_id),
             )
             odds_requests += 1
+            coverage = _classify_odds_response(data)
+            logger.info(
+                "odds_collection_fixture_result match_id=%s league=%s sport_event_id=%s "
+                "request_status=%s market_status=%s market_count=%s one_x_two_status=%s bookmaker_count=%s",
+                fixture["match_id"], fixture["league_key"], fixture["sport_event_id"],
+                data.get("status") if isinstance(data, dict) else "unavailable",
+                coverage["market_status"], coverage["market_count"],
+                coverage["one_x_two_status"], coverage["bookmaker_count"],
+            )
             if isinstance(data, dict) and data.get("status") == "accessible":
                 audit = {
                     "stage": fixture["stage"],
+                    **coverage,
                     "hours_to_kickoff_at_capture": fixture["hours_to_kickoff"],
                     "scheduled_interval_minutes": int(fixture["interval"].total_seconds() / 60),
                     "captured_at": _now(),
@@ -1677,6 +1914,9 @@ async def run_scheduled_odds_collection(x_collection_token: str | None = Header(
                         "status": "snapshot_saved",
                         "snapshot_id": snapshot_id,
                         "market_count": data.get("market_count"),
+                        "market_status": coverage["market_status"],
+                        "one_x_two_status": coverage["one_x_two_status"],
+                        "bookmaker_count": coverage["bookmaker_count"],
                         "odds_consensus_1x2": data.get("odds_consensus_1x2"),
                     })
                 except Exception as exc:

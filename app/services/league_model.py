@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.leagues import get_league
 from app.models_history import HistoricalMatchRecord
 from app.models_trained import LeagueModelArtifact
+from app.providers.sportradar_checks import TARGETS
 
 MIN_TRAINING_MATCHES = 100
 MIN_TEAMS = 8
@@ -615,7 +616,8 @@ def _has_half_time_record(record: HistoricalMatchRecord) -> bool:
 def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     key = league_key.upper()
     league = get_league(key)
-    if league is None:
+    target = TARGETS.get(key)
+    if league is None or target is None:
         return {"status": "unsupported_league", "league_key": key}
 
     records = list(db.scalars(
@@ -625,6 +627,9 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             HistoricalMatchRecord.validation_status == "accepted",
             HistoricalMatchRecord.evidence_status.in_([ "official_confirmed", "user_screenshot_confirmed" ]),
             HistoricalMatchRecord.match_status.in_([ "closed", "ended", "finished" ]),
+            # Legacy rows without an exact provider competition ID cannot prove
+            # they came from this league's adult competition; keep them out.
+            HistoricalMatchRecord.raw_record["source_competition_id"].as_string() == target["competition_id"],
         )
         .order_by(HistoricalMatchRecord.kickoff_utc.asc(), HistoricalMatchRecord.id.asc())
     ))

@@ -1,12 +1,7 @@
 name: retrain-multimarket-models
 on:
-  push:
-    branches:
-      - feature/football-ai-pro-3.10
-    paths:
-      - "app/services/league_model.py"
-      - "app/main.py"
-      - ".github/workflows/retrain-multimarket-models.yml"
+  # Model training changes live model artifacts; require an explicit manual run
+  # after the seven-league data-quality and walk-forward gates have been reviewed.
   workflow_dispatch:
 permissions:
   contents: read

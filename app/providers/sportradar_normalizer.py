@@ -11,6 +11,7 @@ import math
 from typing import Any
 
 from app.leagues import get_league
+from app.providers.sportradar_checks import TARGETS
 from app.services.historical_dataset import validate_historical_record
 
 
@@ -278,6 +279,16 @@ def normalize_sportradar_summary(
     competition = VERIFIED_COMPETITION_METADATA.get(key)
     event = payload.get("sport_event")
     event = event if isinstance(event, dict) else {}
+    event_context = event.get("sport_event_context")
+    event_context = event_context if isinstance(event_context, dict) else {}
+    event_competition = event_context.get("competition")
+    event_competition = event_competition if isinstance(event_competition, dict) else {}
+    source_competition_id = event_competition.get("id")
+    expected_competition_id = (TARGETS.get(key) or {}).get("competition_id")
+    competition_identity_verified = bool(
+        league and competition and expected_competition_id
+        and source_competition_id == expected_competition_id
+    )
     status = payload.get("sport_event_status")
     status = status if isinstance(status, dict) else {}
     competitors = event.get("competitors")
@@ -303,9 +314,9 @@ def normalize_sportradar_summary(
         "match_status": status.get("status"),
         "home_score": status.get("home_score"),
         "away_score": status.get("away_score"),
-        "is_adult_competition": bool(league and competition),
-        "gender": competition.get("gender") if competition else None,
-        "age_category": competition.get("age_category") if competition else None,
+        "is_adult_competition": competition_identity_verified,
+        "gender": competition.get("gender") if competition_identity_verified else None,
+        "age_category": competition.get("age_category") if competition_identity_verified else None,
         "source": "Sportradar Soccer v4",
         "evidence_status": "official_confirmed",
         "observed_at": (observed_at or datetime.now(timezone.utc)).isoformat(),
@@ -344,10 +355,5 @@ def normalize_sportradar_summary(
         if name in COVERAGE_FIELDS and (isinstance(value, bool) or isinstance(value, str))
     }
     result["record"]["provider_generated_at"] = payload.get("generated_at")
-    result["record"]["source_competition_id"] = (
-        event.get("sport_event_context", {}).get("competition", {}).get("id")
-        if isinstance(event.get("sport_event_context"), dict)
-        and isinstance(event.get("sport_event_context", {}).get("competition"), dict)
-        else None
-    )
+    result["record"]["source_competition_id"] = source_competition_id
     return result
