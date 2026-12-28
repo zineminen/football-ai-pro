@@ -271,6 +271,24 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
         observations.append({'source': source_name, 'source_url': source_url,
                              'source_record_id': source_record_id, 'observed_at': observed_at})
     protected = {'_source_observations', '_field_conflicts', '_odds_quotes', '_block_payloads'}
+    incoming_quotes = incoming.get("_odds_quotes") if isinstance(incoming.get("_odds_quotes"), list) else []
+    if incoming_quotes:
+        merged_quotes = list(merged.get("_odds_quotes") or [])
+        known_quotes = {
+            (q.get("bookmaker"), q.get("market_type"), str(q.get("handicap_line")),
+             q.get("captured_at"), q.get("source_marks_opening"))
+            for q in merged_quotes if isinstance(q, dict)
+        }
+        for quote in incoming_quotes:
+            if not isinstance(quote, dict):
+                continue
+            quote_key = (quote.get("bookmaker"), quote.get("market_type"),
+                         str(quote.get("handicap_line")), quote.get("captured_at"),
+                         quote.get("source_marks_opening"))
+            if quote_key not in known_quotes:
+                merged_quotes.append(quote)
+                known_quotes.add(quote_key)
+        merged["_odds_quotes"] = merged_quotes
     for field, value in incoming.items():
         if field in protected or value in (None, '', [], {}):
             continue
