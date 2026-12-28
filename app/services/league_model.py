@@ -1156,7 +1156,8 @@ def predict_from_league_model(
             "validation_quality": handicap_quality_status,
             "recommendation_eligible": handicap_quality_status == "validated_better_than_prevalence_baseline" and draw_validation["status"] == "passed",
             "quality_warning": (
-                None if handicap_quality_status == "validated_better_than_prevalence_baseline"
+                draw_validation["reason"] if draw_validation["status"] != "passed"
+                else None if handicap_quality_status == "validated_better_than_prevalence_baseline"
                 else "该联赛让球模型尚未证明优于简单基准；概率仅供研究，不应作为可靠方向推荐。"
             ),
             "probabilities": {
@@ -1242,6 +1243,7 @@ def predict_from_league_model(
             "validation_quality": {"home_goal_bands": home_goal_quality, "away_goal_bands": away_goal_quality},
             "recommendation_eligible": score_recommendation_eligible,
             "quality_warning": (
+                draw_validation["reason"] if draw_validation["status"] != "passed" else
                 None if score_recommendation_eligible else
                 "比分模型未同时通过主客队进球分布独立验证及与 1X2 的一致性检查；比分仅供研究，不作为可靠推荐。"
             ),
