@@ -333,3 +333,9 @@ def import_public_efl_championship_history(
         "persistence": persistence,
         "evidence_policy": "independently_cross_checked_two_public_archives",
     }
+
+
+@router.get("/v1/history/public-import/efl-championship/health")
+def public_efl_history_import_health():
+    """Deployment readiness probe for the public EFL archive importer."""
+    return {"status": "ready", "league_key": "EFL_CHAMPIONSHIP"}
