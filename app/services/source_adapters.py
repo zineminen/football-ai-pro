@@ -941,7 +941,7 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
             if position: player_positions.append({"player": player_name, "position": position})
             if shirt not in (None, ""): shirt_numbers.append({"player": player_name, "number": shirt})
             if entry.get("captain") is True or entry.get("is_captain") is True: captains.append(str(player_name))
-            stamp = _sm_timestamp(entry.get("updated_at") or entry.get("created_at"))
+            stamp = _sm_timestamp(entry.get("published_at") or entry.get("confirmed_at"))
             if stamp: lineup_times.append(stamp)
         expected_names = []
         for entry in expected_lineups:
