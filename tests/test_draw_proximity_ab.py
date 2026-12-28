@@ -16,6 +16,7 @@ def test_summarize_uses_match_weighted_fold_metrics_and_draw_diagnostics():
             },
         },
         "improved_folds": 1,
+        "nested_draw_calibration_experiment": {"status": "evaluated_not_passed", "raw_draw_recall": 0.1, "adjusted_draw_recall": 0.2},
     }
 
     summary = _summarize(result)
@@ -29,6 +30,9 @@ def test_summarize_uses_match_weighted_fold_metrics_and_draw_diagnostics():
     assert summary["draw_f1"] == 0.2
     assert summary["draw_top_picks"] == 4
     assert summary["fold_count"] == 2
+    assert summary["nested_draw_calibration_experiment"]["status"] == "evaluated_not_passed"
+    assert summary["nested_draw_calibration_experiment"]["adjusted_draw_recall"] == 0.2
+    assert len(summary["fold_details"]) == 2
 
 
 def test_summarize_marks_empty_validation_as_unavailable():
