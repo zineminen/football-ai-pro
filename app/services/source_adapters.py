@@ -891,8 +891,11 @@ def _parse_understat_match_records(records: list[dict[str, Any]], source_config:
                 y = _sm_number(shot.get("Y") or shot.get("y"))
                 if x is None or y is None: continue
                 result = str(shot.get("result") or "")
+                end_x = _sm_number(shot.get("endX"))
+                end_y = _sm_number(shot.get("endY"))
+                goal_location = {"x": end_x, "y": end_y} if end_x is not None and end_y is not None else None
                 shot_map.append({
-                    "x": x, "y": y, "shot_location": {"x": x, "y": y},
+                    "x": x, "y": y, "shot_location": {"x": x, "y": y}, "goal_location": goal_location,
                     "shot_foot_or_head": shot.get("shotType"),
                     "shot_scored": result.casefold() == "goal",
                     "shot_blocked": result.casefold() == "blockedshot",
