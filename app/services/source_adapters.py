@@ -606,7 +606,7 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
                     "home_score": home_score, "away_score": away_score,
                     "half_home_score": ht_home, "half_away_score": ht_away,
                 },
-                "postmatch_team_stats": stats,
+                "postmatch_team_stats": stats if home_score is not None and away_score is not None else {},
                 "goal_minutes": record.get("goal_minutes"),
                 "source_fields": sorted(record.keys()),
                 "feature_scope": "post_match_labels_and_statistics_only",
