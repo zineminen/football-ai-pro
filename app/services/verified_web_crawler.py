@@ -35,7 +35,7 @@ TARGET_DATASETS = {
     "A_LEAGUE_MEN": ("au.1.json", "A-League"),
     "PRIMEIRA_LIGA": ("pt.1.json", "Primeira Liga"),
 }
-SEASON_RE = re.compile(r"^20\\d{2}-\\d{2}$")
+SEASON_RE = re.compile(r"^20\d{2}-\d{2}$")
 
 
 def _score(item: dict[str, Any]) -> tuple[int | None, int | None]:
