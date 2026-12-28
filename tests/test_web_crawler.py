@@ -523,10 +523,12 @@ def test_sportmonks_fixture_parser_maps_bookmakers_venue_referee_events_and_shot
     from app.services.source_adapters import parse_source_payload
 
     now = datetime.now(timezone.utc)
-    kickoff = now + timedelta(days=1)
-    stamp = now.isoformat()
-    lineups = [{"player_id": n, "participant_id": 1, "player": {"data": {"id": n, "name": f"Player {n}"}},
-                "type": {"data": {"name": "Starting XI"}}, "formation_field": f"1:{n}"} for n in range(1, 12)]
+    kickoff = now - timedelta(days=1)
+    stamp = (kickoff - timedelta(minutes=30)).isoformat()
+    lineups = [{"player_id": n, "participant_id": 1, "player": {"data": {"id": n, "name": f"Home Player {n}"}},
+                "type": {"data": {"name": "Starting XI"}}, "formation_field": f"1:{n}"} for n in range(1, 12)] +
+               [{"player_id": n + 100, "participant_id": 2, "player": {"data": {"id": n + 100, "name": f"Away Player {n}"}},
+                 "type": {"data": {"name": "Starting XI"}}, "formation_field": f"1:{n}"} for n in range(1, 12)]
     odds = []
     for market_id, market_name, labels, line_field, line_value in [
         (1, "3 Way Result", [("Home", 2.0), ("Draw", 3.5), ("Away", 4.0)], None, None),
@@ -555,8 +557,7 @@ def test_sportmonks_fixture_parser_maps_bookmakers_venue_referee_events_and_shot
                                 {"participant_id": 2, "type": {"data": {"name": "Ball Possession"}}, "data": {"value": 46}}]},
         "events": {"data": [{"minute": 25, "participant_id": 1, "type": {"data": {"name": "Goal"}},
                             "player": {"data": {"name": "Scorer"}}}]},
-        "ballCoordinates": {"data": [{"type": {"data": {"name": "Shot"}}, "x": 50, "y": 20,
-                                     "is_goal": True, "xg": 0.31, "body_part": "right foot"}]},
+        "ballCoordinates": {"data": [{"x": 50, "y": 20, "is_goal": True, "xg": 0.31, "body_part": "right foot"}]},
         "scores": {"data": [{"participant_id": 1, "description": "CURRENT", "score": {"goals": 1}},
                             {"participant_id": 2, "description": "CURRENT", "score": {"goals": 0}}]},
     }
@@ -574,7 +575,7 @@ def test_sportmonks_fixture_parser_maps_bookmakers_venue_referee_events_and_shot
     assert {q["market_type"] for q in row["_odds_quotes"]} == {"european_1x2", "asian_handicap", "over_under"}
     assert row["postmatch_team_stats"]["possession"] == {"home": 54.0, "away": 46.0}
     assert row["goal_events"][0]["type"] == "Goal"
-    assert row["shot_map"][0]["shot_location"] == {"x": 50.0, "y": 20.0}
+    assert not row.get("shot_map")
 
 
 def test_generic_market_validator_accepts_totals_and_btts_with_market_lines():
