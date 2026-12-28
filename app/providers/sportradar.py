@@ -267,12 +267,9 @@ class SportradarClient:
             await asyncio.sleep(wait_seconds)
 
     def status(self) -> ProviderStatus:
-        configured = bool(self._api_key and self._api_key.strip())
         return ProviderStatus(
-            "sportradar",
-            configured,
-            "Key configured; live connectivity and product entitlements are not yet verified."
-            if configured else "SPORTRADAR_API_KEY is not configured.",
+            "sportradar", False,
+            "Provider explicitly excluded by Football AI Pro source policy; no requests are permitted.",
         )
 
     async def _get_json(
@@ -283,6 +280,10 @@ class SportradarClient:
         api_family: str = "soccer",
         api_key: str | None = None,
     ) -> dict[str, Any]:
+        raise SportradarAPIError(
+            "provider_excluded",
+            "Sportradar is explicitly excluded by Football AI Pro source policy; request blocked before network access.",
+        )
         request_key = api_key or self._api_key
         if not request_key or not request_key.strip():
             raise ProviderNotConfigured("Sportradar API key is not configured.")
