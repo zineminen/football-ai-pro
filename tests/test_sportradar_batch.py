@@ -940,3 +940,25 @@ def test_odds_response_audit_distinguishes_transport_success_from_market_coverag
 
     failed = automatic._classify_odds_response({"status": "failed"})
     assert failed["market_status"] == "request_unavailable"
+
+
+def test_odds_schedule_join_requires_exact_sport_event_id_not_team_names():
+    import app.providers.sportradar_batch as automatic
+
+    fixtures = [
+        {"match_id": 1, "sport_event_id": "sr:sport_event:100", "home_team": "Same FC", "away_team": "United"},
+        {"match_id": 2, "sport_event_id": "sr:sport_event:200", "home_team": "Other FC", "away_team": "City"},
+    ]
+    odds_events = [
+        {"sport_event_id": "sr:sport_event:100", "start_time": "2026-12-28T18:00:00Z"},
+        # Deliberately similar team names do not authorize a cross-event join.
+        {"sport_event_id": "sr:sport_event:999", "home_team": "Other FC", "away_team": "City"},
+        {"sport_event_id": "not-a-valid-event-id", "home_team": "Other FC", "away_team": "City"},
+    ]
+    result = automatic._match_odds_schedule_events(fixtures, odds_events)
+    assert result["matched_count"] == 1
+    assert result["unmatched_fixture_count"] == 1
+    assert result["matched_fixtures"][0]["match_id"] == 1
+    assert result["matched_fixtures"][0]["odds_schedule_match_method"] == "exact_sport_event_id"
+    assert result["unmatched_fixture_event_ids"] == ["sr:sport_event:200"]
+    assert "no team-name" in result["join_policy"]
