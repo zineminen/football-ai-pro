@@ -18,10 +18,14 @@ CSV_URL = "https://raw.githubusercontent.com/seanelvidge/England-football-result
 OPENFOOTBALL_BASE = "https://raw.githubusercontent.com/openfootball/england/master"
 SOURCE_NAME = "seanelvidge/England-football-results+openfootball/england"
 ALLOWED_DIVISIONS = {"Football League Championship", "EFL Championship"}
-DATE_RE = re.compile(r"^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})$")
+DATE_RE = re.compile(r"^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})(?:\s+(\d{4}))?$")
 MATCH_RE = re.compile(
     r"^\s*(?:(\d{1,2}:\d{2})\s+)?(.+?)\s{2,}(\d+)-(\d+)"
     r"(?:\s+\((\d+)-(\d+)\))?(?:\s{2,}(.+?))?\s*$"
+)
+MATCH_RE_NEW = re.compile(
+    r"^\s*(?:(\d{1,2}:\d{2})\s+)?(.+?)\s+v\s+(.+?)\s+(\d+)-(\d+)"
+    r"(?:\s+\((\d+)-(\d+)\))?\s*$"
 )
 MONTHS = {name: number for number, name in enumerate(
     ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1
@@ -58,14 +62,20 @@ def parse_openfootball_results(content: str, season_start_year: int) -> dict[tup
     for line in content.splitlines():
         date_match = DATE_RE.match(line.strip())
         if date_match:
-            month, day = date_match.groups()
-            year = season_start_year if MONTHS[month] >= 7 else season_start_year + 1
+            month, day, explicit_year = date_match.groups()
+            year = int(explicit_year) if explicit_year else (season_start_year if MONTHS[month] >= 7 else season_start_year + 1)
             current_date = datetime(year, MONTHS[month], int(day)).date().isoformat()
             continue
-        match = MATCH_RE.match(line)
-        if not match or current_date is None:
+        if current_date is None:
             continue
-        _, home, hg, ag, ht_home, ht_away, away = match.groups()
+        match_new = MATCH_RE_NEW.match(line)
+        if match_new:
+            _, home, away, hg, ag, ht_home, ht_away = match_new.groups()
+        else:
+            match_old = MATCH_RE.match(line)
+            if not match_old:
+                continue
+            _, home, hg, ag, ht_home, ht_away, away = match_old.groups()
         if not home or not away:
             continue
         key = (current_date, normalize_team(home.strip()), normalize_team(away.strip()))
