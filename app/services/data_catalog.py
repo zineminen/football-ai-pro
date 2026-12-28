@@ -90,7 +90,7 @@ MAX_AGE_MINUTES = {
     "11_squad_strength": 360, "12_schedule_density": 360, "13_table_pressure": 360,
     "14_odds": 5, "15_market_movement": 5, "20_data_quality": 5,
 }
-ODDS_SNAPSHOT_MINUTES = {"T-120": 120, "T-60": 60, "T-30": 30}
+ODDS_SNAPSHOT_MINUTES = {"T-24H": 1440, "T-6H": 360, "T-1H": 60, "T-30M": 30}
 ODDS_SNAPSHOT_TOLERANCE_MINUTES = 7
 
 
@@ -321,7 +321,9 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
                         "line": q.get("handicap_line"), "decimal_odds": q.get("decimal_odds"),
                         "captured_at": q.get("captured_at"),
                     } for q in opening]
-                    block["opening_timestamp"] = next((q.get("captured_at") for q in opening if q.get("captured_at")), row.get("odds_update_utc"))
+                    source_opening_time = next(((q.get("raw") or {}).get("opening_timestamp") for q in opening if (q.get("raw") or {}).get("opening_timestamp")), None)
+                    if source_opening_time:
+                        block["opening_timestamp"] = source_opening_time
                 euro = [q for q in current if q.get("market_type") == "european_1x2"]
                 asian = [q for q in current if q.get("market_type") == "asian_handicap"]
                 totals = [q for q in current if q.get("market_type") == "over_under"]
