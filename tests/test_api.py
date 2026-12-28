@@ -12,7 +12,7 @@ def test_prediction_input_page():
     response = client.get("/")
     assert response.status_code == 200
     assert "Football AI Pro 3.10" in response.text
-    assert "比赛输入" in response.text
+    assert "直接运行已核验比赛" in response.text
     assert "SPORTRADAR_TEST_TOKEN" not in response.text
     assert "/v1/system/status" in response.text
 
