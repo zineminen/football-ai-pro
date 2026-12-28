@@ -447,6 +447,7 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
             block["_data_origin"] = "derived"
             block["_derived_from"] = "same_league_completed_matches_strictly_before_fixture"
             block["_derived_as_of_match_date"] = row.get("derived_as_of_match_date")
+            block["_derived_max_input_match_date"] = row.get("derived_max_input_match_date")
         blocks[block_key] = block
     all_feature_fields = [field for key, spec in DATA_BLOCKS.items() if key != "20_data_quality" for field in spec["fields"]]
     present_count = sum(1 for key, block in blocks.items() for field in DATA_BLOCKS[key]["fields"] if _present(block.get(field)))
