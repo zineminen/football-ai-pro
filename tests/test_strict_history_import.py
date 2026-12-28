@@ -31,6 +31,8 @@ def test_filters_youth_and_women_seasons_and_keeps_verified_season_ids():
     rows = [
         {"id": "sr:season:1", "name": "2025/2026", "start_date": "2025-08-01"},
         {"id": "sr:season:2", "name": "U19 2025/2026", "start_date": "2025-08-01"},
+        {"id": "sr:season:4", "name": "U-19 2024/2025", "start_date": "2024-08-01"},
+        {"id": "sr:season:5", "name": "Premier League 2 2024/2025", "start_date": "2024-08-01"},
         {"id": "sr:season:3", "name": "Women's 2025/2026", "start_date": "2025-08-01"},
         {"id": "bad-season", "name": "2024/2025"},
     ]
