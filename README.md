@@ -67,3 +67,23 @@ FAP_CRAWLER_SOURCES_JSON is an optional registry override; without it, the built
 ## Tests
 
     pytest -q
+
+
+## EFL Championship independent historical archive
+
+The EFL Championship model is trained from the 2004/05 season onward using
+two independently maintained public archives: Sean Elvidge's England Football
+League results CSV (CC BY 4.0; attribution retained) and OpenFootball England
+season files (public domain). A match is accepted only when date, home team,
+away team and full-time score match across both sources; expunged results and
+non-Championship tiers are excluded. Source URLs, season, division and the
+cross-check evidence are retained with each record.
+
+The archive provides match dates rather than reliable kickoff timestamps.
+Those rows carry an explicit `kickoff_precision=date_only` marker and use a
+date-only UTC grouping key so all matches on the same date share pre-match
+features. This is not represented as an exact kickoff time.
+
+Attribution: English Football League Data, compiled and maintained by Sean
+Elvidge, CC BY 4.0: https://github.com/seanelvidge/England-football-results
+OpenFootball England: https://github.com/openfootball/england
