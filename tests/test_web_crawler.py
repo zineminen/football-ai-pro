@@ -433,10 +433,10 @@ def test_odds_quotes_project_into_20_block_odds_and_movement_categories():
     }
     blocks = build_block_payloads(row, "Odds History Pinnacle",
                                   datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc))
-    assert blocks["14_odds"]["european_1x2_odds"]["draw"] == "3.5"
-    assert blocks["14_odds"]["asian_handicap_odds"]["line"] == "0"
-    assert blocks["15_market_movement"]["opening_line"] == "+0.25"
-    assert blocks["15_market_movement"]["current_line"] == "0"
+    assert blocks["14_odds"]["european_1x2_odds"][0]["decimal_odds"]["draw"] == "3.5"
+    assert blocks["14_odds"]["asian_handicap_odds"][0]["line"] == "0"
+    assert blocks["15_market_movement"]["opening_line"] == ["+0.25"]
+    assert blocks["15_market_movement"]["current_line"] == ["0"]
 
 
 def test_espn_event_feed_extracts_venue_and_referee_when_published():
@@ -549,7 +549,7 @@ def test_derived_block_provenance_is_exposed_in_block_payloads():
         "derived_team_form": {"last5_results": {"home": ["W", "D", "W"]}},
         "derived_as_of_match_date": "2026-12-30",
     }
-    blocks = build_block_payloads(row, pulled_at=datetime(2026, 12, 29, tzinfo=timezone.utc))
+    blocks = build_block_payloads(row, "derived_test", datetime(2026, 12, 29, tzinfo=timezone.utc))
     assert blocks["06_team_form"]["_data_origin"] == "derived"
     assert blocks["06_team_form"]["_derived_as_of_match_date"] == "2026-12-30"
 
