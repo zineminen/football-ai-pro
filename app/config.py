@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     sportradar_timeout_seconds: float = 12.0
     # Keep long-running ingestion out of the web process by default.
     sportradar_auto_collection_enabled: bool = False
+    # Hard exclusion policy: provider APIs are not crawler sources.
+    excluded_data_providers: str = "sportradar,api_football"
     api_football_api_key: str | None = Field(default=None, repr=False)
     require_verified_data: bool = True
 
