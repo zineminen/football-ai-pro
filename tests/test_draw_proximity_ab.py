@@ -11,6 +11,9 @@ def test_summarize_uses_match_weighted_fold_metrics_and_draw_diagnostics():
         "class_diagnostics": {
             "class_recall": {"draw": 0.125},
             "predicted_class_counts": {"draw": 4},
+            "confusion_matrix_true_by_predicted": {
+                "draw": {"draw": 2}
+            },
         },
         "improved_folds": 1,
     }
@@ -22,6 +25,8 @@ def test_summarize_uses_match_weighted_fold_metrics_and_draw_diagnostics():
     assert summary["log_loss"] == 0.85
     assert summary["brier_score"] == 0.61
     assert summary["draw_recall"] == 0.125
+    assert summary["draw_precision"] == 0.5
+    assert summary["draw_f1"] == 0.2
     assert summary["draw_top_picks"] == 4
     assert summary["fold_count"] == 2
 
@@ -34,4 +39,6 @@ def test_summarize_marks_empty_validation_as_unavailable():
     assert summary["brier_score"] is None
     assert summary["log_loss"] is None
     assert summary["draw_recall"] is None
+    assert summary["draw_precision"] is None
+    assert summary["draw_f1"] is None
     assert summary["draw_top_picks"] == 0
