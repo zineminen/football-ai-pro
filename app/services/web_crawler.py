@@ -54,7 +54,13 @@ DATA_MODULES = {
 # Only sources with stable public endpoints and a clear machine-readable format.
 # football-data.co.uk historical CSVs cover these European competitions; Japan and
 # Australia are deliberately not fabricated where no equivalent free feed is configured.
-LEAGUE_TIMEZONES = {\n    "EPL": "Europe/London", "EFL_CHAMPIONSHIP": "Europe/London",\n    "LALIGA": "Europe/Madrid", "SERIE_A": "Europe/Rome",\n    "BUNDESLIGA": "Europe/Berlin", "LIGUE_1": "Europe/Paris",\n    "PRIMEIRA_LIGA": "Europe/Lisbon",\n}\nFOOTBALL_DATA_CODES = {
+LEAGUE_TIMEZONES = {
+    "EPL": "Europe/London", "EFL_CHAMPIONSHIP": "Europe/London",
+    "LALIGA": "Europe/Madrid", "SERIE_A": "Europe/Rome",
+    "BUNDESLIGA": "Europe/Berlin", "LIGUE_1": "Europe/Paris",
+    "PRIMEIRA_LIGA": "Europe/Lisbon",
+}
+FOOTBALL_DATA_CODES = {
     "EPL": "E0", "EFL_CHAMPIONSHIP": "E1", "LALIGA": "SP",
     "SERIE_A": "I1", "BUNDESLIGA": "D1", "LIGUE_1": "F1",
     "PRIMEIRA_LIGA": "P1",
