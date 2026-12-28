@@ -191,6 +191,38 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
         for field in spec["fields"]:
             source_field = aliases.get(block_key, {}).get(field, field)
             value = row.get(source_field)
+            if block_key == "16_postmatch_team_stats":
+                stats = row.get("postmatch_team_stats") if isinstance(row.get("postmatch_team_stats"), dict) else {}
+                value = stats.get(field, value)
+            elif block_key == "17_postmatch_player_stats":
+                players = row.get("postmatch_player_stats") if isinstance(row.get("postmatch_player_stats"), list) else []
+                if players:
+                    player_fields = {
+                        "player_rating": "rating", "minutes": "minutes", "goals": "goals",
+                        "assists": "assists", "shots": "shots", "key_passes": "key_passes",
+                        "crosses": "crosses", "tackles": "tackles", "interceptions": "interceptions",
+                        "clearances": "clearances", "blocks": "blocks", "saves": "saves",
+                        "xg": "xg", "xa": "xa",
+                    }
+                    source_field = player_fields.get(field, field)
+                    values = [player.get(source_field) for player in players if player.get(source_field) is not None]
+                    value = values or value
+            elif block_key == "18_event_timeline":
+                events = row.get("goal_events") if isinstance(row.get("goal_events"), list) else []
+                if field == "goals" or field == "event_sequence":
+                    value = events or value
+                elif field == "event_time":
+                    value = [event.get("minute") for event in events if event.get("minute") is not None] or value
+                elif field == "player":
+                    value = [event.get("scorer") for event in events if event.get("scorer")] or value
+                elif field == "team":
+                    value = [event.get("side") for event in events if event.get("side")] or value
+            elif block_key == "07_team_technical_trends":
+                derived = row.get("derived_team_technical_trends") if isinstance(row.get("derived_team_technical_trends"), dict) else {}
+                value = derived.get(field, value)
+            elif block_key == "08_player_form":
+                derived = row.get("derived_player_form") if isinstance(row.get("derived_player_form"), dict) else {}
+                value = derived.get(field, value)
             if block_key == "05_result_labels":
                 labels = row.get("result_label") if isinstance(row.get("result_label"), dict) else {}
                 if field == "full_time_score" and labels.get("home_score") is not None and labels.get("away_score") is not None:
@@ -201,6 +233,25 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
                     value = "home_win" if labels["home_score"] > labels["away_score"] else "draw" if labels["home_score"] == labels["away_score"] else "away_win"
                 elif field == "total_goals" and labels.get("home_score") is not None and labels.get("away_score") is not None:
                     value = labels["home_score"] + labels["away_score"]
+            if block_key == "14_odds":
+                opening = row.get("odds_opening") if isinstance(row.get("odds_opening"), dict) else {}
+                if field == "opening_timestamp":
+                    value = opening.get("opening_timestamp")
+                elif field == "opening_odds" and opening:
+                    value = opening
+                elif field == "bookmaker" and opening.get("bookmaker"):
+                    value = [opening.get("bookmaker")]
+                elif field == "over_under_odds":
+                    market_quotes = row.get("_market_quotes") if isinstance(row.get("_market_quotes"), list) else []
+                    value = [quote for quote in market_quotes if quote.get("market") == "over_under"] or value
+            if block_key == "15_market_movement":
+                market_quotes = row.get("_market_quotes") if isinstance(row.get("_market_quotes"), list) else []
+                if field == "line_change_timestamp":
+                    value = row.get("odds_update_utc") or value
+                elif field == "bookmaker_disagreement":
+                    value = sorted({str(quote.get("bookmaker")) for quote in market_quotes if quote.get("bookmaker")}) or value
+                elif field == "odds_volatility":
+                    value = [quote for quote in market_quotes if quote.get("market") in {"home_draw_away", "asian_handicap"}] or value
             if _present(value):
                 block[field] = value
         if block_key in {"14_odds", "15_market_movement"}:
