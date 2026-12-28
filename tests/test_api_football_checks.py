@@ -154,3 +154,47 @@ def test_primeira_liga_coverage_check_requires_collection_token(monkeypatch):
     monkeypatch.setattr(checks.settings, "sportradar_test_token", "collection-test-token")
     response = client.post("/v1/providers/api-football/primeira-liga-coverage-check")
     assert response.status_code == 401
+
+
+
+def test_primeira_liga_fixtures_audit_reports_counts_without_persisting(monkeypatch):
+    import app.services.api_football_checks as checks
+
+    class FakeClient:
+        def status(self):
+            from app.providers.base import ProviderStatus
+            return ProviderStatus("api_football", True, "configured")
+
+        async def fetch_fixtures(self, league_id, season):
+            assert league_id == 266
+            assert season == 2024
+            return {
+                "response": [
+                    {
+                        "fixture": {"status": {"short": "FT"}},
+                        "league": {"id": 266, "name": "Primeira Liga", "country": "Portugal"},
+                        "goals": {"home": 2, "away": 1},
+                    },
+                    {
+                        "fixture": {"status": {"short": "NS"}},
+                        "league": {"id": 266, "name": "Primeira Liga", "country": "Portugal"},
+                        "goals": {"home": None, "away": None},
+                    },
+                ],
+                "paging": {"current": 1, "total": 1},
+            }
+
+    monkeypatch.setattr(checks, "ApiFootballClient", FakeClient)
+    monkeypatch.setattr(checks.settings, "sportradar_test_token", "collection-test-token")
+    monkeypatch.setattr(checks, "_last_primeira_fixtures_check_at", -1_000_000.0)
+    response = client.post(
+        "/v1/providers/api-football/primeira-liga-fixtures-check",
+        headers={"X-Collection-Token": "collection-test-token"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["fixture_count"] == 2
+    assert body["completed_count"] == 1
+    assert body["completed_with_fulltime_scores"] == 1
+    assert body["persisted"] is False
+    assert body["training_enabled"] is False
