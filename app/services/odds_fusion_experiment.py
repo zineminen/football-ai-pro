@@ -311,7 +311,7 @@ def collect_paired_observations(db: Session) -> dict[str, Any]:
             previous = latest_by_bookmaker.get(snapshot.bookmaker)
             if previous is None or captured > previous[0]:
                 latest_by_bookmaker[snapshot.bookmaker] = (captured, values)
-        if len(latest_by_bookmaker) < 2:
+        if len(latest_by_bookmaker) < 1:
             exclusions["no_fresh_pre_run_no_vig_market"] += 1
             continue
         bookmaker_values = list(latest_by_bookmaker.values())
@@ -332,7 +332,7 @@ def collect_paired_observations(db: Session) -> dict[str, Any]:
             "model_run_id": run.id,
             "model_run_at": run_at,
             "odds_snapshot_at": captured,
-            "bookmaker_count": book_count,
+            "bookmaker_count": book_count,\n            "single_bookmaker_only": book_count == 1,
             "model": model_prob,
             "market": market_prob,
             "label": label,
@@ -350,7 +350,7 @@ def collect_paired_observations(db: Session) -> dict[str, Any]:
             "scope": "adult professional leagues only; league-isolated evaluation",
             "result_evidence": "accepted official or user-screenshot-confirmed final results",
             "timing_guard": "odds snapshot captured_at <= model_run.started_at < kickoff",
-            "market_input": "per-bookmaker de-vig robust median; at least two complete bookmakers",
+            "market_input": "per-bookmaker de-vig median; single-bookmaker rows are retained but explicitly flagged and remain research-only",
             "tuning": "market blend weight selected only on earlier training folds; 0.00-1.00 in 0.05 increments",
             "metrics": ["multiclass Brier score", "log loss", "accuracy"],
             "minimum_sample": MIN_OBSERVATIONS,
