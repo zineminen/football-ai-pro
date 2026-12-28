@@ -759,22 +759,34 @@ def audit_data_blocks(payload: dict[str, Any], blocks: dict[str, dict[str, Any]]
                 time_valid = True
         odds_quote_age_minutes = None
         if block_key in {"14_odds", "15_market_movement"}:
+            all_quote_times = []
             current_quote_times = []
             for quote in payload.get("_odds_quotes") or []:
-                if not isinstance(quote, dict) or quote.get("source_marks_opening") is True or not quote.get("captured_at"):
+                if not isinstance(quote, dict) or not quote.get("captured_at"):
                     continue
                 try:
                     quote_time = datetime.fromisoformat(str(quote.get("captured_at")).replace("Z", "+00:00"))
                     if kickoff_dt and quote_time < kickoff_dt:
-                        current_quote_times.append(quote_time)
+                        all_quote_times.append(quote_time)
+                        if quote.get("source_marks_opening") is not True:
+                            current_quote_times.append(quote_time)
                 except ValueError:
                     continue
-            if not current_quote_times or block_captured_dt is None:
+            observation_time = block_captured_dt or captured_dt
+            if kickoff_dt and observation_time and observation_time >= kickoff_dt:
+                time_valid = bool(all_quote_times)
+            elif not current_quote_times or observation_time is None:
                 time_valid = False
             else:
                 latest_quote_time = max(current_quote_times)
-                odds_quote_age_minutes = round((block_captured_dt - latest_quote_time).total_seconds() / 60.0, 2)
+                odds_quote_age_minutes = round((observation_time - latest_quote_time).total_seconds() / 60.0, 2)
                 time_valid = bool(time_valid is True and -5 <= odds_quote_age_minutes <= 30)
+        if block_key == "10_lineup" and payload.get("lineup_published_at"):
+            try:
+                published_at = datetime.fromisoformat(str(payload.get("lineup_published_at")).replace("Z", "+00:00"))
+                time_valid = bool(kickoff_dt and published_at < kickoff_dt)
+            except ValueError:
+                time_valid = False
         numeric_issues = []
         def walk_numeric(field_name: str, value: Any):
             if isinstance(value, dict):
