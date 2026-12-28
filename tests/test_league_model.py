@@ -8,6 +8,7 @@ from app.database import Base
 from app.models_history import HistoricalMatchRecord
 from app.services.league_model import (
     _build_rows,
+    _draw_validation_gate,
     _walk_forward_validation,
     get_league_model_status,
     predict_from_league_model,
@@ -439,3 +440,41 @@ def test_unactivated_primeira_liga_cannot_train_or_fall_back_to_another_league_m
 
     assert get_league_model_status(db, "PRIMEIRA_LIGA")["model_ready"] is False
     db.close()
+
+
+def test_draw_validation_gate_blocks_models_with_no_draw_top_picks():
+    metrics = {
+        "expanded_feature_challenger": {
+            "class_diagnostics": {
+                "challenger": {
+                    "actual_counts": {"home_win": 430, "draw": 270, "away_win": 300},
+                    "predicted_counts": {"home_win": 900, "draw": 0, "away_win": 100},
+                    "draw_top_picks": 0,
+                    "draw_recall": 0.0,
+                    "draw_precision": None,
+                }
+            }
+        }
+    }
+    result = _draw_validation_gate(metrics, challenger_enabled=True)
+    assert result["status"] == "blocked"
+    assert result["draw_top_picks"] == 0
+
+
+def test_draw_validation_gate_requires_precision_above_prevalence_and_minimum_recall():
+    metrics = {
+        "expanded_feature_challenger": {
+            "class_diagnostics": {
+                "challenger": {
+                    "actual_counts": {"home_win": 430, "draw": 270, "away_win": 300},
+                    "predicted_counts": {"home_win": 800, "draw": 100, "away_win": 100},
+                    "draw_top_picks": 100,
+                    "draw_recall": 0.08,
+                    "draw_precision": 0.42,
+                }
+            }
+        }
+    }
+    result = _draw_validation_gate(metrics, challenger_enabled=True)
+    assert result["status"] == "passed"
+    assert result["draw_prevalence"] == 0.27
