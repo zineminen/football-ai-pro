@@ -1609,6 +1609,65 @@ def _classify_odds_competition_coverage(
     }
 
 
+def _filter_odds_schedule_to_adult_competitions(
+    odds_events: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Keep only exact configured adult-league competitions; explicitly reject youth age groups."""
+    configured_ids = {
+        target["competition_id"]
+        for target in TARGETS.values()
+    }
+    eligible = []
+    excluded = []
+    unconfirmed = []
+    for event in odds_events if isinstance(odds_events, list) else []:
+        if not isinstance(event, dict):
+            continue
+        competition_id = event.get("competition_id")
+        if not isinstance(competition_id, str) or competition_id not in configured_ids:
+            excluded.append({
+                "sport_event_id": event.get("sport_event_id"),
+                "reason": "competition_not_in_configured_adult_leagues",
+            })
+            continue
+        competitors = event.get("competitors") if isinstance(event.get("competitors"), list) else []
+        age_groups = [
+            str(item.get("age_group")).strip().lower()
+            for item in competitors
+            if isinstance(item, dict) and item.get("age_group") not in (None, "")
+        ]
+        youth_markers = ("u17", "u18", "u19", "u20", "u21", "u23", "youth", "junior")
+        if any(any(marker in age_group for marker in youth_markers) for age_group in age_groups):
+            excluded.append({
+                "sport_event_id": event.get("sport_event_id"),
+                "reason": "youth_age_group",
+                "age_groups": age_groups,
+            })
+            continue
+        unknown_age_groups = [
+            value for value in age_groups
+            if value not in {"senior", "adult", "men", "male", "first team"}
+        ]
+        if unknown_age_groups:
+            unconfirmed.append({
+                "sport_event_id": event.get("sport_event_id"),
+                "reason": "unrecognized_age_group",
+                "age_groups": unknown_age_groups,
+            })
+            continue
+        eligible.append(event)
+
+    return {
+        "eligible_count": len(eligible),
+        "excluded_count": len(excluded),
+        "unconfirmed_count": len(unconfirmed),
+        "eligible_events": eligible,
+        "excluded_events": excluded,
+        "unconfirmed_events": unconfirmed,
+        "eligibility_policy": "exact configured adult competition ID; youth age groups excluded; unknown age groups held out",
+    }
+
+
 def _match_odds_schedule_events(
     fixtures: list[dict[str, Any]],
     odds_events: list[dict[str, Any]],
