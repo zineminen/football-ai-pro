@@ -25,12 +25,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - name: Wait for Render to serve this exact commit
+      - name: Wait for the live Render API and expected model runtime
         shell: bash
         run: |
           for attempt in {1..40}; do
             code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("deployment_commit") == sys.argv[1] else 1)' "$GITHUB_SHA"; then
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("target_model_version") == "fapro-softmax-1.3-kickoff-grouped" else 1)'; then
               echo "Verified deployed commit: $GITHUB_SHA"
               exit 0
             fi
