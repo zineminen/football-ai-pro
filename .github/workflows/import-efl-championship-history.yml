@@ -18,7 +18,7 @@ permissions:
   contents: read
 concurrency:
   group: efl-championship-history-import-training
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   import-and-train:
     runs-on: ubuntu-latest
