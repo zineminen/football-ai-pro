@@ -1,0 +1,41 @@
+name: run-verified-result-reconciliation-once
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/run-verified-result-reconciliation-once.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Reconcile official completed results
+        env:
+          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+          API_BASE_URL: https://football-ai-pro-api.onrender.com
+        run: |
+          if [ -z "$COLLECTION_TOKEN" ]; then
+            echo "::error::FAP_COLLECTION_TOKEN is missing."
+            exit 1
+          fi
+          curl --fail-with-body --silent --show-error \
+            --connect-timeout 30 --max-time 300 \
+            -X POST "$API_BASE_URL/v1/results/reconcile" \
+            -H "X-Collection-Token: $COLLECTION_TOKEN" \
+            -H "Accept: application/json" \
+            -o reconciliation-report.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path("reconciliation-report.json").read_text())
+          print(json.dumps(report, ensure_ascii=False, indent=2))
+          if report.get("status") != "completed_with_possible_partial_coverage":
+              raise SystemExit("Reconciliation failed or returned partial coverage.")
+          if report.get("failed_leagues"):
+              raise SystemExit("One or more leagues failed reconciliation.")
+          PY
