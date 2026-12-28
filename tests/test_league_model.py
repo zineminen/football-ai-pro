@@ -515,3 +515,11 @@ def test_draw_validation_gate_can_assess_champion_when_challenger_is_not_enabled
     assert result["status"] == "passed"
     assert result["draw_top_picks"] == 100
     assert result["draw_precision"] == 0.42
+
+
+def test_binary_draw_probability_head_combines_without_breaking_probability_sum():
+    from app.services.model_challenger import combine_draw_probability
+
+    combined = combine_draw_probability([0.50, 0.20, 0.30], 0.40)
+    assert combined == [0.375, 0.4, 0.22499999999999998]
+    assert abs(sum(combined) - 1.0) < 1e-12

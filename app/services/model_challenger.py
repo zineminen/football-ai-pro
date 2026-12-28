@@ -178,6 +178,21 @@ def challenger_features_for_prediction(
     return _team_features(home_team_id, away_team_id, ratings, histories, kickoff)
 
 
+
+def combine_draw_probability(class_probabilities: list[float], draw_probability: float) -> list[float]:
+    """Replace the multiclass draw marginal with a separately trained binary draw head."""
+    if len(class_probabilities) != 3:
+        raise ValueError("Expected home/draw/away probabilities.")
+    draw_probability = max(0.0, min(1.0, float(draw_probability)))
+    non_draw = max(1e-12, float(class_probabilities[0]) + float(class_probabilities[2]))
+    remaining = 1.0 - draw_probability
+    return [
+        remaining * float(class_probabilities[0]) / non_draw,
+        draw_probability,
+        remaining * float(class_probabilities[2]) / non_draw,
+    ]
+
+
 def compare_challenger_walk_forward(
     champion_rows: list[tuple[list[float], int]],
     challenger_rows: list[tuple[list[float], int]],
@@ -187,7 +202,7 @@ def compare_challenger_walk_forward(
     initial_train_fraction: float = 0.60,
 ) -> dict[str, Any]:
     """Compare champion/challenger/baseline on exactly the same chronological rows."""
-    from app.services.league_model import _fit, _group_boundaries, _softmax
+    from app.services.league_model import _fit, _fit_multiclass, _group_boundaries, _softmax
 
     if not (len(champion_rows) == len(challenger_rows) == len(group_keys)):
         return {"status": "blocked_row_alignment_mismatch", "production_enabled": False}
@@ -236,6 +251,10 @@ def compare_challenger_walk_forward(
         champion_test, challenger_test = champion_rows[start:end], challenger_rows[start:end]
         champion_weights = _fit(champion_train)
         challenger_weights = _fit(challenger_train)
+        challenger_draw_train = [
+            (features, 1 if label == 1 else 0) for features, label in challenger_train
+        ]
+        challenger_draw_weights = _fit_multiclass(challenger_draw_train, 2)
         rates = [
             sum(1 for _, label in challenger_train if label == class_index) / len(challenger_train)
             for class_index in range(3)
@@ -251,10 +270,15 @@ def compare_challenger_walk_forward(
                 sum(w * x for w, x in zip(class_weights, champ_features))
                 for class_weights in champion_weights
             ])
-            challenger_prob = _softmax([
+            challenger_base_prob = _softmax([
                 sum(w * x for w, x in zip(class_weights, chall_features))
                 for class_weights in challenger_weights
             ])
+            challenger_draw_prob = _softmax([
+                sum(w * x for w, x in zip(class_weights, chall_features))
+                for class_weights in challenger_draw_weights
+            ])[1]
+            challenger_prob = combine_draw_probability(challenger_base_prob, challenger_draw_prob)
             for name, probs in (("champion", champion_prob), ("challenger", challenger_prob), ("prevalence", rates)):
                 fold_scores[name]["brier"] += sum(
                     (probs[i] - (1.0 if label == i else 0.0)) ** 2 for i in range(3)

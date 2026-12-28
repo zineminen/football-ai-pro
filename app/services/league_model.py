@@ -22,6 +22,7 @@ from app.services.model_challenger import (
     build_challenger_rows,
     compare_challenger_walk_forward,
     challenger_features_for_prediction,
+    combine_draw_probability,
     FEATURE_ORDER as CHALLENGER_FEATURE_ORDER,
 )
 
@@ -704,6 +705,13 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     ]
     challenger_validation = compare_challenger_walk_forward(rows, challenger_rows, time_group_keys)
     challenger_weights = _fit(challenger_rows) if challenger_rows and len(challenger_rows) == len(rows) else []
+    challenger_draw_rows = [
+        (features, 1 if label == 1 else 0) for features, label in challenger_rows
+    ]
+    challenger_draw_weights = (
+        _fit_multiclass(challenger_draw_rows, 2)
+        if challenger_draw_rows and len(challenger_draw_rows) == len(rows) else []
+    )
     split = _chronological_split_index(time_group_keys, 0.8)
     if split <= 0 or split >= len(rows):
         return {
@@ -863,6 +871,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         "expanded_feature_challenger": {
             "feature_order": CHALLENGER_FEATURE_ORDER,
             "weights": challenger_weights,
+            "draw_weights": challenger_draw_weights,
             "team_state": challenger_team_state,
             "production_enabled": bool(challenger_validation.get("production_enabled")),
         },
@@ -1126,6 +1135,15 @@ def predict_from_league_model(
         sum(float(w) * x for w, x in zip(class_weights, one_x_two_features))
         for class_weights in one_x_two_weights
     ])
+    if challenger_enabled:
+        draw_weights = challenger_artifact.get("draw_weights", [])
+        if len(draw_weights) == 2 and all(len(row) == len(one_x_two_features) for row in draw_weights):
+            draw_probability = _softmax([
+                sum(float(w) * x for w, x in zip(class_weights, one_x_two_features))
+                for class_weights in draw_weights
+            ])[1]
+            probabilities = combine_draw_probability(probabilities, draw_probability)
+            one_x_two_model_source = "expanded_feature_challenger_draw_hybrid"
     margin_weights = artifact.get("goal_margin_weights", [])
     handicap_quality_status = (
         ((artifact_row.metrics or {}).get("goal_margin_validation") or {}).get(
