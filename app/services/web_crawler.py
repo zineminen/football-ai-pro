@@ -91,6 +91,8 @@ def _source_refresh_due(db, league_key: str, source: dict[str, Any], now: dateti
     for payload in payloads:
         if payload.get("historical_only") is True:
             continue
+        if source.get("pre_match_only") and str(payload.get("match_status", "")).lower() in {"finished", "closed", "ended"}:
+            continue
         if (required and any(payload.get(field) in (None, "", [], {}) for field in required)) or source_category_gaps(payload, source):
             has_gaps = True
             break
