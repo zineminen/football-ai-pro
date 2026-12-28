@@ -93,14 +93,12 @@ def build_challenger_rows(records: list[Any]) -> tuple[list[tuple[list[float], i
         row for row in records
         if row.home_team_id and row.away_team_id
         and row.home_score is not None and row.away_score is not None
-        and _utc(row.kickoff_utc) is not None
     ]
-    valid.sort(key=lambda row: (_utc(row.kickoff_utc), row.id))
 
     groups: list[list[Any]] = []
     last_key: Any = None
     for record in valid:
-        key = _utc(record.kickoff_utc)
+        key = _utc(record.kickoff_utc) if record.kickoff_utc is not None else ("missing", record.id)
         if not groups or key != last_key:
             groups.append([])
             last_key = key
@@ -130,7 +128,8 @@ def build_challenger_rows(records: list[Any]) -> tuple[list[tuple[list[float], i
             ratings[away_id] = away_rating - delta
             home_points = 3 if label == 0 else 1 if label == 1 else 0
             away_points = 3 if label == 2 else 1 if label == 1 else 0
-            kickoff_text = _utc(record.kickoff_utc).isoformat()
+            kickoff_value = _utc(record.kickoff_utc)
+            kickoff_text = kickoff_value.isoformat() if kickoff_value else None
             histories.setdefault(home_id, []).append({
                 "kickoff": kickoff_text, "venue": "home", "points": home_points,
                 "goals_for": home_score, "goals_against": away_score,
