@@ -2,6 +2,11 @@ name: Sportmonks Primeira Liga Coverage Audit
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - feature/football-ai-pro-3.10
+    paths:
+      - .github/workflows/sportmonks-primeira-liga-coverage-audit.yml
 
 permissions:
   contents: read
