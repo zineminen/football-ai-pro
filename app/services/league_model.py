@@ -250,6 +250,39 @@ def _walk_forward_validation(
         and baseline_score is not None
         and model_score < baseline_score
     )
+    aggregate_validation_counts = {
+        name: sum(item["validation_class_counts"][name] for item in fold_details)
+        for name in CLASS_NAMES
+    }
+    aggregate_predicted_counts = {
+        name: sum(item["predicted_class_counts"][name] for item in fold_details)
+        for name in CLASS_NAMES
+    }
+    aggregate_confusion = {
+        actual: {
+            predicted: sum(
+                item["confusion_matrix_true_by_predicted"][actual][predicted]
+                for item in fold_details
+            )
+            for predicted in CLASS_NAMES
+        }
+        for actual in CLASS_NAMES
+    }
+    aggregate_recall = {
+        name: (
+            round(
+                aggregate_confusion[name][name] / aggregate_validation_counts[name],
+                6,
+            )
+            if aggregate_validation_counts[name] else None
+        )
+        for name in CLASS_NAMES
+    }
+    draw_direction_status = (
+        "no_draw_top_picks_in_walk_forward"
+        if aggregate_predicted_counts["draw"] == 0
+        else "draw_top_picks_observed_but_not_independently_calibrated"
+    )
     return {
         "fold_count": completed_folds,
         "validation_matches": validation_count,
@@ -258,6 +291,13 @@ def _walk_forward_validation(
         "improved_folds": improved_folds,
         "validation_time_groups": group_count - first_test_group,
         "fold_details": fold_details,
+        "class_diagnostics": {
+            "validation_class_counts": aggregate_validation_counts,
+            "predicted_class_counts": aggregate_predicted_counts,
+            "confusion_matrix_true_by_predicted": aggregate_confusion,
+            "class_recall": aggregate_recall,
+            "draw_direction_status": draw_direction_status,
+        },
         "required_improved_folds": folds - 1,
         "quality_status": (
             "validated_better_than_prevalence_baseline"
@@ -998,6 +1038,10 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
         "training_sample_count": artifact_row.sample_count,
         "validation_metrics": artifact_row.metrics,
         "model_quality": (artifact_row.metrics or {}).get("quality_status", "not_evaluated"),
+        "draw_validation": (
+            (artifact_row.metrics or {}).get("walk_forward_validation", {}).get("class_diagnostics")
+            or {"draw_direction_status": "not_evaluated"}
+        ),
         "market_quality": {
             "one_x_two": (artifact_row.metrics or {}).get("quality_status", "not_evaluated"),
             "handicap_1x2": ((artifact_row.metrics or {}).get("goal_margin_validation") or {}).get("quality_status", "not_evaluated"),
