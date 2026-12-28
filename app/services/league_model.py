@@ -969,7 +969,10 @@ def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
     }
 
 
-def predict_from_league_model(db: Session, league_key: str, home_team_id: str, away_team_id: str) -> dict[str, Any]:
+def predict_from_league_model(
+    db: Session, league_key: str, home_team_id: str, away_team_id: str,
+    kickoff_utc: datetime | None = None,
+) -> dict[str, Any]:
     key = league_key.upper()
     artifact_row = db.scalar(select(LeagueModelArtifact).where(
         LeagueModelArtifact.league_key == key, LeagueModelArtifact.status == "ready"
@@ -990,7 +993,14 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
     # proves the 1X2 model beats the prevalence baseline.
     model_metrics = artifact_row.metrics or {}
     model_quality = model_metrics.get("quality_status", "not_evaluated")
-    if model_quality != "validated_better_than_prevalence_baseline":
+    challenger_artifact = artifact.get("expanded_feature_challenger", {})
+    challenger_enabled = (
+        challenger_artifact.get("production_enabled") is True
+        and len(challenger_artifact.get("weights", [])) == 3
+        and all(len(weights_row) == len(CHALLENGER_FEATURE_ORDER) for weights_row in challenger_artifact.get("weights", []))
+        and model_metrics.get("expanded_feature_challenger", {}).get("production_enabled") is True
+    )
+    if model_quality != "validated_better_than_prevalence_baseline" and not challenger_enabled:
         return {
             "status": "blocked",
             "reason": (
@@ -1010,7 +1020,24 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
     weights = artifact.get("weights", [])
     if len(weights) != 3:
         return {"status": "blocked", "reason": "Stored model artifact is malformed."}
-    probabilities = _softmax([sum(float(w) * x for w, x in zip(class_weights, features)) for class_weights in weights])
+    one_x_two_features = features
+    one_x_two_weights = weights
+    active_feature_order = ["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"]
+    one_x_two_model_source = "baseline_champion"
+    if challenger_enabled:
+        one_x_two_features = challenger_features_for_prediction(
+            challenger_artifact.get("team_state", {}),
+            home_team_id,
+            away_team_id,
+            kickoff_utc,
+        )
+        one_x_two_weights = challenger_artifact["weights"]
+        active_feature_order = CHALLENGER_FEATURE_ORDER
+        one_x_two_model_source = "expanded_feature_challenger"
+    probabilities = _softmax([
+        sum(float(w) * x for w, x in zip(class_weights, one_x_two_features))
+        for class_weights in one_x_two_weights
+    ])
     margin_weights = artifact.get("goal_margin_weights", [])
     handicap_quality_status = (
         ((artifact_row.metrics or {}).get("goal_margin_validation") or {}).get(
@@ -1213,7 +1240,12 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
         "probabilities": {name: round(value * 100, 2) for name, value in zip(CLASS_NAMES, probabilities)},
         "training_sample_count": artifact_row.sample_count,
         "validation_metrics": artifact_row.metrics,
-        "model_quality": (artifact_row.metrics or {}).get("quality_status", "not_evaluated"),
+        "model_quality": (
+            "validated_challenger_better_than_champion"
+            if one_x_two_model_source == "expanded_feature_challenger"
+            else (artifact_row.metrics or {}).get("quality_status", "not_evaluated")
+        ),
+        "one_x_two_model_source": one_x_two_model_source,
         "draw_validation": (
             (artifact_row.metrics or {}).get("walk_forward_validation", {}).get("class_diagnostics")
             or {"draw_direction_status": "not_evaluated"}
@@ -1226,7 +1258,7 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
             "goal_totals": ((artifact_row.metrics or {}).get("total_goal_validation") or {}).get("quality_status", "not_evaluated"),
         },
         "trained_through": artifact.get("trained_through"),
-        "feature_values": dict(zip(["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"], features)),
+        "feature_values": dict(zip(active_feature_order, one_x_two_features)),
         "prediction_scope": "league-isolated historical multi-market baseline: 1X2, goal-margin handicap, exact-score bands and totals; exact score joint distribution assumes independent home/away goal marginals; HT/FT only when at least 100 verified period-score records exist; current injuries, official lineups, market odds, weather, corners and set-piece events are not model inputs",
     }
 
