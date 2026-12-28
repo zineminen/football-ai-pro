@@ -680,7 +680,7 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
                 continue
             output.append({
                 "source_record_id": f"{match_id}:{record.get('bookmaker')}:{record.get('market')}:{record.get('scope')}:{record.get('line')}:{record.get('selection')}",
-                "source_match_id": str(match_id),
+                "openmatchday_match_id": str(match_id),
                 "match_id": str(match_id),
                 "bookmaker": record.get("bookmaker"),
                 "_market_quotes": [{
