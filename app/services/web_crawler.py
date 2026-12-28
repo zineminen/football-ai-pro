@@ -249,7 +249,9 @@ def canonical_match_key(league_key: str, row: dict[str, Any]) -> str | None:
     """Stable identity shared across sources; excludes provider-specific IDs."""
     home, away = _identity_team(row.get('home_team')), _identity_team(row.get('away_team'))
     kickoff, match_date = row.get('kickoff_utc'), row.get('match_date')
-    if kickoff:
+    if match_date:
+        match_date = str(match_date)[:10]
+    elif kickoff:
         try:
             dt = datetime.fromisoformat(str(kickoff).replace('Z', '+00:00'))
             match_date = dt.astimezone(ZoneInfo(LEAGUE_TIMEZONES.get(league_key, 'UTC'))).date().isoformat()
@@ -272,7 +274,7 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
     if not already_seen:
         observations.append({'source': source_name, 'source_url': source_url,
                              'source_record_id': source_record_id, 'observed_at': observed_at})
-    protected = {'_source_observations', '_field_conflicts', '_odds_quotes', '_block_payloads'}
+    protected = {'_source_observations', '_field_conflicts', '_odds_quotes', '_market_quotes', '_block_payloads', 'goal_events', 'postmatch_player_stats', 'postmatch_team_stats', 'odds_opening'}
     incoming_quotes = incoming.get("_odds_quotes") if isinstance(incoming.get("_odds_quotes"), list) else []
     if incoming_quotes:
         merged_quotes = list(merged.get("_odds_quotes") or [])
@@ -291,6 +293,22 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
                 merged_quotes.append(quote)
                 known_quotes.add(quote_key)
         merged["_odds_quotes"] = merged_quotes
+    for list_field in ("goal_events", "postmatch_player_stats", "_market_quotes"):
+        incoming_items = incoming.get(list_field)
+        if isinstance(incoming_items, list) and incoming_items:
+            current_items = list(merged.get(list_field) or [])
+            for item in incoming_items:
+                if item not in current_items:
+                    current_items.append(item)
+            merged[list_field] = current_items
+    for dict_field in ("postmatch_team_stats", "odds_opening"):
+        incoming_obj = incoming.get(dict_field)
+        if isinstance(incoming_obj, dict) and incoming_obj:
+            current_obj = dict(merged.get(dict_field) or {})
+            for field_name, field_value in incoming_obj.items():
+                if field_value not in (None, "", [], {}):
+                    current_obj[field_name] = field_value
+            merged[dict_field] = current_obj
     for field, value in incoming.items():
         if field in protected or value in (None, '', [], {}):
             continue
@@ -655,6 +673,27 @@ async def collect_registered_sources(
                 identity_rejected = 0
                 with SessionLocal() as db:
                     for row in rows:
+                        # Resolve bookmaker-only rows against the earlier odds-fixture index.
+                        external_match_id = row.get("openmatchday_match_id")
+                        if external_match_id and not (row.get("home_team") and row.get("away_team")):
+                            references = db.scalars(select(CrawlerRecord).where(
+                                CrawlerRecord.league_key == key,
+                                CrawlerRecord.canonical_match_key.is_not(None),
+                            ).order_by(CrawlerRecord.id.asc())).all()
+                            reference = next((item for item in references
+                                              if (item.payload or {}).get("openmatchday_match_id") == external_match_id), None)
+                            if reference is not None:
+                                ref_payload = reference.payload or {}
+                                for field_name in ("home_team", "away_team", "match_date", "kickoff_utc", "match_status"):
+                                    if ref_payload.get(field_name) not in (None, ""):
+                                        row[field_name] = ref_payload[field_name]
+                                row["competition"] = ref_payload.get("competition") or LEAGUES[key]["name"]
+                                row["competition_category"] = "adult_men_first_team"
+                                row["is_adult_competition"] = True
+                                row["odds_update_utc"] = ref_payload.get("odds_update_utc")
+                                for quote in row.get("_odds_quotes") or []:
+                                    if isinstance(quote, dict) and not quote.get("captured_at"):
+                                        quote["captured_at"] = ref_payload.get("odds_update_utc")
                         row.setdefault("competition", key)
                         if not row.get("source_record_id"):
                             identity_rejected += 1
