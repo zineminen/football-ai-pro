@@ -153,6 +153,13 @@ def extract_official_results(
         ).hexdigest()
         accepted.append(canonical)
 
+    # Never accept a provider event if the same schedule payload contains
+    # conflicting final scores for that event ID.
+    conflicting_ids = {item["provider_match_id"] for item in conflicts}
+    if conflicting_ids:
+        accepted = [item for item in accepted if item["provider_match_id"] not in conflicting_ids]
+        excluded["event_conflicting_duplicate_quarantined"] = len(conflicting_ids)
+
     return {
         "league_key": key,
         "season_id": season_id,
