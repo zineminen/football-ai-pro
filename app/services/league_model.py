@@ -16,6 +16,12 @@ from sqlalchemy.orm import Session
 from app.leagues import get_league
 from app.models_history import HistoricalMatchRecord
 from app.models_trained import LeagueModelArtifact
+from app.services.model_challenger import (
+    build_challenger_rows,
+    compare_challenger_walk_forward,
+    challenger_features_for_prediction,
+    FEATURE_ORDER as CHALLENGER_FEATURE_ORDER,
+)
 
 MIN_TRAINING_MATCHES = 100
 MIN_TEAMS = 8
@@ -468,13 +474,14 @@ TRAINING_EPOCHS = 350
 
 
 def _fit(rows: list[tuple[list[float], int]], epochs: int = TRAINING_EPOCHS) -> list[list[float]]:
-    weights = [[0.0] * FEATURE_COUNT for _ in range(3)]
+    feature_count = len(rows[0][0]) if rows else FEATURE_COUNT
+    weights = [[0.0] * feature_count for _ in range(3)]
     if not rows:
         return weights
     learning_rate = 0.06
     regularization = 0.002
     for epoch in range(epochs):
-        gradients = [[0.0] * FEATURE_COUNT for _ in range(3)]
+        gradients = [[0.0] * feature_count for _ in range(3)]
         for features, label in rows:
             probabilities = _softmax([sum(w * x for w, x in zip(class_weights, features)) for class_weights in weights])
             for class_index in range(3):
@@ -484,7 +491,7 @@ def _fit(rows: list[tuple[list[float], int]], epochs: int = TRAINING_EPOCHS) -> 
         rate = learning_rate / (1.0 + epoch / 250.0)
         scale = 1.0 / len(rows)
         for class_index in range(3):
-            for j in range(FEATURE_COUNT):
+            for j in range(feature_count):
                 gradient = gradients[class_index][j] * scale
                 if j:
                     gradient += regularization * weights[class_index][j]
@@ -495,13 +502,14 @@ def _fit(rows: list[tuple[list[float], int]], epochs: int = TRAINING_EPOCHS) -> 
 
 def _fit_multiclass(rows: list[tuple[list[float], int]], class_count: int, epochs: int = TRAINING_EPOCHS) -> list[list[float]]:
     """Fit a league-local softmax classifier for an arbitrary discrete target."""
-    weights = [[0.0] * FEATURE_COUNT for _ in range(class_count)]
+    feature_count = len(rows[0][0]) if rows else FEATURE_COUNT
+    weights = [[0.0] * feature_count for _ in range(class_count)]
     if not rows:
         return weights
     learning_rate = 0.06
     regularization = 0.002
     for epoch in range(epochs):
-        gradients = [[0.0] * FEATURE_COUNT for _ in range(class_count)]
+        gradients = [[0.0] * feature_count for _ in range(class_count)]
         for features, label in rows:
             probabilities = _softmax([
                 sum(w * x for w, x in zip(class_weights, features))
@@ -514,7 +522,7 @@ def _fit_multiclass(rows: list[tuple[list[float], int]], class_count: int, epoch
         rate = learning_rate / (1.0 + epoch / 250.0)
         scale = 1.0 / len(rows)
         for class_index in range(class_count):
-            for j in range(FEATURE_COUNT):
+            for j in range(feature_count):
                 gradient = gradients[class_index][j] * scale
                 if j:
                     gradient += regularization * weights[class_index][j]
@@ -650,6 +658,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     )
 
     rows, ratings, form, teams = _build_rows(records)
+    challenger_rows, challenger_team_state, _ = build_challenger_rows(records)
     valid_records = [
         record for record in records
         if record.home_team_id and record.away_team_id
@@ -696,6 +705,8 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         record.kickoff_utc if record.kickoff_utc is not None else ("missing", record.id)
         for record in valid_records
     ]
+    challenger_validation = compare_challenger_walk_forward(rows, challenger_rows, time_group_keys)
+    challenger_weights = _fit(challenger_rows) if challenger_rows and len(challenger_rows) == len(rows) else []
     split = _chronological_split_index(time_group_keys, 0.8)
     if split <= 0 or split >= len(rows):
         return {
@@ -788,6 +799,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         else "below_or_not_proven_better_than_prevalence_baseline"
     )
     metrics["quality_status"] = walk_forward_metrics["quality_status"]
+    metrics["expanded_feature_challenger"] = challenger_validation
 
     def add_prevalence_baseline(
         metric: dict[str, Any],
@@ -851,6 +863,12 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         "weights": weights,
         "team_ratings": ratings,
         "team_form": form,
+        "expanded_feature_challenger": {
+            "feature_order": CHALLENGER_FEATURE_ORDER,
+            "weights": challenger_weights,
+            "team_state": challenger_team_state,
+            "production_enabled": bool(challenger_validation.get("production_enabled")),
+        },
         "trained_through": records[-1].kickoff_utc.isoformat() if records[-1].kickoff_utc else None,
     }
     existing = db.scalar(select(LeagueModelArtifact).where(LeagueModelArtifact.league_key == key))
@@ -900,11 +918,20 @@ def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
         "model_ready": model_ready,
         "multi_market_ready": model_ready and multi_market_ready,
         "quality_status": (
-            (artifact.metrics or {}).get("quality_status", "not_evaluated")
+            "validated_better_than_prevalence_baseline"
+            if model_current
+            and artifact_data.get("expanded_feature_challenger", {}).get("production_enabled") is True
+            and (artifact.metrics or {}).get("expanded_feature_challenger", {}).get("production_enabled") is True
+            else (artifact.metrics or {}).get("quality_status", "not_evaluated")
             if model_current else "stale_artifact_requires_retraining"
         ),
         "market_quality": {
-            "one_x_two": (artifact.metrics or {}).get("quality_status", "not_evaluated"),
+            "one_x_two": (
+                "validated_better_than_prevalence_baseline"
+                if artifact_data.get("expanded_feature_challenger", {}).get("production_enabled") is True
+                and (artifact.metrics or {}).get("expanded_feature_challenger", {}).get("production_enabled") is True
+                else (artifact.metrics or {}).get("quality_status", "not_evaluated")
+            ),
             "handicap_1x2": ((artifact.metrics or {}).get("goal_margin_validation") or {}).get("quality_status", "not_evaluated"),
             "home_goal_bands": ((artifact.metrics or {}).get("home_goal_validation") or {}).get("quality_status", "not_evaluated"),
             "away_goal_bands": ((artifact.metrics or {}).get("away_goal_validation") or {}).get("quality_status", "not_evaluated"),
@@ -913,7 +940,13 @@ def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
         "modules": {
             "one_x_two": (
                 "trained_quality_pass"
-                if artifact.status == "ready" and (artifact.metrics or {}).get("quality_status") == "validated_better_than_prevalence_baseline"
+                if artifact.status == "ready" and (
+                    (artifact.metrics or {}).get("quality_status") == "validated_better_than_prevalence_baseline"
+                    or (
+                        artifact_data.get("expanded_feature_challenger", {}).get("production_enabled") is True
+                        and (artifact.metrics or {}).get("expanded_feature_challenger", {}).get("production_enabled") is True
+                    )
+                )
                 else "trained_quality_warning" if artifact.status == "ready" else "unavailable"
             ),
             "handicap_1x2": (
@@ -951,7 +984,10 @@ def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
     }
 
 
-def predict_from_league_model(db: Session, league_key: str, home_team_id: str, away_team_id: str) -> dict[str, Any]:
+def predict_from_league_model(
+    db: Session, league_key: str, home_team_id: str, away_team_id: str,
+    kickoff_utc: datetime | None = None,
+) -> dict[str, Any]:
     key = league_key.upper()
     artifact_row = db.scalar(select(LeagueModelArtifact).where(
         LeagueModelArtifact.league_key == key, LeagueModelArtifact.status == "ready"
@@ -972,6 +1008,15 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
     # proves the 1X2 model beats the prevalence baseline.
     model_metrics = artifact_row.metrics or {}
     model_quality = model_metrics.get("quality_status", "not_evaluated")
+    challenger_artifact = artifact.get("expanded_feature_challenger", {})
+    challenger_enabled = (
+        challenger_artifact.get("production_enabled") is True
+        and len(challenger_artifact.get("weights", [])) == 3
+        and all(len(weights_row) == len(CHALLENGER_FEATURE_ORDER) for weights_row in challenger_artifact.get("weights", []))
+        and model_metrics.get("expanded_feature_challenger", {}).get("production_enabled") is True
+    )
+    if challenger_enabled:
+        model_quality = "validated_better_than_prevalence_baseline"
     if model_quality != "validated_better_than_prevalence_baseline":
         return {
             "status": "blocked",
@@ -992,7 +1037,24 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
     weights = artifact.get("weights", [])
     if len(weights) != 3:
         return {"status": "blocked", "reason": "Stored model artifact is malformed."}
-    probabilities = _softmax([sum(float(w) * x for w, x in zip(class_weights, features)) for class_weights in weights])
+    one_x_two_features = features
+    one_x_two_weights = weights
+    active_feature_order = ["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"]
+    one_x_two_model_source = "baseline_champion"
+    if challenger_enabled:
+        one_x_two_features = challenger_features_for_prediction(
+            challenger_artifact.get("team_state", {}),
+            home_team_id,
+            away_team_id,
+            kickoff_utc,
+        )
+        one_x_two_weights = challenger_artifact["weights"]
+        active_feature_order = CHALLENGER_FEATURE_ORDER
+        one_x_two_model_source = "expanded_feature_challenger"
+    probabilities = _softmax([
+        sum(float(w) * x for w, x in zip(class_weights, one_x_two_features))
+        for class_weights in one_x_two_weights
+    ])
     margin_weights = artifact.get("goal_margin_weights", [])
     handicap_quality_status = (
         ((artifact_row.metrics or {}).get("goal_margin_validation") or {}).get(
@@ -1195,7 +1257,12 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
         "probabilities": {name: round(value * 100, 2) for name, value in zip(CLASS_NAMES, probabilities)},
         "training_sample_count": artifact_row.sample_count,
         "validation_metrics": artifact_row.metrics,
-        "model_quality": (artifact_row.metrics or {}).get("quality_status", "not_evaluated"),
+        "model_quality": (
+            "validated_better_than_prevalence_baseline"
+            if one_x_two_model_source == "expanded_feature_challenger"
+            else (artifact_row.metrics or {}).get("quality_status", "not_evaluated")
+        ),
+        "one_x_two_model_source": one_x_two_model_source,
         "draw_validation": (
             (artifact_row.metrics or {}).get("walk_forward_validation", {}).get("class_diagnostics")
             or {"draw_direction_status": "not_evaluated"}
@@ -1208,7 +1275,7 @@ def predict_from_league_model(db: Session, league_key: str, home_team_id: str, a
             "goal_totals": ((artifact_row.metrics or {}).get("total_goal_validation") or {}).get("quality_status", "not_evaluated"),
         },
         "trained_through": artifact.get("trained_through"),
-        "feature_values": dict(zip(["intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"], features)),
+        "feature_values": dict(zip(active_feature_order, one_x_two_features)),
         "prediction_scope": "league-isolated historical multi-market baseline: 1X2, goal-margin handicap, exact-score bands and totals; exact score joint distribution assumes independent home/away goal marginals; HT/FT only when at least 100 verified period-score records exist; current injuries, official lineups, market odds, weather, corners and set-piece events are not model inputs",
     }
 

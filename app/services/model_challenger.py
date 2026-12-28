@@ -1,0 +1,277 @@
+"""Leakage-safe expanded pre-match feature challenger for 1X2.
+
+The challenger uses only verified prior full-time results. It is evaluated
+head-to-head against the current champion on identical chronological folds.
+It is never promoted unless it beats the champion on both Brier and log loss,
+beats the prevalence baseline, and wins at least three of four fold Brier tests.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+FEATURE_ORDER = [
+    "intercept",
+    "elo_difference",
+    "recent_points_difference",
+    "recent_goal_difference",
+    "recent_goals_for_difference",
+    "recent_goals_against_advantage",
+    "home_vs_away_points_difference",
+    "home_vs_away_goal_difference",
+    "rest_days_difference",
+]
+
+
+def _utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _avg(rows: list[dict[str, Any]], field: str) -> float:
+    return sum(float(row[field]) for row in rows) / len(rows) if rows else 0.0
+
+
+def _team_features(
+    home_id: str,
+    away_id: str,
+    ratings: dict[str, float],
+    histories: dict[str, list[dict[str, Any]]],
+    kickoff: datetime | None,
+) -> list[float]:
+    home = histories.get(home_id, [])
+    away = histories.get(away_id, [])
+    home_recent, away_recent = home[-5:], away[-5:]
+    home_at_home = [row for row in home if row["venue"] == "home"][-5:]
+    away_away = [row for row in away if row["venue"] == "away"][-5:]
+
+    home_rating = ratings.get(home_id, 1500.0)
+    away_rating = ratings.get(away_id, 1500.0)
+    home_points, away_points = _avg(home_recent, "points"), _avg(away_recent, "points")
+    home_gd, away_gd = _avg(home_recent, "goal_difference"), _avg(away_recent, "goal_difference")
+    home_gf, away_gf = _avg(home_recent, "goals_for"), _avg(away_recent, "goals_for")
+    home_ga, away_ga = _avg(home_recent, "goals_against"), _avg(away_recent, "goals_against")
+
+    home_venue_points = _avg(home_at_home, "points")
+    away_venue_points = _avg(away_away, "points")
+    home_venue_gd = _avg(home_at_home, "goal_difference")
+    away_venue_gd = _avg(away_away, "goal_difference")
+
+    rest_difference = 0.0
+    target = _utc(kickoff)
+    if target is not None:
+        home_last = _utc(datetime.fromisoformat(home[-1]["kickoff"])) if home and home[-1].get("kickoff") else None
+        away_last = _utc(datetime.fromisoformat(away[-1]["kickoff"])) if away and away[-1].get("kickoff") else None
+        home_rest = max(0.0, (target - home_last).total_seconds() / 86400.0) if home_last else 7.0
+        away_rest = max(0.0, (target - away_last).total_seconds() / 86400.0) if away_last else 7.0
+        rest_difference = max(-14.0, min(14.0, home_rest - away_rest)) / 7.0
+
+    return [
+        1.0,
+        (home_rating - away_rating) / 400.0,
+        (home_points - away_points) / 3.0,
+        (home_gd - away_gd) / 3.0,
+        (home_gf - away_gf) / 3.0,
+        (away_ga - home_ga) / 3.0,
+        (home_venue_points - away_venue_points) / 3.0,
+        (home_venue_gd - away_venue_gd) / 3.0,
+        rest_difference,
+    ]
+
+
+def build_challenger_rows(records: list[Any]) -> tuple[list[tuple[list[float], int]], dict[str, Any], list[Any]]:
+    """Build strictly pre-kickoff feature rows; simultaneous fixtures share state."""
+    ratings: dict[str, float] = {}
+    histories: dict[str, list[dict[str, Any]]] = {}
+    rows: list[tuple[list[float], int]] = []
+    group_keys: list[Any] = []
+
+    valid = [
+        row for row in records
+        if row.home_team_id and row.away_team_id
+        and row.home_score is not None and row.away_score is not None
+    ]
+
+    groups: list[list[Any]] = []
+    last_key: Any = None
+    for record in valid:
+        key = _utc(record.kickoff_utc) if record.kickoff_utc is not None else ("missing", record.id)
+        if not groups or key != last_key:
+            groups.append([])
+            last_key = key
+        groups[-1].append(record)
+
+    for group in groups:
+        pending: list[tuple[Any, int, int, int, int]] = []
+        kickoff = _utc(group[0].kickoff_utc)
+        for record in group:
+            home_id, away_id = str(record.home_team_id), str(record.away_team_id)
+            home_score, away_score = int(record.home_score), int(record.away_score)
+            label = 0 if home_score > away_score else 1 if home_score == away_score else 2
+            rows.append((_team_features(home_id, away_id, ratings, histories, kickoff), label))
+            group_keys.append(kickoff)
+            pending.append((record, label, home_score, away_score, 0))
+
+        # Do not update team histories until every fixture at this kickoff has
+        # had its feature vector frozen.
+        for record, label, home_score, away_score, _ in pending:
+            home_id, away_id = str(record.home_team_id), str(record.away_team_id)
+            home_rating = ratings.get(home_id, 1500.0)
+            away_rating = ratings.get(away_id, 1500.0)
+            expected_home = 1.0 / (1.0 + 10.0 ** (-(home_rating + 55.0 - away_rating) / 400.0))
+            actual_home = 1.0 if label == 0 else 0.5 if label == 1 else 0.0
+            delta = 20.0 * (actual_home - expected_home)
+            ratings[home_id] = home_rating + delta
+            ratings[away_id] = away_rating - delta
+            home_points = 3 if label == 0 else 1 if label == 1 else 0
+            away_points = 3 if label == 2 else 1 if label == 1 else 0
+            kickoff_value = _utc(record.kickoff_utc)
+            kickoff_text = kickoff_value.isoformat() if kickoff_value else None
+            histories.setdefault(home_id, []).append({
+                "kickoff": kickoff_text, "venue": "home", "points": home_points,
+                "goals_for": home_score, "goals_against": away_score,
+                "goal_difference": home_score - away_score,
+            })
+            histories.setdefault(away_id, []).append({
+                "kickoff": kickoff_text, "venue": "away", "points": away_points,
+                "goals_for": away_score, "goals_against": home_score,
+                "goal_difference": away_score - home_score,
+            })
+
+    state = {
+        "team_ratings": ratings,
+        "team_histories": {team: history[-30:] for team, history in histories.items()},
+        "feature_order": FEATURE_ORDER,
+    }
+    return rows, state, group_keys
+
+
+def challenger_features_for_prediction(
+    state: dict[str, Any],
+    home_team_id: str,
+    away_team_id: str,
+    kickoff: datetime | None,
+) -> list[float]:
+    ratings = state.get("team_ratings", {})
+    histories = state.get("team_histories", {})
+    return _team_features(home_team_id, away_team_id, ratings, histories, kickoff)
+
+
+def compare_challenger_walk_forward(
+    champion_rows: list[tuple[list[float], int]],
+    challenger_rows: list[tuple[list[float], int]],
+    group_keys: list[Any],
+    *,
+    folds: int = 4,
+    initial_train_fraction: float = 0.60,
+) -> dict[str, Any]:
+    """Compare champion/challenger/baseline on exactly the same chronological rows."""
+    from app.services.league_model import _fit, _group_boundaries, _softmax
+
+    if not (len(champion_rows) == len(challenger_rows) == len(group_keys)):
+        return {"status": "blocked_row_alignment_mismatch", "production_enabled": False}
+    boundaries = _group_boundaries(group_keys)
+    group_count = len(boundaries) - 1
+    first_test_group = max(1, int(group_count * initial_train_fraction))
+    if folds < 2 or group_count - first_test_group < folds:
+        return {
+            "status": "insufficient_chronological_folds",
+            "fold_count": 0,
+            "validation_matches": 0,
+            "production_enabled": False,
+        }
+
+    totals = {
+        name: {"brier": 0.0, "log_loss": 0.0, "correct": 0}
+        for name in ("champion", "challenger", "prevalence")
+    }
+    validation_matches = 0
+    fold_wins = 0
+    fold_details = []
+    for fold in range(folds):
+        start_group = first_test_group + ((group_count - first_test_group) * fold // folds)
+        end_group = first_test_group + ((group_count - first_test_group) * (fold + 1) // folds)
+        start, end = boundaries[start_group], boundaries[end_group]
+        if start >= end:
+            continue
+        champion_train, challenger_train = champion_rows[:start], challenger_rows[:start]
+        champion_test, challenger_test = champion_rows[start:end], challenger_rows[start:end]
+        champion_weights = _fit(champion_train)
+        challenger_weights = _fit(challenger_train)
+        rates = [
+            sum(1 for _, label in challenger_train if label == class_index) / len(challenger_train)
+            for class_index in range(3)
+        ]
+        fold_scores = {
+            name: {"brier": 0.0, "log_loss": 0.0, "correct": 0}
+            for name in ("champion", "challenger", "prevalence")
+        }
+        for (champ_features, label), (chall_features, chall_label) in zip(champion_test, challenger_test):
+            if label != chall_label:
+                return {"status": "blocked_label_alignment_mismatch", "production_enabled": False}
+            champion_prob = _softmax([
+                sum(w * x for w, x in zip(class_weights, champ_features))
+                for class_weights in champion_weights
+            ])
+            challenger_prob = _softmax([
+                sum(w * x for w, x in zip(class_weights, chall_features))
+                for class_weights in challenger_weights
+            ])
+            for name, probs in (("champion", champion_prob), ("challenger", challenger_prob), ("prevalence", rates)):
+                fold_scores[name]["brier"] += sum(
+                    (probs[i] - (1.0 if label == i else 0.0)) ** 2 for i in range(3)
+                )
+                import math
+                fold_scores[name]["log_loss"] -= math.log(max(1e-12, probs[label]))
+                fold_scores[name]["correct"] += int(max(range(3), key=lambda i: probs[i]) == label)
+        fold_size = end - start
+        for name in fold_scores:
+            for metric in ("brier", "log_loss", "correct"):
+                fold_scores[name][metric] /= fold_size
+                totals[name][metric] += fold_scores[name][metric] * fold_size
+        challenger_wins = fold_scores["challenger"]["brier"] < fold_scores["champion"]["brier"]
+        fold_wins += int(challenger_wins)
+        fold_details.append({
+            "fold": fold + 1,
+            "train_matches": start,
+            "validation_matches": fold_size,
+            "champion_brier": fold_scores["champion"]["brier"],
+            "challenger_brier": fold_scores["challenger"]["brier"],
+            "prevalence_brier": fold_scores["prevalence"]["brier"],
+            "challenger_log_loss": fold_scores["challenger"]["log_loss"],
+            "champion_log_loss": fold_scores["champion"]["log_loss"],
+            "challenger_brier_win": challenger_wins,
+        })
+        validation_matches += fold_size
+
+    if validation_matches == 0:
+        return {"status": "empty_validation", "production_enabled": False}
+    summary = {
+        name: {metric: value / validation_matches for metric, value in values.items()}
+        for name, values in totals.items()
+    }
+    passed = (
+        validation_matches >= 40
+        and len(fold_details) == folds
+        and fold_wins >= folds - 1
+        and summary["challenger"]["brier"] < summary["champion"]["brier"]
+        and summary["challenger"]["log_loss"] < summary["champion"]["log_loss"]
+        and summary["challenger"]["brier"] < summary["prevalence"]["brier"]
+    )
+    return {
+        "status": "validated_challenger_pass" if passed else "challenger_not_proven_better",
+        "fold_count": len(fold_details),
+        "validation_matches": validation_matches,
+        "fold_brier_wins": fold_wins,
+        "metrics": summary,
+        "fold_details": fold_details,
+        "promotion_rule": (
+            "same fixtures and chronological folds; at least 40 validation matches; "
+            "challenger Brier and log loss beat champion; challenger Brier beats prevalence; "
+            "challenger Brier wins at least 3 of 4 folds"
+        ),
+        "production_enabled": passed,
+    }

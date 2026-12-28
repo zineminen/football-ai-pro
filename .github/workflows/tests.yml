@@ -4,6 +4,7 @@ on:
     branches:
       - main
       - "feature/**"
+      - "feat/**"
       - "fix/**"
       - "research/**"
   pull_request:

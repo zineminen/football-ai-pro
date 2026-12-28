@@ -13,6 +13,11 @@ from app.services.league_model import (
     predict_from_league_model,
     train_league_model,
 )
+from app.services.model_challenger import (
+    build_challenger_rows,
+    compare_challenger_walk_forward,
+    FEATURE_ORDER as CHALLENGER_FEATURE_ORDER,
+)
 
 
 def make_db():
@@ -100,9 +105,10 @@ def test_league_model_trains_and_returns_probabilities_from_verified_history():
     probs = prediction["probabilities"]
     assert set(probs) == {"home_win", "draw", "away_win"}
     assert abs(sum(probs.values()) - 100) < 0.1
-    assert set(prediction["feature_values"]) == {
-        "intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"
-    }
+    assert set(prediction["feature_values"]) in (
+        {"intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"},
+        set(CHALLENGER_FEATURE_ORDER),
+    )
     handicap = prediction["handicap_prediction"]
     assert handicap["status"] == "completed"
     assert handicap["line_source"] == "model_scenario_not_market_odds"
@@ -272,3 +278,71 @@ def test_scoreline_consistency_is_independent_of_probability_order():
     result = _scoreline_consistency(primary, implied)
     assert result["status"] == "review_required"
     assert result["gaps_percentage_points"] == {"home_win": 35.0, "draw": 0.0, "away_win": 35.0}
+
+
+def test_expanded_challenger_builds_only_pre_kickoff_features_and_serializable_state():
+    db = make_db()
+    add_history(db, 120)
+    records = list(db.query(HistoricalMatchRecord).order_by(
+        HistoricalMatchRecord.kickoff_utc.asc(), HistoricalMatchRecord.id.asc()
+    ))
+    rows, state, group_keys = build_challenger_rows(records)
+    assert len(rows) == 120
+    assert len(group_keys) == 120
+    assert all(len(features) == len(CHALLENGER_FEATURE_ORDER) == 9 for features, _ in rows)
+    # The first fixture has no prior team history; no future/current score can leak into it.
+    assert rows[0][0] == [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert set(state) == {"team_ratings", "team_histories", "feature_order"}
+    assert state["feature_order"] == CHALLENGER_FEATURE_ORDER
+    assert all(len(history) <= 30 for history in state["team_histories"].values())
+    db.close()
+
+
+def test_expanded_challenger_and_champion_are_compared_on_identical_walk_forward_folds():
+    champion = [([1.0, float(i % 7), float((i * 3) % 5), float((i * 2) % 9)], i % 3) for i in range(200)]
+    challenger = [
+        ([1.0, float(i % 7), float((i * 3) % 5), float((i * 2) % 9),
+          float((i * 5) % 11), float((i * 4) % 13), float(i % 3),
+          float((i * 2) % 7), float((i % 14) - 7) / 7.0], label)
+        for i, (_, label) in enumerate(champion)
+    ]
+    groups = [i // 2 for i in range(len(champion))]
+    report = compare_challenger_walk_forward(champion, challenger, groups)
+    assert report["fold_count"] == 4
+    assert report["validation_matches"] == 80
+    assert report["production_enabled"] is False or report["status"] == "validated_challenger_pass"
+    assert set(report["metrics"]) == {"champion", "challenger", "prevalence"}
+    assert all(item["validation_matches"] == 20 for item in report["fold_details"])
+
+
+def test_simultaneous_fixtures_share_identical_expanded_pre_match_features():
+    db = make_db()
+    kickoff = datetime(2026, 1, 1, 15, 0, tzinfo=timezone.utc)
+    common = dict(
+        league_key="EPL", dataset_key="epl", kickoff_utc=kickoff,
+        match_status="closed", source="Sportradar Soccer v4",
+        evidence_status="official_confirmed", validation_status="accepted",
+        quarantine_reasons=[], observed_at=kickoff,
+    )
+    db.add_all([
+        HistoricalMatchRecord(
+            **common, provider_match_id="challenger-simultaneous-1",
+            home_team_id="team-a", home_team="A", away_team_id="team-b",
+            away_team="B", home_score=3, away_score=0,
+            record_fingerprint="c" * 64, raw_record={},
+        ),
+        HistoricalMatchRecord(
+            **common, provider_match_id="challenger-simultaneous-2",
+            home_team_id="team-b", home_team="B", away_team_id="team-a",
+            away_team="A", home_score=0, away_score=2,
+            record_fingerprint="d" * 64, raw_record={},
+        ),
+    ])
+    db.commit()
+    records = list(db.query(HistoricalMatchRecord).order_by(
+        HistoricalMatchRecord.kickoff_utc.asc(), HistoricalMatchRecord.id.asc()
+    ))
+    rows, _, _ = build_challenger_rows(records)
+    assert len(rows) == 2
+    assert rows[0][0] == rows[1][0]
+    db.close()
