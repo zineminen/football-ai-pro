@@ -40,7 +40,7 @@ def test_league_coverage_is_scoped_to_exact_league_and_season():
                 "league": {"id": 39, "name": "Premier League"},
                 "seasons": [
                     {"year": 2024, "coverage": {"fixtures": {"statistics": False}}},
-                    {"year": 2025, "coverage": {"fixtures": {"statistics": True, "lineups": True}, "odds": False}},
+                    {"year": "2025", "coverage": {"fixtures": {"statistics": True, "lineups": True}, "odds": False}},
                 ],
             }],
         }, request=request)
@@ -118,3 +118,22 @@ def test_invalid_provider_error_payload_is_not_treated_as_empty_data():
     with pytest.raises(ApiFootballAPIError) as error:
         asyncio.run(_client(handler).fetch_fixtures(39, 2025))
     assert error.value.category == "provider_error"
+
+
+def test_missing_requested_season_does_not_fall_back_to_another_seasons_coverage():
+    def handler(request):
+        return httpx.Response(200, json={
+            "errors": {},
+            "results": 1,
+            "response": [{
+                "league": {"id": 39, "name": "Premier League"},
+                "seasons": [
+                    {"year": 2024, "coverage": {"fixtures": {"statistics": True}}},
+                    {"year": 2025, "coverage": {"fixtures": {"statistics": False}}},
+                ],
+            }],
+        }, request=request)
+
+    result = asyncio.run(_client(handler).fetch_league_coverage(39, 2026))
+    assert result["status"] == "season_not_found"
+    assert result["coverage"] == {}
