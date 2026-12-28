@@ -144,6 +144,8 @@ async def import_history_page(
                 competitions = await client.fetch_competitions()
                 competition = resolve_target_competition(competitions, key)
                 seasons_response = await client.fetch_competition_seasons(competition["id"])
+                if seasons_response.get("competition_id") != competition["id"]:
+                    raise ValueError("Season catalog does not belong to the resolved competition.")
                 seasons = _eligible_seasons(seasons_response.get("seasons"), competition["id"])
                 if not seasons:
                     raise HTTPException(status_code=502, detail={"status": "no_verified_adult_seasons"})
