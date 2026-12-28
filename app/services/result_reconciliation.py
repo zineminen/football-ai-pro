@@ -1,0 +1,164 @@
+"""Strict extraction of official, completed football results from Sportradar schedules."""
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime, timezone
+from typing import Any
+
+FINAL_STATUSES = {"closed", "ended", "finished"}
+ALLOWED_LEAGUES = {
+    "EPL", "LALIGA", "SERIE_A", "BUNDESLIGA",
+    "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN",
+}
+
+
+def _parse_utc(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def extract_official_results(
+    league_key: str,
+    season_id: str,
+    schedule: dict[str, Any],
+    *,
+    observed_at: datetime | None = None,
+) -> dict[str, Any]:
+    """Accept only final, score-complete adult-league events with stable provider identities.
+
+    This helper does not mutate the database. Callers must still check for prior
+    provider-event records and quarantine any conflicting score revisions.
+    """
+    key = str(league_key or "").upper()
+    if key not in ALLOWED_LEAGUES:
+        raise ValueError("Unsupported adult league.")
+    if not isinstance(season_id, str) or not season_id.startswith("sr:season:"):
+        raise ValueError("Invalid Sportradar season ID.")
+    rows = schedule.get("matches") if isinstance(schedule, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError("Malformed schedule: matches must be a list.")
+
+    observed = observed_at or datetime.now(timezone.utc)
+    if observed.tzinfo is None or observed.utcoffset() is None:
+        raise ValueError("observed_at must be timezone-aware.")
+
+    accepted: list[dict[str, Any]] = []
+    excluded: dict[str, int] = {}
+    seen: dict[str, tuple[int, int]] = {}
+    conflicts: list[dict[str, Any]] = []
+
+    def exclude(reason: str) -> None:
+        excluded[reason] = excluded.get(reason, 0) + 1
+
+    for row in rows:
+        if not isinstance(row, dict):
+            exclude("malformed_row")
+            continue
+        status = str(row.get("status") or "").strip().lower()
+        if status not in FINAL_STATUSES:
+            exclude("not_final")
+            continue
+        event_id = row.get("sport_event_id")
+        if not isinstance(event_id, str) or not event_id.startswith("sr:sport_event:"):
+            exclude("missing_provider_event_id")
+            continue
+        kickoff = _parse_utc(row.get("start_time"))
+        if kickoff is None:
+            exclude("invalid_kickoff")
+            continue
+        competitors = row.get("competitors")
+        if not isinstance(competitors, list):
+            exclude("missing_competitors")
+            continue
+        home = next((c for c in competitors if isinstance(c, dict) and c.get("qualifier") == "home"), None)
+        away = next((c for c in competitors if isinstance(c, dict) and c.get("qualifier") == "away"), None)
+        if not home or not away:
+            exclude("home_away_identity_missing")
+            continue
+        home_id, away_id = home.get("id"), away.get("id")
+        home_name, away_name = home.get("name"), away.get("name")
+        if not all(isinstance(x, str) and x.strip() for x in (home_id, away_id, home_name, away_name)):
+            exclude("team_identity_incomplete")
+            continue
+        if home_id == away_id:
+            exclude("duplicate_team_identity")
+            continue
+        try:
+            home_score, away_score = int(row.get("home_score")), int(row.get("away_score"))
+        except (TypeError, ValueError):
+            exclude("score_missing_or_invalid")
+            continue
+        if home_score < 0 or away_score < 0:
+            exclude("negative_score")
+            continue
+
+        prior = seen.get(event_id)
+        if prior is not None:
+            if prior != (home_score, away_score):
+                conflicts.append({
+                    "provider_match_id": event_id,
+                    "reason": "duplicate_event_conflicting_scores_in_same_schedule",
+                    "scores": [prior, (home_score, away_score)],
+                })
+            else:
+                exclude("duplicate_event")
+            continue
+        seen[event_id] = (home_score, away_score)
+
+        canonical = {
+            "league_key": key,
+            "dataset_key": season_id,
+            "provider_match_id": event_id,
+            "kickoff_utc": kickoff.isoformat(),
+            "home_team_id": home_id,
+            "home_team": home_name,
+            "away_team_id": away_id,
+            "away_team": away_name,
+            "home_score": home_score,
+            "away_score": away_score,
+            "match_status": status,
+            "source": "sportradar:official_season_schedule",
+            "evidence_status": "official_confirmed",
+            "validation_status": "accepted",
+            "quarantine_reasons": [],
+            "observed_at": observed.astimezone(timezone.utc).isoformat(),
+            "raw_record": {
+                "sport_event_id": event_id,
+                "start_time": row.get("start_time"),
+                "status": status,
+                "home_score": home_score,
+                "away_score": away_score,
+                "competitors": [home, away],
+                "coverage": row.get("coverage"),
+                "competition": row.get("competition"),
+                "provider_generated_at": schedule.get("generated_at"),
+            },
+        }
+        fingerprint_payload = {
+            name: canonical[name] for name in (
+                "league_key", "provider_match_id", "kickoff_utc",
+                "home_team_id", "away_team_id", "home_score", "away_score",
+            )
+        }
+        canonical["record_fingerprint"] = hashlib.sha256(
+            json.dumps(fingerprint_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        accepted.append(canonical)
+
+    return {
+        "league_key": key,
+        "season_id": season_id,
+        "observed_at": observed.astimezone(timezone.utc).isoformat(),
+        "accepted_candidates": accepted,
+        "conflicts": conflicts,
+        "excluded": excluded,
+        "accepted_candidate_count": len(accepted),
+    }
