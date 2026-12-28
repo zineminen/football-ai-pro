@@ -288,8 +288,8 @@ def load_source_registry() -> dict[str, list[dict[str, Any]]]:
                 raise SourceConfigError(f"field_map for {league}/{source['name']} must be an object")
             clean.append(source)
         registry[league_key] = clean
-    # Provider APIs are deliberately excluded. Only independent public feeds
-    # explicitly registered per league may be collected.
+    # Sportradar and API-Football are explicitly excluded. Other providers
+    # are collected only when their source is explicitly registered and authorized.
     return registry
 
 
