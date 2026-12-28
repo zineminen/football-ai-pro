@@ -12,7 +12,6 @@ import json
 import os
 
 from app.leagues import LEAGUES
-from app.config import settings
 import re
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
@@ -54,29 +53,8 @@ def load_source_registry() -> dict[str, list[dict[str, Any]]]:
                 raise SourceConfigError(f"field_map for {league}/{source['name']} must be an object")
             clean.append(source)
         registry[league_key] = clean
-    # Register the native adapter when its existing credential is present.
-    # League identity and entitlement are verified by the adapter at collection time.
-    if settings.api_football_api_key and settings.api_football_api_key.strip():
-        native = {
-            "EPL": ("Premier League", "England"),
-            "EFL_CHAMPIONSHIP": ("Championship", "England"),
-            "LALIGA": ("La Liga", "Spain"),
-            "SERIE_A": ("Serie A", "Italy"),
-            "BUNDESLIGA": ("Bundesliga", "Germany"),
-            "LIGUE_1": ("Ligue 1", "France"),
-            "J_LEAGUE": ("J1 League", "Japan"),
-            "A_LEAGUE_MEN": ("A-League", "Australia"),
-        }
-        for key in enabled_leagues:
-            if key in native:
-                league_name, country = native[key]
-                registry.setdefault(key, []).append({
-                    "name": "API-Football",
-                    "provider": "api_football",
-                    "league_name": league_name,
-                    "country": country,
-                    "status": "registered_coverage_pending",
-                })
+    # Provider APIs are deliberately excluded. Only independent public feeds
+    # explicitly registered per league may be collected.
     return registry
 
 
