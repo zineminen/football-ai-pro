@@ -6,7 +6,6 @@ on:
     paths:
       - "app/services/league_model.py"
       - "app/main.py"
-      - ".github/workflows/retrain-multimarket-models.yml"
   workflow_dispatch:
 permissions:
   contents: read
