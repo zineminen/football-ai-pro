@@ -101,3 +101,38 @@ def test_rejects_duplicate_outcome_labels_instead_of_overwriting_prices():
 
     assert result["status"] == "unavailable"
     assert result["market_count"] == 0
+
+
+def test_preserves_outcome_level_handicap_lines_from_sportradar_payloads():
+    markets = [{
+        "name": "asian_handicap",
+        "books": [
+            {
+                "name": "Book A",
+                "outcomes": [
+                    {"type": "home", "handicap": "-0.5", "odds_decimal": "1.90"},
+                    {"type": "away", "handicap": "0.5", "odds_decimal": "1.95"},
+                ],
+            },
+        ],
+    }, {
+        "name": "asian_handicap",
+        "books": [
+            {
+                "name": "Book A",
+                "outcomes": [
+                    {"type": "home", "handicap": "-1.0", "odds_decimal": "2.20"},
+                    {"type": "away", "handicap": "1.0", "odds_decimal": "1.70"},
+                ],
+            },
+        ],
+    }]
+
+    result = _summarize_prematch_markets(markets)
+
+    assert result["market_count"] == 2
+    lines = {item["outcome_line_key"] for item in result["markets"]}
+    assert lines == {
+        "handicap=-0.5|handicap=0.5",
+        "handicap=-1.0|handicap=1.0",
+    }
