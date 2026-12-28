@@ -314,3 +314,48 @@ def test_retrain_one_league_returns_after_training(monkeypatch):
     assert response.status_code == 200
     assert response.json()["status"] == "trained"
     assert response.json()["league_key"] == "EPL"
+
+
+def test_retrain_all_status_does_not_count_unvalidated_models_as_quality_ready(monkeypatch):
+    import app.main as main
+
+    def fake_status(_db, league_key):
+        quality = (
+            "below_or_not_proven_better_than_prevalence_baseline"
+            if league_key == "A_LEAGUE_MEN"
+            else "validated_better_than_prevalence_baseline"
+        )
+        metrics = {
+            "prevalence_baseline_brier_score": 0.5,
+            "goal_margin_validation": {
+                "prevalence_baseline_brier_score": 0.5,
+                "quality_status": quality,
+            },
+            "home_goal_validation": {
+                "prevalence_baseline_brier_score": 0.5,
+                "quality_status": quality,
+            },
+            "away_goal_validation": {
+                "prevalence_baseline_brier_score": 0.5,
+                "quality_status": quality,
+            },
+            "total_goal_validation": {
+                "prevalence_baseline_brier_score": 0.5,
+                "quality_status": quality,
+            },
+        }
+        return {
+            "model_version": "fapro-softmax-1.3-kickoff-grouped",
+            "multi_market_ready": True,
+            "quality_status": quality,
+            "metrics": metrics,
+        }
+
+    monkeypatch.setattr(main, "get_league_model_status", fake_status)
+    response = client.get("/v1/models/retrain-all")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["multi_market_ready_leagues"] == 7
+    assert body["quality_ready_leagues"] == 6
+    assert body["market_quality_ready_leagues"] == 6
+    assert body["status"] == "partial"

@@ -4,9 +4,11 @@ on:
     branches:
       - main
       - "feature/**"
+      - "fix/**"
   pull_request:
     branches:
       - main
+      - "feature/football-ai-pro-3.10"
 permissions:
   contents: read
 jobs:
