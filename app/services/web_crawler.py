@@ -315,6 +315,7 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
         observations.append(observation_data)
     else:
         observation.update(observation_data)
+    already_seen = observation is not None
     protected = {'_source_observations', '_field_conflicts', '_odds_quotes', '_market_quotes', '_block_payloads', '_data_categories', '_provided_fields', '_source_provider', '_source_domain', 'goal_events', 'event_timeline', 'shot_map', 'postmatch_player_stats', 'postmatch_team_stats', 'odds_opening'}
     incoming_quotes = incoming.get("_odds_quotes") if isinstance(incoming.get("_odds_quotes"), list) else []
     if incoming_quotes:
