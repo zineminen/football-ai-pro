@@ -60,7 +60,8 @@ def test_default_registry_uses_independent_public_sites_and_only_enabled_leagues
     providers = {item["provider"] for feeds in registry.values() for item in feeds}
     assert "open-matchday" in providers
     assert "openfootball" in providers
-    assert "football-data.co.uk" in providers
+    assert "football-data.co.uk" not in providers
+    assert "oddshistory" in providers
     assert "espn" in providers
     for league in ("EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A", "BUNDESLIGA",
                    "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN"):
