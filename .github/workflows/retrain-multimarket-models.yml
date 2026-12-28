@@ -6,7 +6,6 @@ on:
     paths:
       - "app/services/league_model.py"
       - "app/main.py"
-      - ".github/workflows/retrain-multimarket-models.yml"
   workflow_dispatch:
 permissions:
   contents: read
@@ -105,22 +104,35 @@ jobs:
                   and datetime.datetime.fromisoformat(item["trained_at"].replace("Z", "+00:00")) >= started
                   for item in models.values()
               )
+              quality_ready = int(data.get("quality_ready_leagues") or 0)
+              market_quality_ready = int(data.get("market_quality_ready_leagues") or 0)
+              training_errors = data.get("training_errors") or []
+              # A league that fails walk-forward validation remains blocked by the
+              # API's per-league prediction gate. Do not prevent validated leagues
+              # from refreshing just because another league (currently A-League Men)
+              # is not yet proven better than its baseline.
               passed = (
-                  data.get("status") == "completed"
-                  and data.get("multi_market_ready_leagues") == data.get("total_leagues")
-                  and data.get("quality_ready_leagues") == data.get("total_leagues")
-                  and data.get("market_quality_ready_leagues") == data.get("total_leagues")
-                  and not data.get("training_errors")
+                  data.get("status") in {"completed", "partial"}
+                  and quality_ready >= 1
+                  and market_quality_ready >= 1
+                  and not training_errors
                   and all_current
               )
+              print(
+                  "fresh_artifacts=", len(models),
+                  "quality_ready_leagues=", quality_ready,
+                  "market_quality_ready_leagues=", market_quality_ready,
+                  "training_errors=", len(training_errors),
+              )
               sys.exit(0 if passed else 1)
-          except Exception:
+          except Exception as exc:
+              print(f"Invalid retraining report: {exc}")
               sys.exit(1)
           PY
           then
-            echo "All seven league artifacts are ready on the current 350-epoch training configuration."
+            echo "Fresh model artifacts verified; refreshing fixtures for leagues that pass the live quality gate."
           else
-            echo "Training completed but at least one model artifact is stale or failed quality checks."
+            echo "Training artifacts are stale, training failed, or no league passed quality checks."
             exit 1
           fi
       - name: Refresh upcoming predictions after successful retraining
@@ -142,4 +154,4 @@ jobs:
             echo "Failed to queue upcoming prediction refresh after model retraining."
             exit 1
           fi
-          echo "Queued upcoming-fixture-refresh.yml after all seven model artifacts passed."
+          echo "Queued upcoming-fixture-refresh.yml; the API will enforce each league and market quality gate."
