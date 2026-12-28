@@ -613,7 +613,7 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
                 continue
             output.append({
                 "source_record_id": str(record.get("match_id") or make_id(date_value, home, away)),
-                "source_match_id": str(record.get("match_id") or ""),
+                "openmatchday_match_id": str(record.get("match_id") or ""),
                 "match_id": str(record.get("match_id") or ""),
                 "event_id": record.get("event_id"),
                 "competition": LEAGUES[league_key]["name"],
@@ -644,7 +644,7 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
                     opening[key] = None
             output.append({
                 "source_record_id": f"{match_id}:{bookmaker}",
-                "source_match_id": str(match_id),
+                "openmatchday_match_id": str(match_id),
                 "match_id": str(match_id),
                 "bookmaker": str(bookmaker),
                 "_odds_quotes": [{
