@@ -7,6 +7,7 @@ on:
       - app/main.py
       - app/services/web_crawler.py
       - app/services/source_adapters.py
+      - app/services/data_catalog.py
       - tests/test_web_crawler.py
       - .github/workflows/public-data-crawler.yml
   schedule:
