@@ -927,7 +927,15 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
             side = side_by_id.get(str(entry.get("participant_id") or ""))
             position = _sm_name(entry.get("position")) or entry.get("position_name")
             shirt = entry.get("jersey_number") or entry.get("shirt_number")
-            player_rows.append({"player_id": player_obj.get("id") or entry.get("player_id"), "name": str(player_name), "team": home if side == "home" else away if side == "away" else None, "side": side, "position": position, "starter": bool(is_starting), "minutes": _sm_number(entry.get("minutes")), "goals": _sm_number(entry.get("goals")), "assists": _sm_number(entry.get("assists")), "shots": _sm_number(entry.get("shots")), "tackles": _sm_number(entry.get("tackles")), "interceptions": _sm_number(entry.get("interceptions")), "clearances": _sm_number(entry.get("clearances")), "blocks": _sm_number(entry.get("blocks")), "saves": _sm_number(entry.get("saves")), "xg": _sm_number(entry.get("xg")), "xa": _sm_number(entry.get("xa")), "rating": _sm_number(entry.get("rating"))})
+            player_row = {"player_id": player_obj.get("id") or entry.get("player_id"), "name": str(player_name), "team": home if side == "home" else away if side == "away" else None, "side": side, "position": position, "starter": bool(is_starting), "minutes": _sm_number(entry.get("minutes")), "goals": _sm_number(entry.get("goals")), "assists": _sm_number(entry.get("assists")), "shots": _sm_number(entry.get("shots")), "key_passes": _sm_number(entry.get("key_passes")), "crosses": _sm_number(entry.get("crosses")), "tackles": _sm_number(entry.get("tackles")), "interceptions": _sm_number(entry.get("interceptions")), "clearances": _sm_number(entry.get("clearances")), "blocks": _sm_number(entry.get("blocks")), "saves": _sm_number(entry.get("saves")), "xg": _sm_number(entry.get("xg")), "xa": _sm_number(entry.get("xa")), "rating": _sm_number(entry.get("rating"))}
+            detail_items = _sm_data(entry.get("details"))
+            for detail in detail_items if isinstance(detail_items, list) else []:
+                if not isinstance(detail, dict): continue
+                detail_name = (_sm_name(detail.get("type")) or detail.get("type_name") or "").lower()
+                detail_field = {"minutes": "minutes", "goals": "goals", "assists": "assists", "shots": "shots", "key passes": "key_passes", "crosses": "crosses", "tackles": "tackles", "interceptions": "interceptions", "clearances": "clearances", "blocks": "blocks", "saves": "saves", "expected goals": "xg", "xg": "xg", "expected assists": "xa", "xa": "xa", "rating": "rating"}.get(detail_name)
+                detail_value = _sm_number(detail.get("data") or detail.get("value"))
+                if detail_field and detail_value is not None: player_row[detail_field] = detail_value
+            player_rows.append(player_row)
             if is_starting: starting_xi.append(str(player_name))
             elif is_substitute: substitutes.append(str(player_name))
             if position: player_positions.append({"player": player_name, "position": position})
@@ -1010,7 +1018,7 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
             "venue_country": _sm_name(venue.get("country")) or venue.get("country_name"), "venue_capacity": venue.get("capacity"),
             "referee_id": str(referee.get("id")) if referee.get("id") is not None else None,
             "referee_name": _sm_name(referee), "referee_country": _sm_name(referee.get("country")),
-            "lineup_confirmed": len(starting_xi) >= 11 if lineups else None,
+            "lineup_confirmed": len(starting_xi) >= 11 if lineups else False if expected_names else None,
             "lineup_published_at": max(lineup_times) if lineup_times else None,
             "formation": _sm_name(_sm_data(fixture.get("formations"))) or fixture.get("formation"),
             "starting_xi": starting_xi if len(starting_xi) >= 11 else None, "substitutes": substitutes or None,
