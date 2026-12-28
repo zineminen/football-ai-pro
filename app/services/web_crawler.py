@@ -763,7 +763,7 @@ def audit_data_blocks(payload: dict[str, Any], blocks: dict[str, dict[str, Any]]
             "match_identity_valid": identity_ok,
             "numeric_anomaly_checks": "failed" if numeric_issues else "passed",
             "numeric_anomalies": numeric_issues,
-            "data_origin": "derived" if block_key in {"06_team_form", "07_team_technical_trends", "08_player_form", "09_player_workload", "12_schedule_density", "13_table_pressure"} else "source_observed",
+            "data_origin": block.get("_data_origin") or ("derived" if block_key in {"06_team_form", "07_team_technical_trends", "08_player_form", "09_player_workload", "12_schedule_density", "13_table_pressure"} else "source_observed"),
             "derived_as_of_match_date": payload.get("derived_as_of_match_date") if block_key in {"06_team_form", "07_team_technical_trends", "08_player_form", "09_player_workload", "12_schedule_density", "13_table_pressure"} else None,
             "acceptance_status": "accepted" if completeness == 1 and len(independent_sources) >= 2 and time_valid is True and identity_ok and not numeric_issues else "incomplete_or_unverified",
         }
