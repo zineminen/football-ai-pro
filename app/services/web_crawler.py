@@ -1015,7 +1015,8 @@ async def collect_registered_sources(
                         if not match_key:
                             identity_rejected += 1
                             continue
-                        row.setdefault("match_date", match_key.split(":", 2)[1])
+                        if not row.get("match_date"):
+                            row["match_date"] = match_key.split(":", 2)[1]
                         existing = db.scalar(select(CrawlerRecord).where(
                             CrawlerRecord.league_key == key,
                             CrawlerRecord.canonical_match_key == match_key,
