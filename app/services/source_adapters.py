@@ -24,7 +24,7 @@ class SourceConfigError(ValueError):
     pass
 
 
-EXCLUDED_PROVIDER_MARKERS = ("sportradar", "api_football", "api-football")
+EXCLUDED_PROVIDER_MARKERS = ("sportradar", "api_football", "api-football", "football-data.co.uk", "oddsportal", "betexplorer", "oddschecker")
 
 _PUBLIC_SOURCE_BASE = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/data"
 _OPENFOOTBALL_BASE = "https://raw.githubusercontent.com/openfootball/football.json/master/2026-27"
@@ -99,22 +99,17 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             })
         if league == "J_LEAGUE":
             feeds.append({
-                "name": "football-data.co.uk-japan",
-                "provider": "football-data.co.uk",
+                "name": "openfootball-world-japan",
+                "provider": "openfootball-world",
                 "refresh_interval_minutes": 1440,
                 "data_categories": ["05_result_labels"],
-            "provided_fields": {"05_result_labels": ["full_time_score", "half_time_score"]},
-                "url": "https://football-data.co.uk/new/JPN.csv",
-                "format": "csv",
+                "provided_fields": {"05_result_labels": ["full_time_score", "half_time_score"]},
+                "url": "https://raw.githubusercontent.com/openfootball/world/master/asia/japan/2025_jp1.txt",
+                "format": "footballtxt",
                 "timezone": tz,
                 "competition_scope": "adult_men_first_team",
                 "historical_only": True,
-                "season_field": "Season",
-                "date_field": "Date",
-                "home_field": "Home",
-                "away_field": "Away",
-                "full_time_home_field": "HG",
-                "full_time_away_field": "AG",
+                "season_code": "2025",
             })
         if league == "A_LEAGUE_MEN":
             feeds.append({
@@ -127,26 +122,6 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "competition_scope": "adult_men_first_team",
                 "historical_only": True,
                 "season_code": "2024-25",
-            })
-        if fd_code:
-            feeds.append({
-                "name": "football-data.co.uk",
-                "provider": "football-data.co.uk",
-                "refresh_interval_minutes": 1440,
-                "url": f"https://football-data.co.uk/mmz4281/2526/{fd_code}.csv",
-                "format": "csv",
-                "timezone": tz,
-                "competition_scope": "adult_men_first_team",
-                "historical_only": True,
-                "season_code": "2526",
-                "date_field": "Date",
-                "time_field": "Time",
-                "home_field": "HomeTeam",
-                "away_field": "AwayTeam",
-                "full_time_home_field": "FTHG",
-                "full_time_away_field": "FTAG",
-                "half_time_home_field": "HTHG",
-                "half_time_away_field": "HTAG",
             })
         registry[league] = feeds
     return registry
@@ -179,7 +154,7 @@ def load_source_registry() -> dict[str, list[dict[str, Any]]]:
                 "csv", "json", "xml", "rss", "atom", "html", "footballtxt"
             }:
                 raise SourceConfigError(f"source for {league} requires name, url and supported format")
-            provider_identity = " ".join((str(source.get("provider", "")), str(source.get("name", "")))).casefold().replace(" ", "")
+            provider_identity = " ".join((str(source.get("provider", "")), str(source.get("name", "")), str(source.get("url", "")))).casefold().replace(" ", "")
             if any(marker.replace("_", "") .replace("-", "") in provider_identity.replace("_", "").replace("-", "") for marker in EXCLUDED_PROVIDER_MARKERS):
                 # Excluded provider registrations are silently omitted from the active registry.
                 continue
