@@ -1,0 +1,46 @@
+name: Sportmonks Primeira Liga Coverage Audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Run one protected read-only coverage probe
+        env:
+          API_BASE_URL: https://football-ai-pro-api.onrender.com
+          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${COLLECTION_TOKEN}" ]; then
+            echo "FAP_COLLECTION_TOKEN secret is not configured."
+            exit 1
+          fi
+          response_file="$(mktemp)"
+          status_code="$(curl --silent --show-error --output "$response_file" --write-out "%{http_code}" \
+            --max-time 45 \
+            --header "X-Collection-Token: ${COLLECTION_TOKEN}" \
+            "${API_BASE_URL}/v1/providers/sportmonks/primeira-liga-coverage-check")"
+          unset COLLECTION_TOKEN
+          echo "HTTP status: ${status_code}"
+          python - "$response_file" "$status_code" <<'PY'
+          import json, pathlib, sys
+          path, status = sys.argv[1], int(sys.argv[2])
+          try:
+              payload = json.loads(pathlib.Path(path).read_text())
+          except Exception:
+              print("Response was not valid JSON.")
+              raise SystemExit(1)
+          print(json.dumps(payload, ensure_ascii=False, indent=2))
+          if status != 200:
+              raise SystemExit(1)
+          probe = payload.get("probe", {})
+          if probe.get("status") != "identified":
+              raise SystemExit(1)
+          PY
+          rm -f "$response_file"
