@@ -468,7 +468,8 @@ TRAINING_EPOCHS = 350
 
 
 def _fit(rows: list[tuple[list[float], int]], epochs: int = TRAINING_EPOCHS) -> list[list[float]]:
-    weights = [[0.0] * FEATURE_COUNT for _ in range(3)]
+    feature_count = len(rows[0][0]) if rows else FEATURE_COUNT
+    weights = [[0.0] * feature_count for _ in range(3)]
     if not rows:
         return weights
     learning_rate = 0.06
@@ -484,7 +485,7 @@ def _fit(rows: list[tuple[list[float], int]], epochs: int = TRAINING_EPOCHS) -> 
         rate = learning_rate / (1.0 + epoch / 250.0)
         scale = 1.0 / len(rows)
         for class_index in range(3):
-            for j in range(FEATURE_COUNT):
+            for j in range(feature_count):
                 gradient = gradients[class_index][j] * scale
                 if j:
                     gradient += regularization * weights[class_index][j]
@@ -495,7 +496,8 @@ def _fit(rows: list[tuple[list[float], int]], epochs: int = TRAINING_EPOCHS) -> 
 
 def _fit_multiclass(rows: list[tuple[list[float], int]], class_count: int, epochs: int = TRAINING_EPOCHS) -> list[list[float]]:
     """Fit a league-local softmax classifier for an arbitrary discrete target."""
-    weights = [[0.0] * FEATURE_COUNT for _ in range(class_count)]
+    feature_count = len(rows[0][0]) if rows else FEATURE_COUNT
+    weights = [[0.0] * feature_count for _ in range(class_count)]
     if not rows:
         return weights
     learning_rate = 0.06
@@ -514,7 +516,7 @@ def _fit_multiclass(rows: list[tuple[list[float], int]], class_count: int, epoch
         rate = learning_rate / (1.0 + epoch / 250.0)
         scale = 1.0 / len(rows)
         for class_index in range(class_count):
-            for j in range(FEATURE_COUNT):
+            for j in range(feature_count):
                 gradient = gradients[class_index][j] * scale
                 if j:
                     gradient += regularization * weights[class_index][j]
