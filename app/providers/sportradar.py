@@ -113,6 +113,98 @@ def _summarize_prematch_1x2(markets: list[dict[str, Any]]) -> dict[str, Any]:
         "model_input": False,
     }
 
+
+def _market_specifier_key(value: Any) -> str:
+    """Stable key for a market line; preserves handicap/total specifiers verbatim."""
+    if isinstance(value, dict):
+        return "&".join(f"{key}={value[key]}" for key in sorted(value))
+    return str(value or "")
+
+
+def _summarize_prematch_markets(markets: list[dict[str, Any]]) -> dict[str, Any]:
+    """Create per-book no-vig probabilities for every complete, same-line market.
+
+    Deliberately has no league allowlist: this is a provider-level odds normalizer
+    and can process any competition returned for the exact event. Model training
+    and prediction league isolation are enforced elsewhere.
+    """
+    grouped: dict[tuple[str, str], dict[str, list[dict[str, float]]]] = {}
+    labels_by_group: dict[tuple[str, str], set[str]] = {}
+    for market in markets:
+        if not isinstance(market, dict):
+            continue
+        market_name = str(market.get("name") or market.get("market_name") or "unknown").strip()
+        market_specifier = _market_specifier_key(
+            market.get("specifiers") if market.get("specifiers") is not None
+            else market.get("specifier")
+        )
+        group_key = (market_name, market_specifier)
+        books = market.get("books") if isinstance(market.get("books"), list) else []
+        for book in books:
+            if not isinstance(book, dict) or book.get("removed"):
+                continue
+            book_name = str(book.get("name") or "").strip()
+            if not book_name or book_name.lower() == "consensus":
+                continue
+            implied: dict[str, float] = {}
+            outcomes = book.get("outcomes") if isinstance(book.get("outcomes"), list) else []
+            for outcome in outcomes:
+                if not isinstance(outcome, dict) or outcome.get("removed"):
+                    continue
+                outcome_type = str(outcome.get("type") or outcome.get("name") or "").strip().lower()
+                outcome_specifier = _market_specifier_key(
+                    outcome.get("specifiers") if outcome.get("specifiers") is not None
+                    else outcome.get("specifier")
+                )
+                label = outcome_type + (f"|{outcome_specifier}" if outcome_specifier else "")
+                try:
+                    price = float(outcome.get("odds_decimal"))
+                except (TypeError, ValueError):
+                    continue
+                if outcome_type and math.isfinite(price) and price > 1:
+                    implied[label] = 1.0 / price
+            # Only complete outcome sets are accepted. A single book must not
+            # contribute a partial market or mix different line specifiers.
+            if len(implied) < 2:
+                continue
+            total = sum(implied.values())
+            if total <= 0:
+                continue
+            normalized = {key: value / total for key, value in implied.items()}
+            grouped.setdefault(group_key, {})[book_name] = normalized
+            labels_by_group.setdefault(group_key, set()).update(normalized)
+
+    reports: list[dict[str, Any]] = []
+    for (market_name, market_specifier), books in sorted(grouped.items()):
+        # Compare only books quoting the exact same outcome set.
+        signatures: dict[tuple[str, ...], list[dict[str, float]]] = {}
+        for probabilities in books.values():
+            signature = tuple(sorted(probabilities))
+            signatures.setdefault(signature, []).append(probabilities)
+        if not signatures:
+            continue
+        signature, rows = max(signatures.items(), key=lambda item: len(item[1]))
+        if len(rows) < 1:
+            continue
+        medians = {label: median(row[label] for row in rows) for label in signature}
+        median_total = sum(medians.values())
+        consensus = {label: round(value / median_total * 100, 3) for label, value in medians.items()}
+        reports.append({
+            "market_name": market_name,
+            "market_specifier": market_specifier,
+            "status": "calculated",
+            "bookmaker_count": len(rows),
+            "outcome_keys": list(signature),
+            "no_vig_median": consensus,
+            "method": "per_book_overround_removed_then_same_line_equal_bookmaker_median",
+        })
+    return {
+        "status": "calculated" if reports else "unavailable",
+        "market_count": len(reports),
+        "markets": reports,
+        "scope": "all returned competitions; no league-specific filter at odds normalization layer",
+    }
+
 class SportradarClient:
     BASE_URL = "https://api.sportradar.com"
 
@@ -684,6 +776,7 @@ class SportradarClient:
             "market_count": len(market_list),
             "markets": market_list,
             "odds_consensus_1x2": _summarize_prematch_1x2(market_list),
+            "odds_consensus_markets": _summarize_prematch_markets(market_list),
             "sport_event": payload.get("sport_event"),
             "response_keys": sorted(payload.keys()),
             "raw_response": payload,
