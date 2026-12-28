@@ -5,6 +5,8 @@ on:
       - feature/football-ai-pro-3.10
     paths:
       - app/main.py
+      - app/models.py
+      - app/services/odds_math.py
       - app/services/web_crawler.py
       - app/services/source_adapters.py
       - app/services/data_catalog.py
