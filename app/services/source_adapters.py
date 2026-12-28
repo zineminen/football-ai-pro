@@ -10,6 +10,8 @@ import csv
 import io
 import json
 import os
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from app.leagues import LEAGUES
 import re
@@ -24,12 +26,58 @@ class SourceConfigError(ValueError):
 
 EXCLUDED_PROVIDER_MARKERS = ("sportradar", "api_football", "api-football")
 
+_PUBLIC_SOURCE_BASE = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/data"
+_OPENFOOTBALL_BASE = "https://raw.githubusercontent.com/openfootball/football.json/master/2026-27"
+_LEAGUE_FEEDS = {
+    "EPL": ("ENG_1_premier-league", "en.1.json", "Europe/London"),
+    "EFL_CHAMPIONSHIP": ("ENG_2_championship", "en.2.json", "Europe/London"),
+    "LALIGA": ("ESP_1_la-liga", "es.1.json", "Europe/Madrid"),
+    "SERIE_A": ("ITA_1_serie-a", "it.1.json", "Europe/Rome"),
+    "BUNDESLIGA": ("GER_1_bundesliga", "de.1.json", "Europe/Berlin"),
+    "LIGUE_1": ("FRA_1_ligue-1", "fr.1.json", "Europe/Paris"),
+    "J_LEAGUE": ("JPN_1_j1-league", None, "Asia/Tokyo"),
+    "A_LEAGUE_MEN": ("AUS_1_a-league", None, "Australia/Sydney"),
+}
+
+
+def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
+    registry: dict[str, list[dict[str, Any]]] = {}
+    for league, (folder, json_file, tz) in _LEAGUE_FEEDS.items():
+        if league not in LEAGUES or LEAGUES[league].get("provider_collection_enabled") is not True:
+            continue
+        feeds = [{
+            "name": "open-matchday",
+            "provider": "open-matchday",
+            "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/fixtures_2627.csv",
+            "format": "csv",
+            "timezone": tz,
+            "competition_scope": "adult_men_first_team",
+        }, {
+            "name": "open-matchday-results",
+            "provider": "open-matchday",
+            "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/results_2627.csv",
+            "format": "csv",
+            "timezone": tz,
+            "competition_scope": "adult_men_first_team",
+        }]
+        if json_file:
+            feeds.append({
+                "name": "openfootball",
+                "provider": "openfootball",
+                "url": f"{_OPENFOOTBALL_BASE}/{json_file}",
+                "format": "json",
+                "timezone": tz,
+                "competition_scope": "adult_men_first_team",
+            })
+        registry[league] = feeds
+    return registry
+
 
 def load_source_registry() -> dict[str, list[dict[str, Any]]]:
     """Load explicit per-league source definitions; no arbitrary URL discovery."""
     raw = os.getenv("FAP_CRAWLER_SOURCES_JSON", "")
     if not raw:
-        return {}
+        return _default_public_registry()
     try:
         value = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -104,9 +152,12 @@ def _xml_records(payload: bytes) -> list[dict[str, Any]]:
 
 
 def parse_source_payload(payload: bytes, content_type: str, fmt: str,
-                         field_map: dict[str, str] | None = None) -> list[dict[str, Any]]:
-    """Parse a registered source and map provider fields to canonical field names."""
+                         field_map: dict[str, str] | None = None,
+                         source_config: dict[str, Any] | None = None,
+                         league_key: str | None = None) -> list[dict[str, Any]]:
+    """Parse a registered public feed into strict, pre-match-safe canonical records."""
     field_map = field_map or {}
+    source_config = source_config or {}
     fmt = fmt.lower()
     if fmt == "csv":
         text = payload.decode("utf-8-sig")
@@ -136,6 +187,45 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
         if not isinstance(record, dict):
             continue
         row = {canonical: record.get(provider) for provider, canonical in field_map.items()}
+        home = record.get("team1") or record.get("home") or row.get("home_team")
+        away = record.get("team2") or record.get("away") or row.get("away_team")
+        date_value = record.get("date") or row.get("match_date")
+        time_value = record.get("time") or row.get("match_time")
+        if home and away:
+            row["home_team"], row["away_team"] = str(home).strip(), str(away).strip()
+        if date_value and time_value:
+            try:
+                local_dt = datetime.strptime(f"{str(date_value).strip()} {str(time_value).strip()}", "%Y-%m-%d %H:%M")
+                local_dt = local_dt.replace(tzinfo=ZoneInfo(source_config.get("timezone", "UTC")))
+                row["kickoff_utc"] = local_dt.astimezone(timezone.utc).isoformat()
+            except (ValueError, KeyError):
+                pass
+        if league_key and source_config.get("competition_scope") == "adult_men_first_team":
+            row["competition"] = LEAGUES[league_key]["name"]
+            row["is_adult_competition"] = True
+        score = record.get("score") if isinstance(record.get("score"), dict) else {}
+        ft = score.get("ft") if isinstance(score, dict) else None
+        home_score, away_score = record.get("ft_home"), record.get("ft_away")
+        if isinstance(ft, list) and len(ft) == 2:
+            home_score, away_score = ft[0], ft[1]
+        ht = score.get("ht") if isinstance(score, dict) else None
+        half_home, half_away = record.get("ht_home"), record.get("ht_away")
+        if isinstance(ht, list) and len(ht) == 2:
+            half_home, half_away = ht[0], ht[1]
+        finished = home_score not in (None, "") and away_score not in (None, "")
+        row["match_status"] = "finished" if finished else "scheduled"
+        row["feature_scope"] = "outcome_label_only"
+        row["result_label"] = {
+            "home_score": int(home_score) if finished else None,
+            "away_score": int(away_score) if finished else None,
+            "half_home_score": int(half_home) if half_home not in (None, "") else None,
+            "half_away_score": int(half_away) if half_away not in (None, "") else None,
+        }
+        if league_key and date_value and home and away:
+            row["source_record_id"] = f"{league_key}:{date_value}:{home}:{away}"
+            row["match_id"] = row["source_record_id"]
+        if record.get("source"):
+            row["_upstream_source"] = str(record.get("source"))
         row["_provider_fields"] = sorted(str(k) for k in record.keys())
         normalized.append(row)
     return normalized
