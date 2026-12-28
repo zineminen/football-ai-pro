@@ -328,7 +328,7 @@ def _parse_oddshistory_html(payload: bytes, source_config: dict[str, Any],
         kickoff_text = str(cells[0]).strip()
         match_text = str(cells[1]).strip()
         date_match = re.search(
-            r"(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\\s+)?(\\d{1,2})\\s+([A-Z][a-z]{2})\\s+(\\d{1,2}):(\\d{2})",
+            r"(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+)?(\d{1,2})\s+([A-Z][a-z]{2})\s+(\d{1,2}):(\d{2})",
             kickoff_text,
         )
         if not date_match or " v " not in match_text:
@@ -347,7 +347,7 @@ def _parse_oddshistory_html(payload: bytes, source_config: dict[str, Any],
                 local_kickoff = local_kickoff.replace(year=year - 1)
         except ValueError:
             continue
-        teams = re.split(r"\\s+v\\s+", match_text, maxsplit=1, flags=re.I)
+        teams = re.split(r"\s+v\s+", match_text, maxsplit=1, flags=re.I)
         if len(teams) != 2:
             continue
         home, away = (part.strip() for part in teams)
@@ -360,7 +360,7 @@ def _parse_oddshistory_html(payload: bytes, source_config: dict[str, Any],
         ah_parts = re.split(r"→|->", str(cells[2]))
         ah_values = []
         for part in ah_parts[:2]:
-            found = re.search(r"([+-]?\\d+(?:\\.\\d+)?)\\s+(\\d+(?:\\.\\d+)?)\\s*/\\s*(\\d+(?:\\.\\d+)?)", part)
+            found = re.search(r"([+-]?\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)", part)
             ah_values.append(found.groups() if found else None)
         if len(ah_values) == 2 and all(ah_values):
             for idx, (line, home_price, away_price) in enumerate(ah_values):
@@ -373,7 +373,7 @@ def _parse_oddshistory_html(payload: bytes, source_config: dict[str, Any],
 
         # The 1X2 cell likewise contains opening H/D/A followed by latest H/D/A.
         euro_parts = re.split(r"→|->", str(cells[4]))
-        euro_values = [re.findall(r"\\d+(?:\\.\\d+)?", part)[:3] for part in euro_parts[:2]]
+        euro_values = [re.findall(r"\d+(?:\.\d+)?", part)[:3] for part in euro_parts[:2]]
         if len(euro_values) == 2 and all(len(values) == 3 for values in euro_values):
             for idx, values in enumerate(euro_values):
                 quotes.append({
