@@ -212,6 +212,42 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "format": "oddshistory_html", "timezone": tz,
                 "competition_scope": "adult_men_first_team", "pre_match_only": True,
             })
+        sportmonks_leagues = {
+            "EPL": ("Premier League", ["Premier League"]),
+            "EFL_CHAMPIONSHIP": ("Championship", ["Championship", "EFL Championship"]),
+            "LALIGA": ("La Liga", ["La Liga", "Primera Division"]),
+            "SERIE_A": ("Serie A", ["Serie A"]),
+            "BUNDESLIGA": ("Bundesliga", ["Bundesliga"]),
+            "LIGUE_1": ("Ligue 1", ["Ligue 1"]),
+            "J_LEAGUE": ("J1 League", ["J1 League", "J League"]),
+            "A_LEAGUE_MEN": ("A-League", ["A-League", "A-League Men"]),
+        }
+        league_name, league_aliases = sportmonks_leagues[league]
+        feeds.append({
+            "name": "SportMonks odds and match detail",
+            "provider": "sportmonks",
+            "refresh_interval_minutes": 5,
+            "url": "https://api.sportmonks.com/v3/football/fixtures/between/{past_week_iso}/{week_ahead_iso}",
+            "format": "json",
+            "record_kind": "sportmonks_fixture_odds",
+            "league_name": league_name,
+            "league_aliases": league_aliases,
+            "auth_env_var": "SPORTMONKS_API_TOKEN",
+            "auth_header": "Authorization",
+            "competition_scope": "adult_men_first_team",
+            "data_categories": ["03_venue", "04_referee", "10_lineup", "14_odds", "15_market_movement", "16_postmatch_team_stats", "17_postmatch_player_stats", "18_event_timeline", "19_shot_map"],
+            "provided_fields": {
+                "03_venue": ["venue_name", "venue_city", "venue_country", "venue_capacity"],
+                "04_referee": ["referee_id", "referee_name", "referee_country"],
+                "10_lineup": ["lineup_confirmed", "lineup_published_at", "formation", "starting_xi", "substitutes", "player_positions", "shirt_numbers", "captain", "absent_players", "injury_suspension_list"],
+                "14_odds": ["european_1x2_odds", "asian_handicap_odds", "over_under_odds", "bookmaker", "multi_bookmaker_average"],
+                "15_market_movement": ["current_line", "current_water", "line_change_timestamp", "bookmaker_disagreement", "odds_volatility"],
+                "16_postmatch_team_stats": ["possession", "shots", "shots_on_target", "passes", "pass_completion_rate", "fouls", "corners", "offsides", "yellow_cards", "red_cards", "xg"],
+                "17_postmatch_player_stats": ["minutes", "goals", "assists", "shots", "tackles", "interceptions", "clearances", "blocks", "saves", "xg", "xa"],
+                "18_event_timeline": ["goals", "yellow_cards", "red_cards", "substitutions", "var", "penalties", "own_goals", "event_time", "player", "team", "event_sequence"],
+                "19_shot_map": ["shot_location", "goal_location", "shot_scored", "shot_blocked", "shot_zone", "shot_xg"],
+            },
+        })
         registry[league] = feeds
     return registry
 
