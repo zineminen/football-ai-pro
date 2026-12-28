@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, Header, HTTPException, Query
-from sqlalchemy import DateTime, Integer, JSON, String, Text, select, UniqueConstraint
+from sqlalchemy import DateTime, Integer, JSON, String, Text, select, UniqueConstraint, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.config import settings
@@ -571,34 +571,53 @@ async def collect_registered_sources(
                 odds_stored = 0
                 identity_rejected = 0
                 with SessionLocal() as db:
-                    # Backfill canonical identities for prior crawler rows once per league.
-                    legacy_rows = list(db.scalars(select(CrawlerRecord).where(
-                        CrawlerRecord.league_key == key, CrawlerRecord.canonical_match_key.is_(None)
-                    )))
-                    for legacy in legacy_rows:
-                        legacy_key = canonical_match_key(key, legacy.payload or {})
-                        if not legacy_key:
-                            continue
-                        prior = db.scalar(select(CrawlerRecord).where(
-                            CrawlerRecord.league_key == key,
-                            CrawlerRecord.canonical_match_key == legacy_key,
-                            CrawlerRecord.id < legacy.id,
-                        ).order_by(CrawlerRecord.id.asc()).limit(1))
-                        if prior:
-                            prior.payload = _merge_source_observation(
-                                prior.payload or {}, legacy.payload or {}, legacy.source_name,
-                                legacy.source_url, legacy.source_record_id)
-                            prior.quality_score = max(prior.quality_score or 0, legacy.quality_score or 0)
-                            prior.payload["_block_payloads"] = build_block_payloads(
-                                prior.payload, prior.source_name, prior.pulled_at or now_utc,
-                                "quarantined", "deduplicated")
-                            db.delete(legacy)
-                        else:
-                            legacy.canonical_match_key = legacy_key
+                    # One-time full canonicalization consolidates the previous multi-provider
+                    # duplicate rows while retaining source observations and field conflicts.
+                    pending_identity_count = db.scalar(select(func.count()).select_from(CrawlerRecord).where(
+                        CrawlerRecord.league_key == key,
+                        CrawlerRecord.canonical_match_key.is_(None),
+                    )) or 0
+                    if pending_identity_count:
+                        legacy_rows = list(db.scalars(select(CrawlerRecord).where(
+                            CrawlerRecord.league_key == key
+                        ).order_by(CrawlerRecord.id.asc())))
+                        canonical_rows: dict[str, CrawlerRecord] = {}
+                        for legacy in legacy_rows:
                             legacy.payload = legacy.payload or {}
-                            legacy.payload["_block_payloads"] = build_block_payloads(
-                                legacy.payload, legacy.source_name, legacy.pulled_at or now_utc,
-                                legacy.status, "backfilled")
+                            legacy_key = canonical_match_key(key, legacy.payload)
+                            if not legacy_key:
+                                continue
+                            prior = canonical_rows.get(legacy_key)
+                            if prior:
+                                duplicate_payload = legacy.payload
+                                prior.payload = _merge_source_observation(
+                                    prior.payload or {}, duplicate_payload, legacy.source_name,
+                                    legacy.source_url, legacy.source_record_id)
+                                prior_observations = list(prior.payload.get("_source_observations") or [])
+                                for observation in duplicate_payload.get("_source_observations") or []:
+                                    if observation not in prior_observations:
+                                        prior_observations.append(observation)
+                                prior.payload["_source_observations"] = prior_observations
+                                prior_conflicts = list(prior.payload.get("_field_conflicts") or [])
+                                for conflict in duplicate_payload.get("_field_conflicts") or []:
+                                    if conflict not in prior_conflicts:
+                                        prior_conflicts.append(conflict)
+                                if prior_conflicts:
+                                    prior.payload["_field_conflicts"] = prior_conflicts
+                                prior.quality_score = max(prior.quality_score or 0, legacy.quality_score or 0)
+                                db.delete(legacy)
+                            else:
+                                legacy.canonical_match_key = legacy_key
+                                canonical_rows[legacy_key] = legacy
+                        for canonical in canonical_rows.values():
+                            canonical.payload["_block_payloads"] = build_block_payloads(
+                                canonical.payload, canonical.source_name, canonical.pulled_at or now_utc,
+                                canonical.status, "backfilled")
+                        db.flush()
+                        db.execute(text(
+                            "CREATE UNIQUE INDEX IF NOT EXISTS uq_crawler_match_identity "
+                            "ON crawler_quarantine_records (league_key, canonical_match_key)"
+                        ))
                     for row in rows:
                         row.setdefault("competition", key)
                         if not row.get("source_record_id"):
