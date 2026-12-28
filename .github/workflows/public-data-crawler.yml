@@ -7,6 +7,7 @@ on:
       - app/main.py
       - app/services/web_crawler.py
       - app/services/source_adapters.py
+      - tests/test_web_crawler.py
       - .github/workflows/public-data-crawler.yml
   schedule:
     - cron: "*/5 * * * *"
@@ -79,7 +80,7 @@ jobs:
           import json
           d=json.load(open("sources.json", encoding="utf-8"))
           if not d.get("source_count", 0):
-              raise SystemExit("No verified sources registered. Refusing to fall back to football-data.co.uk.")
+              raise SystemExit("No independently registered public sources. Refusing provider fallback.")
           print(f"Verified registered sources: {d['source_count']} across {len(d.get('registered_leagues', []))} leagues")
           PY
 
