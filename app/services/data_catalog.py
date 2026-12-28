@@ -217,6 +217,10 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
                     value = [event.get("scorer") for event in events if event.get("scorer")] or value
                 elif field == "team":
                     value = [event.get("side") for event in events if event.get("side")] or value
+                elif field == "penalties":
+                    value = [event for event in events if "penalty" in str(event.get("type") or "").casefold()] or value
+                elif field == "own_goals":
+                    value = [event for event in events if "own goal" in str(event.get("type") or "").casefold()] or value
             elif block_key == "06_team_form":
                 derived = row.get("derived_team_form") if isinstance(row.get("derived_team_form"), dict) else {}
                 value = derived.get(field, value)
