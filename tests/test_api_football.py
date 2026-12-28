@@ -118,6 +118,12 @@ def test_invalid_provider_error_payload_is_not_treated_as_empty_data():
     with pytest.raises(ApiFootballAPIError) as error:
         asyncio.run(_client(handler).fetch_fixtures(39, 2025))
     assert error.value.category == "provider_error"
+    assert error.value.diagnostics == {
+        "provider_error_shape": "object",
+        "provider_error_fields": ["season"],
+        "provider_error_count": 1,
+    }
+    assert "Invalid season" not in str(error.value)
 
 
 def test_missing_requested_season_does_not_fall_back_to_another_seasons_coverage():
