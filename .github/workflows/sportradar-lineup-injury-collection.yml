@@ -1,0 +1,80 @@
+name: sportradar-lineup-injury-collection
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/sportradar-lineup-injury-collection.yml"
+  # One fixture per six-hour UTC slot; the API rotates leagues and caps this at two calls.
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: football-ai-pro-lineup-injury-collection
+  cancel-in-progress: false
+
+jobs:
+  enrich:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Validate collection token
+        env:
+          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        shell: bash
+        run: |
+          if [ -z "$COLLECTION_TOKEN" ]; then
+            echo "::error::FAP_COLLECTION_TOKEN is not configured."
+            exit 1
+          fi
+
+      - name: Collect one rotating fixture's injuries and lineups
+        env:
+          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+          API_BASE_URL: https://football-ai-pro-api.onrender.com
+        shell: bash
+        run: |
+          for attempt in {1..4}; do
+            code=$(curl --silent --show-error --output response.json --write-out "%{http_code}" \
+              --connect-timeout 15 --max-time 180 \
+              --request POST \
+              --header "X-Collection-Token: $COLLECTION_TOKEN" \
+              --header "Accept: application/json" \
+              "$API_BASE_URL/v1/providers/sportradar/enrichment/run" || true)
+            echo "Lineup/injury collection attempt $attempt HTTP $code"
+            if [ "$code" = "200" ]; then
+              cat response.json
+              python - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path("response.json").read_text())
+          status = report.get("status")
+          if status == "no_upcoming_fixtures":
+              raise SystemExit(0)
+          if status != "completed":
+              raise SystemExit(f"Unexpected collection status: {status}")
+          results = report.get("results") or []
+          if not results:
+              raise SystemExit("No fixture result returned by the enrichment endpoint.")
+          sections = (results[0].get("sections") or {}).values()
+          states = [item.get("status") for item in sections]
+          if not states or all(state not in {"accessible", "skipped_fresh"} for state in states):
+              raise SystemExit(f"No usable injury/lineup feed or fresh snapshot: {states}")
+          print("snapshots_created=", report.get("snapshots_created", 0), "section_statuses=", states)
+          PY
+              exit $?
+            fi
+            if [ "$code" = "401" ] || [ "$code" = "403" ] || [ "$code" = "404" ]; then
+              cat response.json || true
+              exit 1
+            fi
+            cat response.json || true
+            if [ "$attempt" -lt 4 ]; then sleep 20; fi
+          done
+          echo "Lineup/injury endpoint remained unavailable after retries."
+          exit 1
