@@ -318,8 +318,8 @@ def _walk_forward_validation(
             "fold": fold + 1,
             "train_matches": len(train_rows),
             "validation_matches": fold_size,
-            "validation_start_group": str(keys[start_group]),
-            "validation_end_group": str(keys[end_group - 1]),
+            "validation_start_group": str(keys[start]),
+            "validation_end_group": str(keys[end - 1]),
             "validation_class_counts": {
                 CLASS_NAMES[index]: validation_class_counts[index]
                 for index in range(class_count)
