@@ -297,8 +297,11 @@ def test_scheduled_enrichment_collects_only_lineups_and_injuries_for_one_verifie
     body = response.json()
     assert response.status_code == 200
     assert body["fixtures_selected"] == 1
-    assert body["fixtures_enriched"] == 1
+    assert body["fixtures_enriched"] == 0  # Neither feed contains usable fixture-specific data.
     assert body["snapshots_created"] == 2
+    assert body["results"][0]["sections"]["season_missing_players"]["usable"] is False
+    assert body["results"][0]["sections"]["season_missing_players"]["scope_status"] == "provider_team_list_missing"
+    assert body["results"][0]["sections"]["event_lineups"]["usable"] is False
     assert [x[0] for x in calls] == ["injuries", "lineups"]
     assert len(saved) == 2
     assert body["results"][0]["sections"]["event_lineups"]["lineups_confirmed"] is False
