@@ -5,13 +5,11 @@ on:
       - feature/football-ai-pro-3.10
     paths:
       - "app/services/league_model.py"
+      - "app/services/model_challenger.py"
       - "app/services/historical_dataset.py"
       - "app/services/historical_repository.py"
       - "app/services/strict_history_import.py"
-      - "app/services/public_efl_history.py"
-      - "scripts/import_efl_championship_history.py"
       - "app/main.py"
-      - ".github/workflows/retrain-multimarket-models.yml"
   workflow_dispatch:
 permissions:
   contents: read

@@ -90,7 +90,7 @@ def main():
         }))
     train_started_at = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
     training = None
-    for attempt in range(1, 7):
+    for attempt in range(1, 21):
         train_request = urllib.request.Request(
             f"{API_BASE}/v1/models/retrain/EFL_CHAMPIONSHIP",
             data=b"",
@@ -120,10 +120,15 @@ def main():
                         break
             except Exception:
                 pass
-            delay = 300 if exc.code == 429 else 30
+            if exc.code == 409:
+                if attempt == 20:
+                    raise
+                delay = 30
+            else:
+                if attempt == 6:
+                    raise
+                delay = 300 if exc.code == 429 else 30
             print(json.dumps({"training_attempt": attempt, "http_status": exc.code, "retry_in_seconds": delay}))
-            if attempt == 6:
-                raise
             time.sleep(delay)
     if not training or training.get("status") != "trained":
         raise RuntimeError("EFL historical data imported, but independent model training did not complete.")
