@@ -1105,15 +1105,35 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
             value = score_obj.get("goals") if score_obj else score.get("goals")
             try: value = int(value) if value is not None else None
             except (TypeError, ValueError): value = None
-            if side and value is not None: scores.setdefault("half" if "half" in score_type or "1st" in score_type or "ht" in score_type else "full", {})[side] = value
-        result_label = {}
-        if {"home", "away"}.issubset(scores.get("full", {})): result_label.update({"home_score": scores["full"]["home"], "away_score": scores["full"]["away"]})
-        if {"home", "away"}.issubset(scores.get("half", {})): result_label.update({"half_home_score": scores["half"]["home"], "half_away_score": scores["half"]["away"]})
+            if not side or value is None: continue
+            if any(token in score_type for token in ("1st half", "first half", "half time", "ht")):
+                score_group = "half"
+            elif any(token in score_type for token in ("current", "live")):
+                score_group = "current"
+            elif any(token in score_type for token in ("full time", "fulltime", "final", "ft", "result", "regular time")):
+                score_group = "full"
+            else:
+                continue
+            scores.setdefault(score_group, {})[side] = value
         state_name = (_sm_name(fixture.get("state")) or "").lower()
-        if kickoff_dt > now: match_status = "scheduled"
-        elif any(x in state_name for x in ("finished", "full time", "ft")) or {"home_score", "away_score"}.issubset(result_label): match_status = "finished"
-        elif any(x in state_name for x in ("live", "half time", "in play")): match_status = "in_progress"
-        else: match_status = "unknown"
+        finished_state = any(token in state_name for token in ("finished", "full time", "ft", "aet", "after extra time", "after penalties"))
+        live_state = any(token in state_name for token in ("live", "half time", "in play", "1h", "2h", "ht", "extra time", "pen"))
+        if finished_state:
+            match_status = "finished"
+        elif live_state:
+            match_status = "in_progress"
+        elif kickoff_dt > now:
+            match_status = "scheduled"
+        elif scores.get("full"):
+            match_status = "finished"
+        else:
+            match_status = "unknown"
+        final_scores = scores.get("full") or (scores.get("current") if match_status == "finished" else {})
+        result_label = {}
+        if match_status == "finished" and {"home", "away"}.issubset(final_scores):
+            result_label.update({"home_score": final_scores["home"], "away_score": final_scores["away"]})
+        if match_status == "finished" and {"home", "away"}.issubset(scores.get("half", {})):
+            result_label.update({"half_home_score": scores["half"]["home"], "half_away_score": scores["half"]["away"]})
         has_player_stats = any(any(player.get(k) is not None for k in ("minutes", "goals", "assists", "shots", "tackles", "interceptions", "clearances", "blocks", "saves", "xg", "xa", "rating")) for player in player_rows)
         formation_items = _sm_data(fixture.get("formations"))
         for formation_item in formation_items if isinstance(formation_items, list) else []:
