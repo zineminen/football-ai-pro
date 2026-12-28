@@ -150,9 +150,12 @@ def collection_plan(match_payload: dict[str, Any], category_payloads: dict[str, 
             stale = True
         if key in {"14_odds", "15_market_movement"}:
             slot = due_odds_snapshot(kickoff, now) if kickoff else None
-            if slot:
+            existing_slots = set(current.get("snapshot_slots") or [])
+            if slot and slot not in existing_slots:
                 due.append({"block": key, "missing_fields": absent, "reason": "scheduled_odds_snapshot", "snapshot_slot": slot})
-                continue
+            elif not current.get("opening_odds"):
+                due.append({"block": key, "missing_fields": absent, "reason": "opening_odds_missing"})
+            continue
         if absent or stale:
             due.append({"block": key, "missing_fields": absent, "reason": "missing_or_stale"})
     return {"blocks_total": len(DATA_BLOCKS), "blocks_due": len(due), "collection_plan": due}
