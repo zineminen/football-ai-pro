@@ -510,3 +510,48 @@ def test_retry_after_header_is_persisted_as_provider_cooldown(monkeypatch):
     assert exc.value.category == "rate_limit"
     assert exc.value.retry_after_seconds == 120.0
     assert recorded == [120.0]
+
+
+
+def test_competition_catalog_discovers_portugal_primeira_liga_only_for_adult_men():
+    competitions = [
+        {
+            "competition": {
+                "id": "sr:competition:98765",
+                "name": "Liga Portugal Betclic",
+                "gender": "men",
+            },
+            "category": {"name": "Portugal", "country_code": "PRT"},
+        },
+        {
+            "competition": {
+                "id": "sr:competition:98766",
+                "name": "Liga Portugal Betclic Women",
+                "gender": "women",
+            },
+            "category": {"name": "Portugal", "country_code": "PRT"},
+        },
+        {
+            "competition": {
+                "id": "sr:competition:98767",
+                "name": "Primeira Liga",
+                "gender": "men",
+            },
+            "category": {"name": "Brazil", "country_code": "BRA"},
+        },
+    ]
+
+    result = SportradarClient.summarize_target_competitions(competitions)
+    portugal = result["leagues"]["PRIMEIRA_LIGA"]
+    assert portugal["catalog_match"] is True
+    assert portugal["adult_men_confirmed"] is True
+    assert portugal["candidates"] == [{
+        "id": "sr:competition:98765",
+        "name": "Liga Portugal Betclic",
+        "alternative_name": None,
+        "country": "Portugal",
+        "country_code": "PRT",
+        "gender": "men",
+        "adult_men_confirmed": True,
+        "catalog_match_only": True,
+    }]
