@@ -37,6 +37,14 @@ jobs:
           done
           echo "Render API did not expose the expected deployment revision: $expected_revision"
           exit 1
+      - name: Merge duplicate canonical match rows before model fitting
+        env:
+          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        run: |
+          curl --fail --show-error --silent \
+            -X POST \
+            -H "X-Collection-Token: $COLLECTION_TOKEN" \
+            https://football-ai-pro-api.onrender.com/v1/history/dedupe
       - name: Retrain all league models without provider API calls
         env:
           COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
