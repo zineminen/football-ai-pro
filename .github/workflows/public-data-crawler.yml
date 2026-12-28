@@ -9,7 +9,7 @@ on:
       - app/services/source_adapters.py
       - .github/workflows/public-data-crawler.yml
   schedule:
-    - cron: "0 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 permissions:
   contents: read
