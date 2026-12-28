@@ -27,6 +27,7 @@ from app.providers.sportradar_checks import router as sportradar_checks_router
 from app.providers.sportradar_batch import router as sportradar_batch_router
 from app.services.odds_fusion_experiment import router as odds_fusion_experiment_router
 from app.services.result_reconciliation import extract_official_results
+from app.services.openfootball_primeira_collector import collect_primeira_liga_history
 
 logger = logging.getLogger(__name__)
 
@@ -242,6 +243,38 @@ def database_status(db: Session = Depends(get_db)):
             "database_configured": bool(settings.database_url),
             "error_type": type(exc).__name__,
         }
+
+_last_primeira_collection_at = 0.0
+PRIMEIRA_COLLECTION_COOLDOWN_SECONDS = 15
+
+
+@app.post("/v1/history/primeira-liga/collect/{season}")
+async def collect_primeira_liga_season(
+    season: str,
+    x_collection_token: str | None = Header(default=None, alias="X-Collection-Token"),
+):
+    """Authenticated, bounded CC0 historical import; all rows remain quarantined."""
+    global _last_primeira_collection_at
+    expected_token = settings.sportradar_test_token
+    if not expected_token or not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
+        raise HTTPException(status_code=401, detail={"status": "unauthorized"})
+    now = time.monotonic()
+    if now - _last_primeira_collection_at < PRIMEIRA_COLLECTION_COOLDOWN_SECONDS:
+        raise HTTPException(status_code=429, detail={"status": "collection_cooldown"})
+    _last_primeira_collection_at = now
+    from app.database import SessionLocal
+    db = SessionLocal()
+    try:
+        result = await collect_primeira_liga_history(db, season)
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail={"status": "invalid_source_payload", "message": str(exc)})
+    except Exception as exc:
+        logger.exception("Primeira Liga history collection failed for season %s", season)
+        raise HTTPException(status_code=502, detail={"status": "upstream_collection_failed", "error_type": type(exc).__name__})
+    finally:
+        db.close()
+
 
 @app.get("/v1/system/status")
 def system_status(db: Session = Depends(get_db)):
