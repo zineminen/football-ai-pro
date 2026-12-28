@@ -81,11 +81,19 @@ def _eligible_seasons(rows: Any, competition_id: str) -> list[dict[str, Any]]:
     return sorted(eligible, key=lambda item: (str(item.get("start_date") or ""), item["id"]))
 
 
-def _same_event(existing: HistoricalMatchRecord, candidate: dict[str, Any]) -> bool:
+def _same_event(
+    existing: HistoricalMatchRecord, candidate: dict[str, Any], competition_id: str
+) -> bool:
+    raw = existing.raw_record if isinstance(existing.raw_record, dict) else {}
+    candidate_kickoff = datetime.fromisoformat(candidate["kickoff_utc"])
+    existing_kickoff = existing.kickoff_utc
+    if existing_kickoff is not None and existing_kickoff.tzinfo is None:
+        existing_kickoff = existing_kickoff.replace(tzinfo=timezone.utc)
     return (
         existing.home_team_id == candidate.get("home_team_id")
         and existing.away_team_id == candidate.get("away_team_id")
-        and existing.kickoff_utc is not None
+        and existing_kickoff == candidate_kickoff
+        and raw.get("source_competition_id") == competition_id
         and existing.home_score == candidate.get("home_score")
         and existing.away_score == candidate.get("away_score")
         and str(existing.match_status or "").lower() in {"closed", "ended", "finished"}
@@ -136,7 +144,11 @@ async def import_history_page(
                 seasons = _eligible_seasons(seasons_response.get("seasons"), competition["id"])
                 if not seasons:
                     raise HTTPException(status_code=502, detail={"status": "no_verified_adult_seasons"})
-                offsets = {}
+                offsets = (
+                    dict(catalog.schedule_offsets or {})
+                    if catalog is not None and catalog.competition_id == competition["id"]
+                    else {}
+                )
             else:
                 competition = {"id": catalog.competition_id, "name": key}
                 seasons = _eligible_seasons(catalog.seasons, catalog.competition_id)
@@ -181,7 +193,7 @@ async def import_history_page(
                 )))
                 if not prior_rows:
                     candidates.append(candidate)
-                elif any(_same_event(row, candidate) for row in prior_rows):
+                elif all(_same_event(row, candidate, competition["id"]) for row in prior_rows):
                     already_present += 1
                 else:
                     identity_conflicts += 1
