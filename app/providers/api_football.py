@@ -115,12 +115,22 @@ class ApiFootballClient:
         league = rows[0].get("league") if isinstance(rows[0], dict) else {}
         seasons = rows[0].get("seasons") if isinstance(rows[0], dict) else []
         selected = next(
-            (row for row in seasons or [] if isinstance(row, dict) and row.get("year") == season),
+            (
+                row for row in seasons or []
+                if isinstance(row, dict) and str(row.get("year")) == str(season)
+            ),
             None,
         )
-        if selected is None and seasons:
-            selected = next((row for row in seasons if isinstance(row, dict)), None)
-        coverage = selected.get("coverage") if isinstance(selected, dict) else {}
+        if selected is None:
+            return {
+                "status": "season_not_found",
+                "provider": "api_football",
+                "league_id": league_id,
+                "league_name": league.get("name") if isinstance(league, dict) else None,
+                "season": season,
+                "coverage": {},
+            }
+        coverage = selected.get("coverage") if isinstance(selected.get("coverage"), dict) else {}
         return {
             "status": "available",
             "provider": "api_football",
