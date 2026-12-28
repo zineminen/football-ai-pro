@@ -181,9 +181,9 @@ def _summarize_prematch_markets(markets: list[dict[str, Any]]) -> dict[str, Any]
             # Enforce known market cardinalities; generic two-way markets remain
             # supported without hard-coding a competition or league list.
             market_name_key = market_name.lower().replace("_", " ").strip()
-            if market_name_key in {"1x2", "three way", "3 way", "handicap", "handicap 3 way", "european handicap"}:
+            if market_name_key in {"1x2", "three way", "3 way", "3way", "handicap", "handicap 3 way", "european handicap"}:
                 expected_outcomes = 3
-            elif "asian handicap" in market_name_key or "total" in market_name_key or "over under" in market_name_key:
+            elif market_name_key in {"2way", "2 way"} or "asian handicap" in market_name_key or "total" in market_name_key or "over under" in market_name_key:
                 expected_outcomes = 2
             else:
                 expected_outcomes = None
