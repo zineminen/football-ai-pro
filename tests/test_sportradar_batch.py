@@ -1128,3 +1128,108 @@ def test_schedule_history_evidence_preserves_exact_competition_id_for_adult_gate
     normalized = automatic.normalize_sportradar_summary("EPL", payload)
     assert normalized["status"] == "accepted"
     assert normalized["record"]["source_competition_id"] == "sr:competition:17"
+
+
+
+def test_schedule_identity_backfill_restores_exact_competition_id_and_preserves_richer_history(monkeypatch):
+    from types import SimpleNamespace
+    import app.providers.sportradar_batch as automatic
+
+    existing = SimpleNamespace(
+        id=10,
+        provider_match_id="sr:sport_event:123",
+        home_team_id="sr:competitor:1",
+        away_team_id="sr:competitor:2",
+        home_score=2,
+        away_score=1,
+        validation_status="accepted",
+        evidence_status="official_confirmed",
+        match_status="closed",
+        raw_record={
+            "half_time_home_score": 1,
+            "half_time_away_score": 0,
+            "team_statistics_status": "available",
+            "team_statistics": {"home": {"shots_total": 12}, "away": {"shots_total": 7}},
+        },
+    )
+
+    class FakeSession:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def scalars(self, statement): return [existing]
+
+    monkeypatch.setattr(automatic, "SessionLocal", lambda: FakeSession())
+    saved = []
+    def persist(db, rows):
+        saved.extend(rows)
+        return {"inserted": len(rows), "already_present": 0}
+    monkeypatch.setattr(automatic, "persist_historical_import", persist)
+
+    schedule = {"generated_at": "2026-12-28T08:00:00Z", "matches": [{
+        "sport_event_id": "sr:sport_event:123",
+        "start_time": "2026-12-27T15:00:00Z",
+        "competition_id": "sr:competition:17",
+        "competition": "Premier League",
+        "competition_gender": "men",
+        "competitors": [
+            {"id": "sr:competitor:1", "name": "Home", "qualifier": "home"},
+            {"id": "sr:competitor:2", "name": "Away", "qualifier": "away"},
+        ],
+        "status": "closed", "home_score": 2, "away_score": 1,
+        "period_scores": [],
+    }]}
+
+    result = automatic._backfill_existing_history_competition_identity("EPL", schedule)
+    assert result["inserted"] == 1
+    record = saved[0]["record"]
+    assert record["source_competition_id"] == "sr:competition:17"
+    assert record["is_adult_competition"] is True
+    assert record["half_time_home_score"] == 1
+    assert record["half_time_away_score"] == 0
+    assert record["team_statistics_status"] == "available"
+    assert record["team_statistics"]["home"]["shots_total"] == 12
+
+
+def test_schedule_identity_backfill_rejects_score_or_team_identity_mismatch(monkeypatch):
+    from types import SimpleNamespace
+    import app.providers.sportradar_batch as automatic
+
+    existing = SimpleNamespace(
+        id=10, provider_match_id="sr:sport_event:123",
+        home_team_id="sr:competitor:1", away_team_id="sr:competitor:2",
+        home_score=2, away_score=1, validation_status="accepted",
+        evidence_status="official_confirmed", match_status="closed", raw_record={},
+    )
+    class FakeSession:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def scalars(self, statement): return [existing]
+    monkeypatch.setattr(automatic, "SessionLocal", lambda: FakeSession())
+    monkeypatch.setattr(automatic, "persist_historical_import", lambda *args: (_ for _ in ()).throw(
+        AssertionError("conflicting schedule evidence must not be persisted")
+    ))
+    schedule = {"matches": [{
+        "sport_event_id": "sr:sport_event:123", "competition_id": "sr:competition:17",
+        "competitors": [
+            {"id": "sr:competitor:1", "qualifier": "home"},
+            {"id": "sr:competitor:2", "qualifier": "away"},
+        ],
+        "status": "closed", "home_score": 3, "away_score": 1,
+    }]}
+    result = automatic._backfill_existing_history_competition_identity("EPL", schedule)
+    assert result["inserted"] == 0
+    assert result["identity_conflicts"] == 1
+
+
+def test_detailed_summary_backfill_respects_provider_one_year_retention_window():
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    import app.providers.sportradar_batch as automatic
+
+    now = datetime(2026, 12, 28, tzinfo=timezone.utc)
+    recent = SimpleNamespace(kickoff_utc=now - timedelta(days=300))
+    archived = SimpleNamespace(kickoff_utc=now - timedelta(days=400))
+    missing_date = SimpleNamespace(kickoff_utc=None)
+    assert automatic._within_detailed_history_window(recent, now) is True
+    assert automatic._within_detailed_history_window(archived, now) is False
+    assert automatic._within_detailed_history_window(missing_date, now) is False
