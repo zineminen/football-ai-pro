@@ -1244,3 +1244,25 @@ def test_detailed_summary_backfill_respects_provider_one_year_retention_window()
     assert automatic._within_detailed_history_window(recent, now) is True
     assert automatic._within_detailed_history_window(archived, now) is False
     assert automatic._within_detailed_history_window(missing_date, now) is False
+
+
+
+def test_collection_logs_sanitized_provider_failure_category_and_status(monkeypatch, caplog):
+    import asyncio
+    import logging
+    import app.providers.sportradar_batch as automatic
+
+    monkeypatch.setattr(automatic, "REQUEST_GAP_SECONDS", 0)
+    caplog.set_level(logging.WARNING, logger="football_ai_pro.auto_collection")
+
+    async def fail_request():
+        raise automatic.SportradarAPIError(
+            "authentication_or_entitlement", "Sportradar rejected this product request.", 403
+        )
+
+    result = asyncio.run(automatic._invoke("J_LEAGUE", "schedule_sample", fail_request))
+    assert result is None
+    assert "auto_collection_provider_failure" in caplog.text
+    assert "league=J_LEAGUE" in caplog.text
+    assert "category=authentication_or_entitlement" in caplog.text
+    assert "upstream_status=403" in caplog.text
