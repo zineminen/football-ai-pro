@@ -1073,16 +1073,6 @@ def predict_from_league_model(
     if challenger_enabled:
         model_quality = "validated_better_than_prevalence_baseline"
     draw_validation = _draw_validation_gate(model_metrics, challenger_enabled)
-    if draw_validation["status"] != "passed":
-        return {
-            "status": "blocked",
-            "reason": draw_validation["reason"],
-            "league_key": key,
-            "model_version": artifact_row.model_version,
-            "model_quality": model_quality,
-            "draw_validation": draw_validation,
-            "recommendation_eligible": False,
-        }
     if model_quality != "validated_better_than_prevalence_baseline":
         return {
             "status": "blocked",
@@ -1149,7 +1139,7 @@ def predict_from_league_model(
             "home_handicap": home_handicap,
             "line_source": "model_scenario_not_market_odds",
             "validation_quality": handicap_quality_status,
-            "recommendation_eligible": handicap_quality_status == "validated_better_than_prevalence_baseline",
+            "recommendation_eligible": handicap_quality_status == "validated_better_than_prevalence_baseline" and draw_validation["status"] == "passed",
             "quality_warning": (
                 None if handicap_quality_status == "validated_better_than_prevalence_baseline"
                 else "该联赛让球模型尚未证明优于简单基准；概率仅供研究，不应作为可靠方向推荐。"
@@ -1219,7 +1209,8 @@ def predict_from_league_model(
         home_goal_quality = ((artifact_row.metrics or {}).get("home_goal_validation") or {}).get("quality_status", "not_evaluated")
         away_goal_quality = ((artifact_row.metrics or {}).get("away_goal_validation") or {}).get("quality_status", "not_evaluated")
         score_recommendation_eligible = (
-            consistency["status"] == "close"
+            draw_validation["status"] == "passed"
+            and consistency["status"] == "close"
             and home_goal_quality == "validated_better_than_prevalence_baseline"
             and away_goal_quality == "validated_better_than_prevalence_baseline"
         )
@@ -1285,13 +1276,15 @@ def predict_from_league_model(
         }
 
     return {
-        "status": "completed",
+        "status": "completed" if draw_validation["status"] == "passed" else "partial",
+        "recommendation_eligible": draw_validation["status"] == "passed",
+        "draw_validation": draw_validation,
         "handicap_prediction": handicap_prediction,
         "score_prediction": score_prediction,
         "totals_prediction": totals_prediction,
         "half_time_full_time_prediction": htft_prediction,
         "market_module_status": {
-            "one_x_two": "trained",
+            "one_x_two": "trained_quality_pass" if draw_validation["status"] == "passed" else "blocked_draw_validation",
             "handicap_1x2": (
                 "trained_quality_pass"
                 if handicap_prediction.get("status") == "completed"
@@ -1320,7 +1313,7 @@ def predict_from_league_model(
         "league_key": key,
         "home_team_id": home_team_id,
         "away_team_id": away_team_id,
-        "probabilities": {name: round(value * 100, 2) for name, value in zip(CLASS_NAMES, probabilities)},
+        "probabilities": ({name: round(value * 100, 2) for name, value in zip(CLASS_NAMES, probabilities)} if draw_validation["status"] == "passed" else None),
         "training_sample_count": artifact_row.sample_count,
         "validation_metrics": artifact_row.metrics,
         "model_quality": (
@@ -1329,12 +1322,9 @@ def predict_from_league_model(
             else (artifact_row.metrics or {}).get("quality_status", "not_evaluated")
         ),
         "one_x_two_model_source": one_x_two_model_source,
-        "draw_validation": (
-            (artifact_row.metrics or {}).get("walk_forward_validation", {}).get("class_diagnostics")
-            or {"draw_direction_status": "not_evaluated"}
-        ),
+        "draw_validation": draw_validation,
         "market_quality": {
-            "one_x_two": (artifact_row.metrics or {}).get("quality_status", "not_evaluated"),
+            "one_x_two": "draw_validation_blocked" if draw_validation["status"] != "passed" else (artifact_row.metrics or {}).get("quality_status", "not_evaluated"),
             "handicap_1x2": ((artifact_row.metrics or {}).get("goal_margin_validation") or {}).get("quality_status", "not_evaluated"),
             "home_goal_bands": ((artifact_row.metrics or {}).get("home_goal_validation") or {}).get("quality_status", "not_evaluated"),
             "away_goal_bands": ((artifact_row.metrics or {}).get("away_goal_validation") or {}).get("quality_status", "not_evaluated"),
