@@ -699,10 +699,7 @@ def retrain_all_models_status(db: Session = Depends(get_db)):
     quality_ready = [
         key for key, item in statuses.items()
         if item.get("multi_market_ready") is True
-        and item.get("quality_status") in {
-            "validated_better_than_prevalence_baseline",
-            "below_or_not_proven_better_than_prevalence_baseline",
-        }
+        and item.get("quality_status") == "validated_better_than_prevalence_baseline"
         and isinstance(item.get("metrics"), dict)
         and item["metrics"].get("prevalence_baseline_brier_score") is not None
     ]
@@ -712,10 +709,7 @@ def retrain_all_models_status(db: Session = Depends(get_db)):
         and all(
             isinstance(item["metrics"].get(field), dict)
             and item["metrics"][field].get("prevalence_baseline_brier_score") is not None
-            and item["metrics"][field].get("quality_status") in {
-                "validated_better_than_prevalence_baseline",
-                "below_or_not_proven_better_than_prevalence_baseline",
-            }
+            and item["metrics"][field].get("quality_status") == "validated_better_than_prevalence_baseline"
             for field in (
                 "goal_margin_validation", "home_goal_validation",
                 "away_goal_validation", "total_goal_validation",
