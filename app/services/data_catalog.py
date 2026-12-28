@@ -280,6 +280,10 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
                     value = "home_win" if labels["home_score"] > labels["away_score"] else "draw" if labels["home_score"] == labels["away_score"] else "away_win"
                 elif field == "total_goals" and labels.get("home_score") is not None and labels.get("away_score") is not None:
                     value = labels["home_score"] + labels["away_score"]
+                elif field == "goal_difference" and labels.get("home_score") is not None and labels.get("away_score") is not None:
+                    value = labels["home_score"] - labels["away_score"]
+                elif field == "both_teams_scored" and labels.get("home_score") is not None and labels.get("away_score") is not None:
+                    value = labels["home_score"] > 0 and labels["away_score"] > 0
             if block_key == "14_odds":
                 opening = row.get("odds_opening") if isinstance(row.get("odds_opening"), dict) else {}
                 if field == "opening_timestamp":
@@ -446,6 +450,9 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
                 block["xga"] = {"home": xg_pair.get("away"), "away": xg_pair.get("home")}
                 block["_derived_fields"] = ["xga"]
                 block["_data_origin"] = "mixed_source_and_derived"
+        if block_key == "05_result_labels" and block:
+            block["_data_origin"] = "mixed_source_and_derived"
+            block["_derived_fields"] = ["result_1x2", "total_goals", "goal_difference", "both_teams_scored"]
         if block_key in {"06_team_form", "07_team_technical_trends", "08_player_form", "09_player_workload", "12_schedule_density", "13_table_pressure"} and block:
             block["_data_origin"] = "derived"
             block["_derived_from"] = "same_league_completed_matches_strictly_before_fixture"
