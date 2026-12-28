@@ -59,6 +59,37 @@ jobs:
           cat readiness.json || true
           exit 1
 
+      - name: Verify API-Football authenticated EPL coverage once
+        env:
+          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$COLLECTION_TOKEN" ]; then
+            echo "::error::Missing GitHub Actions secret FAP_COLLECTION_TOKEN."
+            exit 1
+          fi
+          code=$(curl --silent --show-error -o api-football-coverage.json -w "%{http_code}" \
+            --connect-timeout 15 --max-time 60 \
+            --request POST \
+            --header "X-Collection-Token: $COLLECTION_TOKEN" \
+            --header "Accept: application/json" \
+            https://football-ai-pro-api.onrender.com/v1/providers/api-football/coverage-check || true)
+          echo "API-Football coverage HTTP $code"
+          cat api-football-coverage.json || true
+          if [ "$code" != "200" ]; then
+            echo "::warning::API-Football authenticated coverage probe did not return HTTP 200."
+            exit 0
+          fi
+          python - <<'PY'
+          import json
+          with open("api-football-coverage.json", encoding="utf-8") as stream:
+              report = json.load(stream)
+          print("API-Football probe status:", report.get("status"))
+          print("Provider:", report.get("provider"))
+          print("Fixture collection enabled:", report.get("fixture_collection_enabled"))
+          PY
+
       - name: Refresh confirmed adult upcoming fixtures once
         env:
           COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
