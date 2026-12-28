@@ -65,12 +65,26 @@ async def api_football_coverage_check(x_collection_token: str | None = Header(de
             "message": "API_FOOTBALL_API_KEY is not configured in the server environment.",
         }) from None
     except ApiFootballAPIError as exc:
-        code = 504 if exc.category == "timeout" else 429 if exc.category == "rate_limit" else 502
+        plan_restricted = (
+            exc.category == "provider_error"
+            and "plan" in (exc.diagnostics.get("provider_error_fields") or [])
+        )
+        category = "plan_restriction" if plan_restricted else exc.category
+        code = (
+            403 if plan_restricted
+            else 504 if exc.category == "timeout"
+            else 429 if exc.category == "rate_limit"
+            else 502
+        )
         headers = {"Retry-After": "60"} if exc.category == "rate_limit" else None
+        message = (
+            "The configured API-Football plan does not include the requested league-season."
+            if plan_restricted else str(exc)
+        )
         raise HTTPException(status_code=code, headers=headers, detail={
             "status": "failed",
-            "category": exc.category,
+            "category": category,
             "upstream_status": exc.status_code,
-            "message": str(exc),
+            "message": message,
             "diagnostics": exc.diagnostics,
         }) from None
