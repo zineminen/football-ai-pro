@@ -564,6 +564,7 @@ async def collect_registered_sources(
             source_results.append(result)
     return {"status": "completed", "league_key": key, "sources_attempted": len(sources),
             "sources_parsed": sum(1 for x in source_results if x["status"] == "parsed"),
+            "sources_skipped_fresh": sum(1 for x in source_results if x["status"] == "skipped_fresh"),
             "rows_seen": total_seen, "stored": total_stored, "training_imported": 0,
             "source_results": source_results,
             "note": "All records remain quarantined; source failures are isolated; no training data was modified."}
