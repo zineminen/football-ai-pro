@@ -6,6 +6,7 @@ all requested leagues/feeds are licensed or that match collection is complete.
 from __future__ import annotations
 
 import asyncio
+from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
 from statistics import median, pstdev
 from typing import Any
@@ -14,16 +15,42 @@ import httpx
 
 from app.config import settings
 from app.providers.base import ProviderNotConfigured, ProviderStatus
-from app.services.provider_quota import reserve_provider_request
+from app.services.provider_quota import (
+    DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS,
+    defer_provider_requests,
+    reserve_provider_request,
+)
 
 
 class SportradarAPIError(RuntimeError):
     """Sanitized upstream error; never includes request headers or response body."""
 
-    def __init__(self, category: str, message: str, status_code: int | None = None):
+    def __init__(
+        self,
+        category: str,
+        message: str,
+        status_code: int | None = None,
+        retry_after_seconds: float | None = None,
+    ):
         super().__init__(message)
         self.category = category
         self.status_code = status_code
+        self.retry_after_seconds = retry_after_seconds
+
+
+def _parse_retry_after_seconds(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value.strip()))
+    except (TypeError, ValueError):
+        try:
+            retry_at = parsedate_to_datetime(value)
+            if retry_at.tzinfo is None:
+                retry_at = retry_at.replace(tzinfo=timezone.utc)
+            return max(0.0, (retry_at.astimezone(timezone.utc) - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return None
 
 
 def _summarize_prematch_1x2(markets: list[dict[str, Any]]) -> dict[str, Any]:
@@ -120,6 +147,13 @@ class SportradarClient:
                 "Sportradar request blocked because the durable quota ledger is unavailable.",
             ) from None
         if not quota["allowed"]:
+            if quota.get("cooldown_until"):
+                raise SportradarAPIError(
+                    "rate_limit_cooldown",
+                    f"Sportradar requests paused until {quota['cooldown_until']}; no upstream request was sent.",
+                    429,
+                    float(quota.get("retry_after_seconds") or 0.0),
+                )
             raise SportradarAPIError(
                 "trial_quota_guard",
                 f"Sportradar trial safety limit reached: {quota['used']}/{quota['limit']} requests "
@@ -179,9 +213,27 @@ class SportradarClient:
         if status == 404:
             raise SportradarAPIError("endpoint", "Sportradar endpoint was not found.", status)
         if status == 429:
-            retry_after = response.headers.get("Retry-After")
-            suffix = f" Retry-After: {retry_after}." if retry_after else ""
-            raise SportradarAPIError("rate_limit", "Sportradar request quota/rate limit reached." + suffix, status)
+            retry_after_seconds = _parse_retry_after_seconds(response.headers.get("Retry-After"))
+            cooldown_seconds = (
+                retry_after_seconds
+                if retry_after_seconds and retry_after_seconds > 0
+                else float(DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS)
+            )
+            try:
+                await asyncio.to_thread(defer_provider_requests, cooldown_seconds)
+            except Exception:
+                raise SportradarAPIError(
+                    "rate_limit",
+                    "Sportradar rate limit reached; durable cooldown could not be recorded.",
+                    status,
+                    cooldown_seconds,
+                ) from None
+            raise SportradarAPIError(
+                "rate_limit",
+                "Sportradar rate limit reached; all provider requests are paused during the cooldown.",
+                status,
+                cooldown_seconds,
+            )
         if 500 <= status <= 599:
             raise SportradarAPIError("upstream", "Sportradar service returned a server error.", status)
         if status < 200 or status >= 300:
