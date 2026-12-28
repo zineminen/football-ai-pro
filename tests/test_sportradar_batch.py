@@ -1266,3 +1266,13 @@ def test_collection_logs_sanitized_provider_failure_category_and_status(monkeypa
     assert "league=J_LEAGUE" in caplog.text
     assert "category=authentication_or_entitlement" in caplog.text
     assert "upstream_status=403" in caplog.text
+
+def test_odds_collection_lookahead_covers_seven_day_opening_window():
+    import inspect
+    import app.providers.sportradar_batch as automatic
+
+    assert automatic.ODDS_LOOKAHEAD_HOURS == 168
+    assert inspect.signature(automatic._upcoming_odds_matches).parameters["hours"].default == 168
+    # Keep provider usage bounded while expanding fixture coverage.
+    assert automatic.MAX_ODDS_REQUESTS_PER_RUN == 2
+    assert automatic.ODDS_ROLLING_SOFT_CAP == 400
