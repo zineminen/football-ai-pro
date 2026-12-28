@@ -608,21 +608,32 @@ def _build_rows(records: list[HistoricalMatchRecord]) -> tuple[list[tuple[list[f
             teams.update((home_id, away_id))
             updates.append((home_id, away_id, label, int(record.home_score), int(record.away_score)))
 
-        # Apply every result only after all fixtures in this kickoff group have
-        # had their features frozen from the same pre-kickoff state.
+        # Apply results only after all features are frozen. Compute every Elo
+        # delta from the same pre-kickoff ratings, then aggregate deltas so that
+        # duplicate/simultaneous team records cannot become row-order dependent.
+        rating_deltas: dict[str, float] = {}
+        form_updates: list[tuple[str, int, int, str, int, int]] = []
         for home_id, away_id, label, home_score, away_score in updates:
             home_rating = ratings.get(home_id, 1500.0)
             away_rating = ratings.get(away_id, 1500.0)
             expected_home = _sigmoid_expected(home_rating + 55.0 - away_rating)
             actual_home = 1.0 if label == 0 else 0.5 if label == 1 else 0.0
             delta = 20.0 * (actual_home - expected_home)
-            ratings[home_id] = home_rating + delta
-            ratings[away_id] = away_rating - delta
+            rating_deltas[home_id] = rating_deltas.get(home_id, 0.0) + delta
+            rating_deltas[away_id] = rating_deltas.get(away_id, 0.0) - delta
 
             home_points = 3 if label == 0 else 1 if label == 1 else 0
             away_points = 3 if label == 2 else 1 if label == 1 else 0
-            form.setdefault(home_id, []).append((home_points, home_score - away_score))
-            form.setdefault(away_id, []).append((away_points, away_score - home_score))
+            form_updates.append((
+                home_id, home_points, home_score - away_score,
+                away_id, away_points, away_score - home_score,
+            ))
+
+        for team_id, delta in rating_deltas.items():
+            ratings[team_id] = ratings.get(team_id, 1500.0) + delta
+        for home_id, home_points, home_gd, away_id, away_points, away_gd in form_updates:
+            form.setdefault(home_id, []).append((home_points, home_gd))
+            form.setdefault(away_id, []).append((away_points, away_gd))
 
     return rows, ratings, {key: [[p, gd] for p, gd in values[-5:]] for key, values in form.items()}, teams
 
