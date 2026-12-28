@@ -173,3 +173,37 @@ def test_japan_historical_csv_accepts_date_without_invented_kickoff():
     assert rows[0]["match_date"] == "21/12/26"
     assert rows[0]["historical_only"] is True
     assert rows[0]["result_label"]["home_score"] == 2
+
+
+
+def test_cross_source_canonical_identity_deduplicates_same_fixture():
+    from app.services.web_crawler import canonical_match_key
+
+    first = {
+        "home_team": "Arsenal FC", "away_team": "Chelsea",
+        "kickoff_utc": "2026-12-30T19:30:00+00:00",
+    }
+    second = {
+        "home_team": "Arsenal", "away_team": "Chelsea FC",
+        "kickoff_utc": "2026-12-30T19:30:00Z",
+        "source_record_id": "different-provider-event-id",
+    }
+    assert canonical_match_key("EPL", first) == canonical_match_key("EPL", second)
+
+
+def test_cross_source_merge_fills_missing_fields_and_preserves_conflicts_once():
+    from app.services.web_crawler import _merge_source_observation
+
+    original = {"home_team": "Arsenal", "away_team": "Chelsea", "referee": None}
+    incoming = {"home_team": "Arsenal FC", "away_team": "Chelsea", "referee": "Ref A"}
+    merged = _merge_source_observation(
+        original, incoming, "public-source-b", "https://example.org/match", "event-1"
+    )
+    assert merged["referee"] == "Ref A"
+    assert merged["_field_conflicts"][0]["field"] == "home_team"
+    assert len(merged["_source_observations"]) == 1
+    repeated = _merge_source_observation(
+        merged, incoming, "public-source-b", "https://example.org/match", "event-1"
+    )
+    assert len(repeated["_source_observations"]) == 1
+    assert len(repeated["_field_conflicts"]) == 1
