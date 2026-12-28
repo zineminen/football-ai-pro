@@ -16,6 +16,12 @@ from sqlalchemy.orm import Session
 from app.leagues import get_league
 from app.models_history import HistoricalMatchRecord
 from app.models_trained import LeagueModelArtifact
+from app.services.model_challenger import (
+    build_challenger_rows,
+    compare_challenger_walk_forward,
+    challenger_features_for_prediction,
+    FEATURE_ORDER as CHALLENGER_FEATURE_ORDER,
+)
 
 MIN_TRAINING_MATCHES = 100
 MIN_TEAMS = 8
@@ -652,6 +658,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     )
 
     rows, ratings, form, teams = _build_rows(records)
+    challenger_rows, challenger_team_state, _ = build_challenger_rows(records)
     valid_records = [
         record for record in records
         if record.home_team_id and record.away_team_id
@@ -698,6 +705,8 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         record.kickoff_utc if record.kickoff_utc is not None else ("missing", record.id)
         for record in valid_records
     ]
+    challenger_validation = compare_challenger_walk_forward(rows, challenger_rows, time_group_keys)
+    challenger_weights = _fit(challenger_rows) if challenger_rows and len(challenger_rows) == len(rows) else []
     split = _chronological_split_index(time_group_keys, 0.8)
     if split <= 0 or split >= len(rows):
         return {
@@ -790,6 +799,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         else "below_or_not_proven_better_than_prevalence_baseline"
     )
     metrics["quality_status"] = walk_forward_metrics["quality_status"]
+    metrics["expanded_feature_challenger"] = challenger_validation
 
     def add_prevalence_baseline(
         metric: dict[str, Any],
@@ -853,6 +863,12 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         "weights": weights,
         "team_ratings": ratings,
         "team_form": form,
+        "expanded_feature_challenger": {
+            "feature_order": CHALLENGER_FEATURE_ORDER,
+            "weights": challenger_weights,
+            "team_state": challenger_team_state,
+            "production_enabled": bool(challenger_validation.get("production_enabled")),
+        },
         "trained_through": records[-1].kickoff_utc.isoformat() if records[-1].kickoff_utc else None,
     }
     existing = db.scalar(select(LeagueModelArtifact).where(LeagueModelArtifact.league_key == key))
