@@ -1,4 +1,14 @@
-from app.services.league_model import FEATURE_COUNT, _features
+from app.services.league_model import FEATURE_COUNT, FEATURE_NAMES, _features
+
+
+def test_feature_schema_names_cover_every_model_input():
+    assert len(FEATURE_NAMES) == FEATURE_COUNT == 7
+    assert len(set(FEATURE_NAMES)) == FEATURE_COUNT
+    assert FEATURE_NAMES[4:] == [
+        "elo_closeness",
+        "recent_points_closeness",
+        "recent_goal_difference_closeness",
+    ]
 
 
 def test_draw_proximity_features_are_symmetric_when_teams_are_swapped():
