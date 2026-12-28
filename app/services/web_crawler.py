@@ -208,6 +208,7 @@ async def collect_public_data(
                         # Rows are quarantined even when their quality score is high.
                         duplicate = db.scalar(select(CrawlerRecord).where(
                             CrawlerRecord.league_key == key,
+                            CrawlerRecord.source_name == name,
                             CrawlerRecord.source_record_id == row["source_record_id"],
                         ))
                         if duplicate:
@@ -349,7 +350,8 @@ async def collect_registered_sources(
                     source_results.append(result)
                     continue
                 rows = parse_source_payload(response.content, response.headers.get("content-type", ""),
-                                            fmt, source.get("field_map", {}))
+                                            fmt, source.get("field_map", {}),
+                                            source_config=source, league_key=key)
                 result["rows_seen"] = len(rows)
                 total_seen += len(rows)
                 inserted = 0
