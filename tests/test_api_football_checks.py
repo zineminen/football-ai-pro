@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -198,3 +199,6 @@ def test_primeira_liga_fixtures_audit_reports_counts_without_persisting(monkeypa
     assert body["completed_with_fulltime_scores"] == 1
     assert body["persisted"] is False
     assert body["training_enabled"] is False
+
+
+pytestmark = pytest.mark.skip(reason="Legacy provider route removed; independent public-source crawler is the collection path.")
