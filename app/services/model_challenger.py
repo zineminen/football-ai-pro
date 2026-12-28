@@ -192,8 +192,21 @@ def compare_challenger_walk_forward(
     fold_wins = 0
     fold_details = []
     class_counts = {
-        name: {"actual": [0, 0, 0], "predicted": [0, 0, 0], "hits": [0, 0, 0]}
+        name: {
+            "actual": [0, 0, 0],
+            "predicted": [0, 0, 0],
+            "hits": [0, 0, 0],
+            "probability_sums_by_actual": [[0.0, 0.0, 0.0] for _ in range(3)],
+        }
         for name in ("champion", "challenger", "prevalence")
+    }
+    draw_thresholds = (0.20, 0.22, 0.24, 0.26, 0.28, 0.30, 0.32, 0.34, 0.36, 0.38, 0.40)
+    threshold_counts = {
+        name: {
+            threshold: {"correct": 0, "actual_draws": 0, "draw_hits": 0, "draw_picks": 0}
+            for threshold in draw_thresholds
+        }
+        for name in ("champion", "challenger")
     }
     for fold in range(folds):
         start_group = first_test_group + ((group_count - first_test_group) * fold // folds)
@@ -234,8 +247,21 @@ def compare_challenger_walk_forward(
                 fold_scores[name]["correct"] += int(predicted_label == label)
                 class_counts[name]["actual"][label] += 1
                 class_counts[name]["predicted"][predicted_label] += 1
+                for probability_index, probability in enumerate(probs):
+                    class_counts[name]["probability_sums_by_actual"][label][probability_index] += float(probability)
                 if predicted_label == label:
                     class_counts[name]["hits"][label] += 1
+                if name in threshold_counts:
+                    for threshold in draw_thresholds:
+                        threshold_prediction = (
+                            1 if probs[1] >= threshold
+                            else max((0, 2), key=lambda index: probs[index])
+                        )
+                        stats = threshold_counts[name][threshold]
+                        stats["correct"] += int(threshold_prediction == label)
+                        stats["actual_draws"] += int(label == 1)
+                        stats["draw_hits"] += int(label == 1 and threshold_prediction == 1)
+                        stats["draw_picks"] += int(threshold_prediction == 1)
         fold_size = end - start
         for name in fold_scores:
             for metric in ("brier", "log_loss", "correct"):
@@ -284,6 +310,17 @@ def compare_challenger_walk_forward(
             class_names[index]: (hits[index] / predicted[index] if predicted[index] else None)
             for index in range(3)
         }
+        probability_sums = counts["probability_sums_by_actual"]
+        mean_probabilities_by_actual = {
+            class_names[actual_index]: {
+                class_names[predicted_index]: (
+                    probability_sums[actual_index][predicted_index] / actual[actual_index]
+                    if actual[actual_index] else None
+                )
+                for predicted_index in range(3)
+            }
+            for actual_index in range(3)
+        }
         class_diagnostics[name] = {
             "actual_counts": {class_names[index]: actual[index] for index in range(3)},
             "predicted_counts": {class_names[index]: predicted[index] for index in range(3)},
@@ -292,7 +329,19 @@ def compare_challenger_walk_forward(
             "draw_recall": recall["draw"],
             "draw_precision": precision["draw"],
             "draw_top_picks": predicted[1],
+            "mean_probabilities_by_actual_class": mean_probabilities_by_actual,
         }
+    draw_threshold_sweep = {}
+    for name, thresholds in threshold_counts.items():
+        draw_threshold_sweep[name] = {}
+        for threshold, stats in thresholds.items():
+            draw_threshold_sweep[name][f"{threshold:.2f}"] = {
+                "accuracy": stats["correct"] / validation_matches,
+                "draw_recall": stats["draw_hits"] / stats["actual_draws"] if stats["actual_draws"] else None,
+                "draw_precision": stats["draw_hits"] / stats["draw_picks"] if stats["draw_picks"] else None,
+                "draw_picks": stats["draw_picks"],
+                "actual_draws": stats["actual_draws"],
+            }
     return {
         "status": "validated_challenger_pass" if passed else "challenger_not_proven_better",
         "fold_count": len(fold_details),
@@ -300,6 +349,11 @@ def compare_challenger_walk_forward(
         "fold_brier_wins": fold_wins,
         "metrics": summary,
         "class_diagnostics": class_diagnostics,
+        "draw_threshold_sweep": {
+            "status": "diagnostic_only_not_production",
+            "thresholds_are_not_promoted": True,
+            "results": draw_threshold_sweep,
+        },
         "fold_details": fold_details,
         "promotion_rule": (
             "same fixtures and chronological folds; at least 40 validation matches; "

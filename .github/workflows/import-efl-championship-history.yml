@@ -12,6 +12,7 @@ on:
       - "app/services/historical_dataset.py"
       - "app/services/historical_repository.py"
       - "app/services/league_model.py"
+      - "app/services/model_challenger.py"
       - "scripts/import_efl_championship_history.py"
       - ".github/workflows/import-efl-championship-history.yml"
   workflow_dispatch:

@@ -336,6 +336,13 @@ def test_expanded_challenger_and_champion_are_compared_on_identical_walk_forward
     assert set(report["class_diagnostics"]) == {"champion", "challenger", "prevalence"}
     assert all(set(item["class_recall"]) == {"home_win", "draw", "away_win"} for item in report["class_diagnostics"].values())
     assert all(item["draw_top_picks"] >= 0 for item in report["class_diagnostics"].values())
+    assert all("mean_probabilities_by_actual_class" in item for item in report["class_diagnostics"].values())
+    sweep = report["draw_threshold_sweep"]
+    assert sweep["status"] == "diagnostic_only_not_production"
+    assert sweep["thresholds_are_not_promoted"] is True
+    assert set(sweep["results"]) == {"champion", "challenger"}
+    assert "0.30" in sweep["results"]["challenger"]
+    assert 0 <= sweep["results"]["challenger"]["0.30"]["accuracy"] <= 1
     assert all(item["validation_matches"] == 20 for item in report["fold_details"])
 
 
