@@ -861,6 +861,7 @@ async def _backfill_half_time_history(league: str, client: SportradarClient) -> 
     candidate = next((
         row for row in records
         if row.provider_match_id
+        and _within_detailed_history_window(row)
         and (
             (
                 not _has_verified_half_time(raw(row))
