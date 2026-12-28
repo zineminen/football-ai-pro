@@ -130,17 +130,17 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                     },
                 })
             if json_file:
-            feeds.append({
-                "name": "openfootball",
-                "provider": "openfootball",
-                "refresh_interval_minutes": 360,
-                "data_categories": ["01_match_basics", "05_result_labels"],
-                "provided_fields": {"01_match_basics": ["match_id", "competition_name", "kickoff_utc", "match_status"], "05_result_labels": ["full_time_score", "half_time_score"]},
-                "url": f"{_OPENFOOTBALL_BASE}/{json_file}",
-                "format": "json",
-                "timezone": tz,
-                "competition_scope": "adult_men_first_team",
-            })
+                feeds.append({
+                    "name": "openfootball",
+                    "provider": "openfootball",
+                    "refresh_interval_minutes": 360,
+                    "data_categories": ["01_match_basics", "05_result_labels"],
+                    "provided_fields": {"01_match_basics": ["match_id", "competition_name", "kickoff_utc", "match_status"], "05_result_labels": ["full_time_score", "half_time_score"]},
+                    "url": f"{_OPENFOOTBALL_BASE}/{json_file}",
+                    "format": "json",
+                    "timezone": tz,
+                    "competition_scope": "adult_men_first_team",
+                })
         espn_slugs = {
             "EPL": "eng.1", "EFL_CHAMPIONSHIP": "eng.2",
             "LALIGA": "esp.1", "SERIE_A": "ita.1",
