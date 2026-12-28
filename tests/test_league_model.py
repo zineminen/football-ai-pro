@@ -524,9 +524,10 @@ def test_draw_validation_gate_can_assess_champion_when_challenger_is_not_enabled
         }
     }
     result = _draw_validation_gate(metrics, challenger_enabled=False)
-    assert result["status"] == "passed"
+    assert result["status"] == "blocked"
     assert result["draw_top_picks"] == 100
     assert result["draw_precision"] == 0.42
+    assert result["nested_threshold_status"] == "missing"
 
 
 def test_binary_draw_probability_head_combines_without_breaking_probability_sum():
