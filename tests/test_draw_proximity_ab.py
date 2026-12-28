@@ -59,6 +59,10 @@ def test_summarize_uses_match_weighted_fold_metrics_and_draw_diagnostics():
     assert len(summary["fold_details"]) == 2
     first_fold = summary["fold_details"][0]
     assert first_fold["fold"] == 1
+    assert first_fold["train_matches"] is None
+    assert first_fold["validation_draw_count"] == 3
+    assert first_fold["validation_draw_rate"] == 0.3
+    assert first_fold["draw_sample_status"] == "low_draw_sample"
     assert first_fold["validation_class_counts"]["draw"] == 3
     assert first_fold["predicted_class_counts"]["draw"] == 2
     assert first_fold["class_recall"]["draw"] == 0.333333
