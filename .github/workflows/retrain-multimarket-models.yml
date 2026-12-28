@@ -22,20 +22,25 @@ jobs:
     steps:
       - name: Wait for latest Render API deployment
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           expected_revision="fapro-3.10-multimarket-r16"
-          expected_commit="$GITHUB_SHA"
-          for attempt in {1..32}; do
+          for attempt in {1..40}; do
             code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-            echo "Retraining route HTTP: $code"
-            cat readiness.json || true
-            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("deployment_revision") == sys.argv[1] and d.get("deployment_commit") == sys.argv[2] else 1)' "$expected_revision" "$expected_commit"; then
-              echo "Verified deployed revision: $expected_revision commit: $expected_commit"
-              exit 0
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("deployment_revision") == sys.argv[1] and d.get("deployment_commit") else 1)' "$expected_revision"; then
+              deployed_commit=$(python -c 'import json; print(json.load(open("readiness.json"))["deployment_commit"])')
+              comparison=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$deployed_commit" --jq .status)
+              if [ "$comparison" = "ahead" ] || [ "$comparison" = "identical" ]; then
+                echo "Verified deployed commit $deployed_commit includes workflow commit $GITHUB_SHA"
+                exit 0
+              fi
+              echo "Deployment commit $deployed_commit does not yet include $GITHUB_SHA"
             fi
             sleep 15
           done
-          echo "Render API did not expose the expected deployment revision: $expected_revision"
+          echo "Render API did not deploy this workflow commit or a descendant."
+          cat readiness.json || true
           exit 1
       - name: Merge duplicate canonical match rows before model fitting
         env:
