@@ -490,11 +490,12 @@ def test_open_matchday_odds_csv_preserves_multiple_bookmakers_and_opening_prices
     ]).encode("utf-8")
     rows = parse_source_payload(payload, "text/csv", "csv",
                                 source_config={"record_kind": "odds_1x2"}, league_key="EPL")
-    assert len(rows) == 2
-    assert {row["bookmaker"] for row in rows} == {"Book A", "Book B"}
-    assert all(len(row["_odds_quotes"]) == 2 for row in rows)
-    assert all(row["_odds_quotes"][0]["source_marks_opening"] is True for row in rows)
-    assert all(row["_odds_quotes"][1]["source_marks_opening"] is False for row in rows)
+    assert len(rows) == 1
+    quotes = rows[0]["_odds_quotes"]
+    assert len(quotes) == 4
+    assert {quote["bookmaker"] for quote in quotes} == {"Book A", "Book B"}
+    assert sum(quote["source_marks_opening"] is True for quote in quotes) == 2
+    assert sum(quote["source_marks_opening"] is False for quote in quotes) == 2
 
 
 def test_open_matchday_market_csv_groups_bookmaker_market_and_handicap_line():
@@ -510,11 +511,15 @@ def test_open_matchday_market_csv_groups_bookmaker_market_and_handicap_line():
     ]).encode("utf-8")
     rows = parse_source_payload(payload, "text/csv", "csv",
                                 source_config={"record_kind": "odds_markets"}, league_key="EPL")
-    assert len(rows) == 2
-    assert {row["_odds_quotes"][0]["market_type"] for row in rows} == {"asian_handicap", "over_under"}
-    assert all(len(row["_odds_quotes"]) == 2 for row in rows)
-    assert all(row["_odds_quotes"][0]["source_marks_opening"] is True for row in rows)
-    assert all(row["_odds_quotes"][1]["source_marks_opening"] is False for row in rows)
+    assert len(rows) == 1
+    quotes = rows[0]["_odds_quotes"]
+    assert len(quotes) == 4
+    assert {quote["market_type"] for quote in quotes} == {"asian_handicap", "over_under"}
+    assert len(rows[0]["_market_quotes"]) == 4
+    for market in ("asian_handicap", "over_under"):
+        market_quotes = [quote for quote in quotes if quote["market_type"] == market]
+        assert len(market_quotes) == 2
+        assert {quote["source_marks_opening"] for quote in market_quotes} == {True, False}
 
 
 def test_sportmonks_fixture_parser_maps_bookmakers_venue_referee_events_and_shots():
