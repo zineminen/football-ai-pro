@@ -391,6 +391,7 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
                         for side in inverse:
                             probability_samples[side].append(inverse[side] / total_inverse)
                 if euro_now:
+                    block.setdefault("bookmaker_disagreement", {"bookmakers": bookmakers, "bookmaker_count": len(bookmakers)})
                     block["bookmaker_disagreement"]["no_vig_probability_spread"] = {
                         side: round(max(values) - min(values), 4) for side, values in probability_samples.items() if len(values) >= 2
                     }
