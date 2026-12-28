@@ -161,3 +161,28 @@ def test_excludes_live_market_rows_from_prematch_consensus():
 
     assert result["status"] == "unavailable"
     assert result["market_count"] == 0
+
+
+def test_keeps_distinct_market_ids_separate_even_when_name_and_line_match():
+    markets = [
+        {"id": "market-a", "name": "1x2", "books": [_book("Book A", {"home": 2.0, "draw": 3.0, "away": 4.0})]},
+        {"id": "market-b", "name": "1x2", "books": [_book("Book A", {"home": 2.2, "draw": 3.1, "away": 3.8})]},
+    ]
+    result = _summarize_prematch_markets(markets)
+    assert result["market_count"] == 2
+    assert {item["market_id"] for item in result["markets"]} == {"market-a", "market-b"}
+
+
+def test_duplicate_rows_from_same_bookmaker_count_as_one_vote():
+    quote = _book("Book A", {"home": 2.0, "draw": 3.0, "away": 4.0})
+    markets = [{"id": "m1", "name": "1x2", "books": [quote, quote]}]
+    result = _summarize_prematch_markets(markets)
+    assert result["market_count"] == 1
+    assert result["markets"][0]["bookmaker_count"] == 1
+
+
+def test_ignores_live_market_in_prematch_odds_summary():
+    markets = [{"id": "live", "name": "1x2", "is_live": True, "books": [_book("Book A", {"home": 2.0, "draw": 3.0, "away": 4.0})]}]
+    result = _summarize_prematch_markets(markets)
+    assert result["status"] == "unavailable"
+    assert result["market_count"] == 0
