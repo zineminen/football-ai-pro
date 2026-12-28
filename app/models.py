@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import String, DateTime, Boolean, ForeignKey, Text, JSON
+from sqlalchemy import String, DateTime, Boolean, ForeignKey, Text, JSON, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from app.database import Base
 
@@ -57,3 +57,30 @@ class SportradarSeasonCatalog(Base):
     seasons: Mapped[list] = mapped_column(JSON, default=list)
     schedule_offsets: Mapped[dict] = mapped_column(JSON, default=dict)
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+
+class OddsMarketSnapshot(Base):
+    """Immutable-by-stage public bookmaker odds observation for one canonical fixture."""
+    __tablename__ = "odds_market_snapshots"
+    __table_args__ = (UniqueConstraint(
+        "league_key", "canonical_match_key", "source_name", "bookmaker",
+        "market_type", "handicap_line", "snapshot_stage",
+        name="uq_odds_snapshot_fixture_source_market_stage",
+    ),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    league_key: Mapped[str] = mapped_column(String(32), index=True)
+    canonical_match_key: Mapped[str] = mapped_column(String(320), index=True)
+    source_name: Mapped[str] = mapped_column(String(80), index=True)
+    bookmaker: Mapped[str] = mapped_column(String(80), index=True)
+    market_type: Mapped[str] = mapped_column(String(32), index=True)
+    handicap_line: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    snapshot_stage: Mapped[str] = mapped_column(String(16), index=True)
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    kickoff_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    decimal_odds: Mapped[dict] = mapped_column(JSON, default=dict)
+    no_vig_probabilities: Mapped[dict] = mapped_column(JSON, default=dict)
+    overround: Mapped[float | None] = mapped_column(nullable=True)
+    is_pre_kickoff: Mapped[bool] = mapped_column(Boolean, default=True)
+    quality_status: Mapped[str] = mapped_column(String(24), default="unverified")
+    raw_payload: Mapped[dict] = mapped_column(JSON, default=dict)
