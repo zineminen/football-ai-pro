@@ -123,6 +123,26 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "historical_only": True,
                 "season_code": "2024-25",
             })
+
+        odds_slugs = {
+            "EPL": "premier-league", "EFL_CHAMPIONSHIP": "championship",
+            "LALIGA": "la-liga", "SERIE_A": "serie-a",
+            "BUNDESLIGA": "bundesliga", "LIGUE_1": "ligue-1",
+        }
+        if league in odds_slugs:
+            feeds.append({
+                "name": "Odds History Pinnacle", "provider": "oddshistory",
+                "refresh_interval_minutes": 5,
+                "data_categories": ["14_odds", "15_market_movement"],
+                "provided_fields": {
+                    "14_odds": ["european_1x2_odds", "asian_handicap_odds", "opening_odds", "bookmaker"],
+                    "15_market_movement": ["opening_line", "current_line", "opening_water", "current_water", "water_movement", "line_direction"],
+                },
+                "required_fields": ["home_team", "away_team", "kickoff_utc"],
+                "url": f"https://oddshistory.io/league/{odds_slugs[league]}",
+                "format": "oddshistory_html", "timezone": tz,
+                "competition_scope": "adult_men_first_team",
+            })
         registry[league] = feeds
     return registry
 
