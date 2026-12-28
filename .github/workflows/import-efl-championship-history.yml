@@ -31,4 +31,5 @@ jobs:
         env:
           FOOTBALL_AI_PRO_API: https://football-ai-pro-api.onrender.com
           FAP_COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+          PYTHONPATH: .
         run: python scripts/import_efl_championship_history.py
