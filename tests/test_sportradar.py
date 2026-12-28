@@ -43,7 +43,10 @@ def test_missing_key_fails_before_network():
     (429, "rate_limit"),
     (503, "upstream"),
 ])
-def test_http_errors_are_classified_and_sanitized(status, category):
+def test_http_errors_are_classified_and_sanitized(status, category, monkeypatch):
+    if status == 429:
+        import app.providers.sportradar as provider
+        monkeypatch.setattr(provider, "defer_provider_requests", lambda *args, **kwargs: None)
     client = client_with_response(httpx.Response(
         status, text="upstream body must not be copied into errors",
         headers={"content-type": "text/html"},
