@@ -22,6 +22,9 @@ class SourceConfigError(ValueError):
     pass
 
 
+EXCLUDED_PROVIDER_MARKERS = ("sportradar", "api_football", "api-football")
+
+
 def load_source_registry() -> dict[str, list[dict[str, Any]]]:
     """Load explicit per-league source definitions; no arbitrary URL discovery."""
     raw = os.getenv("FAP_CRAWLER_SOURCES_JSON", "")
@@ -49,6 +52,10 @@ def load_source_registry() -> dict[str, list[dict[str, Any]]]:
                 "csv", "json", "xml", "rss", "atom", "html"
             }:
                 raise SourceConfigError(f"source for {league} requires name, url and supported format")
+            provider_identity = " ".join((str(source.get("provider", "")), str(source.get("name", "")))).casefold().replace(" ", "")
+            if any(marker.replace("_", "") .replace("-", "") in provider_identity.replace("_", "").replace("-", "") for marker in EXCLUDED_PROVIDER_MARKERS):
+                # Excluded provider registrations are silently omitted from the active registry.
+                continue
             if not isinstance(source.get("field_map", {}), dict):
                 raise SourceConfigError(f"field_map for {league}/{source['name']} must be an object")
             clean.append(source)
