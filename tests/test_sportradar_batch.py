@@ -256,7 +256,7 @@ def test_scheduled_enrichment_returns_without_provider_calls_when_no_fixtures(mo
     assert response.json()["snapshots_created"] == 0
 
 
-def test_scheduled_enrichment_collects_three_feeds_for_one_verified_fixture(monkeypatch):
+def test_scheduled_enrichment_collects_only_lineups_and_injuries_for_one_verified_fixture(monkeypatch):
     import app.providers.sportradar_batch as automatic
 
     monkeypatch.setattr(settings, "sportradar_test_token", "expected-secret")
@@ -298,9 +298,9 @@ def test_scheduled_enrichment_collects_three_feeds_for_one_verified_fixture(monk
     assert response.status_code == 200
     assert body["fixtures_selected"] == 1
     assert body["fixtures_enriched"] == 1
-    assert body["snapshots_created"] == 3
-    assert [x[0] for x in calls] == ["injuries", "lineups", "odds"]
-    assert len(saved) == 3
+    assert body["snapshots_created"] == 2
+    assert [x[0] for x in calls] == ["injuries", "lineups"]
+    assert len(saved) == 2
     assert body["results"][0]["sections"]["event_lineups"]["lineups_confirmed"] is False
     assert "audit-only" in body["prediction_scope"]
 
@@ -596,6 +596,21 @@ def test_scheduled_enrichment_selects_at_most_one_fixture_globally(monkeypatch):
     assert len(selected) == 1
     assert selected[0]["league_key"] in automatic.AUTO_LEAGUES
 
+
+
+def test_enrichment_rotation_changes_each_six_hour_slot():
+    from datetime import datetime, timezone
+    import app.providers.sportradar_batch as automatic
+
+    first = datetime(2026, 12, 28, 0, 5, tzinfo=timezone.utc)
+    second = datetime(2026, 12, 28, 6, 5, tzinfo=timezone.utc)
+    third = datetime(2026, 12, 28, 12, 5, tzinfo=timezone.utc)
+    assert automatic._enrichment_rotation_start(second) == (
+        automatic._enrichment_rotation_start(first) + 1
+    ) % len(automatic.AUTO_LEAGUES)
+    assert automatic._enrichment_rotation_start(third) == (
+        automatic._enrichment_rotation_start(first) + 2
+    ) % len(automatic.AUTO_LEAGUES)
 
 
 def test_existing_history_retrains_when_verified_sample_count_grows(monkeypatch):
