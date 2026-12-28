@@ -203,6 +203,51 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
                     value = labels["home_score"] + labels["away_score"]
             if _present(value):
                 block[field] = value
+        if block_key in {"14_odds", "15_market_movement"}:
+            quotes = row.get("_odds_quotes") if isinstance(row.get("_odds_quotes"), list) else []
+            opening = [q for q in quotes if isinstance(q, dict) and q.get("source_marks_opening") is True]
+            current = [q for q in quotes if isinstance(q, dict) and q.get("source_marks_opening") is not True]
+            def pick_quote(items, market):
+                return next((q for q in reversed(items) if q.get("market_type") == market), None)
+            open_euro, now_euro = pick_quote(opening, "european_1x2"), pick_quote(current, "european_1x2")
+            open_asian, now_asian = pick_quote(opening, "asian_handicap"), pick_quote(current, "asian_handicap")
+            if block_key == "14_odds":
+                if now_euro:
+                    block["european_1x2_odds"] = now_euro.get("decimal_odds")
+                if now_asian:
+                    block["asian_handicap_odds"] = {
+                        "line": now_asian.get("handicap_line"),
+                        "prices": now_asian.get("decimal_odds"),
+                    }
+                if open_euro or open_asian:
+                    block["opening_odds"] = {
+                        "european_1x2": open_euro.get("decimal_odds") if open_euro else None,
+                        "asian_handicap": {
+                            "line": open_asian.get("handicap_line"),
+                            "prices": open_asian.get("decimal_odds"),
+                        } if open_asian else None,
+                    }
+                bookmakers = sorted({str(q.get("bookmaker")) for q in quotes if q.get("bookmaker")})
+                if bookmakers:
+                    block["bookmaker"] = bookmakers
+            else:
+                if open_asian:
+                    block["opening_line"] = open_asian.get("handicap_line")
+                    block["opening_water"] = open_asian.get("decimal_odds")
+                if now_asian:
+                    block["current_line"] = now_asian.get("handicap_line")
+                    block["current_water"] = now_asian.get("decimal_odds")
+                if open_asian and now_asian:
+                    block["water_movement"] = {
+                        side: round(float(now_asian["decimal_odds"][side]) - float(open_asian["decimal_odds"][side]), 4)
+                        for side in ("home", "away")
+                        if side in now_asian.get("decimal_odds", {}) and side in open_asian.get("decimal_odds", {})
+                    }
+                    try:
+                        old_line, new_line = float(open_asian["handicap_line"]), float(now_asian["handicap_line"])
+                        block["line_direction"] = "home_line_increased" if new_line > old_line else "home_line_decreased" if new_line < old_line else "unchanged"
+                    except (TypeError, ValueError):
+                        pass
         blocks[block_key] = block
     all_feature_fields = [field for key, spec in DATA_BLOCKS.items() if key != "20_data_quality" for field in spec["fields"]]
     present_count = sum(1 for key, block in blocks.items() for field in DATA_BLOCKS[key]["fields"] if _present(block.get(field)))
