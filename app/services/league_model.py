@@ -630,9 +630,12 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         select(HistoricalMatchRecord)
         .where(
             HistoricalMatchRecord.league_key == key,
+            # A league_key alone is not a sufficient adult-competition boundary:
+            # require the exact canonical dataset configured for this senior league.
+            HistoricalMatchRecord.dataset_key == league["dataset"],
             HistoricalMatchRecord.validation_status == "accepted",
-            HistoricalMatchRecord.evidence_status.in_([ "official_confirmed", "user_screenshot_confirmed" ]),
-            HistoricalMatchRecord.match_status.in_([ "closed", "ended", "finished" ]),
+            HistoricalMatchRecord.evidence_status.in_(["official_confirmed", "user_screenshot_confirmed"]),
+            HistoricalMatchRecord.match_status.in_(["closed", "ended", "finished"]),
         )
         .order_by(HistoricalMatchRecord.kickoff_utc.asc(), HistoricalMatchRecord.id.asc())
     ))

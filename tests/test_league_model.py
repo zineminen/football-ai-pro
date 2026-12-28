@@ -346,3 +346,40 @@ def test_simultaneous_fixtures_share_identical_expanded_pre_match_features():
     assert len(rows) == 2
     assert rows[0][0] == rows[1][0]
     db.close()
+
+def test_training_excludes_youth_and_noncanonical_datasets_even_when_league_key_matches():
+    db = make_db()
+    add_history(db)
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    for suffix, dataset_key in [
+        ("u19", "epl_u19"),
+        ("schedule", "sr:season:140756"),
+    ]:
+        db.add(HistoricalMatchRecord(
+            league_key="EPL",
+            dataset_key=dataset_key,
+            provider_match_id=f"noncanonical-{suffix}",
+            kickoff_utc=start + timedelta(days=200 + len(suffix)),
+            home_team_id="team-extra-home",
+            home_team="Extra Home",
+            away_team_id="team-extra-away",
+            away_team="Extra Away",
+            home_score=2,
+            away_score=0,
+            match_status="closed",
+            source="test",
+            evidence_status="official_confirmed",
+            validation_status="accepted",
+            quarantine_reasons=[],
+            record_fingerprint=(suffix * 64)[:64],
+            raw_record={},
+            observed_at=start + timedelta(days=200 + len(suffix)),
+        ))
+    db.commit()
+
+    result = train_league_model(db, "EPL")
+
+    assert result["status"] == "trained"
+    assert result["sample_count"] == 120
+    assert result["metrics"]["expanded_feature_challenger"]["validation_matches"] <= 120
+    db.close()
