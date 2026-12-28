@@ -1,11 +1,16 @@
-"""Hourly collection entry point; no live fetching until licensed adapters exist."""
-from app.providers.sportradar import SportradarClient
-from app.providers.api_football import ApiFootballClient
+"""Deprecated standalone collector entry point.
+
+Scheduled collection is orchestrated by the public-site crawler workflow.
+This module intentionally does not import or call Sportradar or API-Football.
+"""
+
 
 def main():
-    for item in (SportradarClient().status(), ApiFootballClient().status()):
-        print(f"{item.name}: configured={item.configured}; {item.note}")
-    print("Collection not executed: provider adapters are not implemented.")
+    print(
+        "Standalone collector is disabled. Use the registered public-source "
+        "crawler workflow; excluded providers are never called."
+    )
+
 
 if __name__ == "__main__":
     main()
