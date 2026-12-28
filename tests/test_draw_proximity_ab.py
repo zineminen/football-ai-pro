@@ -4,8 +4,32 @@ from scripts.evaluate_draw_proximity_ab import _summarize
 def test_summarize_uses_match_weighted_fold_metrics_and_draw_diagnostics():
     result = {
         "fold_details": [
-            {"validation_matches": 10, "model_accuracy": 0.5, "model_log_loss": 1.0},
-            {"validation_matches": 30, "model_accuracy": 0.6, "model_log_loss": 0.8},
+            {
+                "fold": 1, "validation_matches": 10, "model_accuracy": 0.5, "model_log_loss": 1.0,
+                "validation_class_counts": {"home_win": 4, "draw": 3, "away_win": 3},
+                "predicted_class_counts": {"home_win": 6, "draw": 2, "away_win": 2},
+                "class_recall": {"draw": 0.333333},
+                "nested_draw_calibration": {
+                    "status": "evaluated", "draw_logit_bias": 0.2,
+                    "raw_brier_score": 0.62, "adjusted_brier_score": 0.59,
+                    "raw_log_loss": 1.05, "adjusted_log_loss": 0.98,
+                    "raw_draw_recall": 0.1, "adjusted_draw_recall": 0.2,
+                    "adjusted_draw_picks": 2,
+                },
+            },
+            {
+                "fold": 2, "validation_matches": 30, "model_accuracy": 0.6, "model_log_loss": 0.8,
+                "validation_class_counts": {"home_win": 10, "draw": 10, "away_win": 10},
+                "predicted_class_counts": {"home_win": 15, "draw": 5, "away_win": 10},
+                "class_recall": {"draw": 0.2},
+                "nested_draw_calibration": {
+                    "status": "insufficient_inner_chronological_holdout", "draw_logit_bias": None,
+                    "raw_brier_score": None, "adjusted_brier_score": None,
+                    "raw_log_loss": None, "adjusted_log_loss": None,
+                    "raw_draw_recall": 0.0, "adjusted_draw_recall": None,
+                    "adjusted_draw_picks": None,
+                },
+            },
         ],
         "model_brier_score": 0.61,
         "class_diagnostics": {
@@ -33,6 +57,14 @@ def test_summarize_uses_match_weighted_fold_metrics_and_draw_diagnostics():
     assert summary["nested_draw_calibration_experiment"]["status"] == "evaluated_not_passed"
     assert summary["nested_draw_calibration_experiment"]["adjusted_draw_recall"] == 0.2
     assert len(summary["fold_details"]) == 2
+    first_fold = summary["fold_details"][0]
+    assert first_fold["fold"] == 1
+    assert first_fold["validation_class_counts"]["draw"] == 3
+    assert first_fold["predicted_class_counts"]["draw"] == 2
+    assert first_fold["class_recall"]["draw"] == 0.333333
+    assert first_fold["nested_draw_calibration"]["draw_logit_bias"] == 0.2
+    assert first_fold["nested_draw_calibration"]["adjusted_brier_score"] == 0.59
+    assert summary["fold_details"][1]["nested_draw_calibration"]["status"] == "insufficient_inner_chronological_holdout"
 
 
 def test_summarize_marks_empty_validation_as_unavailable():
