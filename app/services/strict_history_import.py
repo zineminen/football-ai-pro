@@ -131,11 +131,14 @@ async def import_history_page(
     try:
         with SessionLocal() as db:
             catalog = db.get(SportradarSeasonCatalog, key)
+            fetched_at = catalog.fetched_at if catalog is not None else None
+            if fetched_at is not None and fetched_at.tzinfo is None:
+                fetched_at = fetched_at.replace(tzinfo=timezone.utc)
             refresh = (
                 catalog is None
                 or catalog.competition_id is None
-                or catalog.fetched_at is None
-                or catalog.fetched_at < datetime.now(timezone.utc) - CATALOG_TTL
+                or fetched_at is None
+                or fetched_at < datetime.now(timezone.utc) - CATALOG_TTL
             )
             if refresh:
                 competitions = await client.fetch_competitions()
