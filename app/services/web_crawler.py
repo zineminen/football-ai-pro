@@ -440,7 +440,7 @@ def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict
                 future_by_team[side].append({
                     "date": fixture_date, "kickoff": fixture_dt,
                     "time": fixture.get("kickoff_utc") or fixture_date,
-                    "is_target": fixture.get("canonical_match_key") == target_match_key or (
+                    "is_target": (bool(target_match_key) and fixture.get("canonical_match_key") == target_match_key) or (
                         fixture_date == target_date and _identity_team(fixture_home) == _identity_team(teams.get("home"))
                         and _identity_team(fixture_away) == _identity_team(teams.get("away"))
                     ),
@@ -603,8 +603,12 @@ def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict
                 if player is None:
                     break
                 consecutive_appearances += 1
-                if player.get("starter") is True:
-                    consecutive_starts += 1
+                if player.get("starter") is not True:
+                    break
+                consecutive_starts += 1
+            for match_date in team_last10_dates:
+                player = appearance_by_date.get(match_date)
+                if player is None or player.get("starter") is not False:
                     break
                 consecutive_substitute_appearances += 1
             substitute_to_start_count = 0
