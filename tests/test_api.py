@@ -16,10 +16,22 @@ def test_prediction_input_page():
     assert "SPORTRADAR_TEST_TOKEN" not in response.text
     assert "/v1/system/status" in response.text
 
-def test_leagues_has_seven_adult_competitions():
+def test_leagues_has_nine_isolated_adult_competitions():
     response = client.get("/v1/leagues")
     assert response.status_code == 200
-    assert len(response.json()) == 7
+    leagues = response.json()
+    assert len(leagues) == 9
+    assert "PRIMEIRA_LIGA" in leagues
+    assert "EFL_CHAMPIONSHIP" in leagues
+    assert leagues["PRIMEIRA_LIGA"]["dataset"] == "primeira_liga"
+    assert leagues["EFL_CHAMPIONSHIP"]["dataset"] == "efl_championship"
+
+
+def test_expansion_leagues_remain_blocked_until_verified_data_and_model_exist():
+    leagues = client.get("/v1/leagues").json()
+    for key in ("PRIMEIRA_LIGA", "EFL_CHAMPIONSHIP"):
+        assert leagues[key]["provider_collection_enabled"] is False
+        assert leagues[key]["activation_status"] == "blocked_pending_verified_provider_identity_and_history"
 
 def test_prediction_is_not_fabricated():
     match = client.post("/v1/matches", json={"league_key": "EPL", "home_team": "Test Home", "away_team": "Test Away", "is_adult_competition": True})
@@ -355,7 +367,7 @@ def test_retrain_all_status_does_not_count_unvalidated_models_as_quality_ready(m
     response = client.get("/v1/models/retrain-all")
     assert response.status_code == 200
     body = response.json()
-    assert body["multi_market_ready_leagues"] == 7
-    assert body["quality_ready_leagues"] == 6
-    assert body["market_quality_ready_leagues"] == 6
+    assert body["multi_market_ready_leagues"] == 9
+    assert body["quality_ready_leagues"] == 8
+    assert body["market_quality_ready_leagues"] == 8
     assert body["status"] == "partial"
