@@ -1,0 +1,43 @@
+name: draw-proximity-ab-evaluation
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "experiment/draw-proximity-features"
+    paths:
+      - "scripts/evaluate_draw_proximity_ab.py"
+      - ".github/workflows/draw-proximity-ab-evaluation.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  read-only-ab-evaluation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FOOTBALL_AI_PRO_READONLY_DATABASE_URL: ${{ secrets.FOOTBALL_AI_PRO_READONLY_DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Verify read-only database secret is configured
+        run: |
+          if [ -z "$FOOTBALL_AI_PRO_READONLY_DATABASE_URL" ]; then
+            echo "::error::Add FOOTBALL_AI_PRO_READONLY_DATABASE_URL as a repository Actions secret. It must use a dedicated PostgreSQL role with SELECT-only privileges."
+            exit 1
+          fi
+      - name: Run isolated chronological A/B evaluation
+        run: python scripts/evaluate_draw_proximity_ab.py --output /tmp/draw-proximity-ab.json
+      - name: Upload evaluation report
+        uses: actions/upload-artifact@v4
+        with:
+          name: draw-proximity-ab-report
+          path: /tmp/draw-proximity-ab.json
+          if-no-files-found: error
+          retention-days: 14
