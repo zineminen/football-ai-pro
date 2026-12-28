@@ -1034,3 +1034,66 @@ def test_odds_schedule_filter_holds_missing_age_gender_and_unknown_age_out():
         "mens_gender_not_confirmed_for_both_competitors",
     }
     assert result["excluded_events"][0]["reason"] == "youth_age_group"
+
+
+
+def test_backfill_uses_latest_revision_per_event_and_does_not_repeat_old_unchecked_revision(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    import app.providers.sportradar_batch as automatic
+
+    latest_checked_revision = SimpleNamespace(
+        provider_match_id="sr:sport_event:already-checked",
+        home_team_id="sr:competitor:1",
+        away_team_id="sr:competitor:2",
+        home_score=1,
+        away_score=0,
+        raw_record={
+            "half_time_backfill_checked_at": "2026-12-28T00:00:00Z",
+            "team_statistics_backfill_checked_at": "2026-12-28T00:00:00Z",
+            "player_statistics_backfill_checked_at": "2026-12-28T00:00:00Z",
+            "match_context_backfill_checked_at": "2026-12-28T00:00:00Z",
+        },
+    )
+    stale_unchecked_revision = SimpleNamespace(
+        provider_match_id="sr:sport_event:already-checked",
+        home_team_id="sr:competitor:1",
+        away_team_id="sr:competitor:2",
+        home_score=1,
+        away_score=0,
+        raw_record={},
+    )
+    next_event = SimpleNamespace(
+        provider_match_id="sr:sport_event:next",
+        home_team_id="sr:competitor:3",
+        away_team_id="sr:competitor:4",
+        home_score=2,
+        away_score=1,
+        raw_record={},
+    )
+
+    class FakeSession:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def scalars(self, statement):
+            compiled = str(statement)
+            assert "ORDER BY historical_match_records.kickoff_utc DESC" in compiled
+            assert "historical_match_records.id DESC" in compiled
+            return [latest_checked_revision, stale_unchecked_revision, next_event]
+
+    class FakeClient:
+        async def _get_json(self, path):
+            assert path == "sport_events/sr:sport_event:next/summary"
+            return None
+
+    monkeypatch.setattr(automatic, "SessionLocal", lambda: FakeSession())
+
+    async def invoke(league, check_name, fn):
+        assert check_name == "historical_half_time_backfill"
+        return await fn()
+
+    monkeypatch.setattr(automatic, "_invoke", invoke)
+    result = asyncio.run(automatic._backfill_half_time_history("EPL", FakeClient()))
+
+    assert result["status"] == "summary_fetch_failed"
+    assert result["event_id"] == "sr:sport_event:next"
