@@ -13,7 +13,7 @@ permissions:
   actions: write
 concurrency:
   group: football-ai-pro-multimarket-retraining
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   retrain:
     runs-on: ubuntu-latest
