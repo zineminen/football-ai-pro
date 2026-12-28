@@ -796,6 +796,8 @@ def audit_data_blocks(payload: dict[str, Any], blocks: dict[str, dict[str, Any]]
             max_input_date = str(payload.get("derived_max_input_match_date") or "")[:10]
             target_match_date = str(payload.get("match_date") or "")[:10]
             time_valid = bool(as_of_date and max_input_date and target_match_date == as_of_date and max_input_date < as_of_date)
+        if block_key == "19_shot_map" and payload.get("historical_only") and payload.get("match_status") == "finished":
+            time_valid = bool(block.get("shot_location"))
         numeric_issues = []
         def walk_numeric(field_name: str, value: Any):
             if isinstance(value, dict):
