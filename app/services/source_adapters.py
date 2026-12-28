@@ -582,7 +582,7 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
                 "crosses": {"home": num("home_crosses"), "away": num("away_crosses")},
                 "tackles": {"home": num("home_tackles"), "away": num("away_tackles")},
                 "interceptions": {"home": num("home_interceptions"), "away": num("away_interceptions")},
-                "cross_completion_rate": {"home": num("home_crosses_acc"), "away": num("away_crosses_acc")},
+                "crosses_completed": {"home": num("home_crosses_acc"), "away": num("away_crosses_acc")},
                 "xg": {"home": num("home_xg"), "away": num("away_xg")},
                 "xgot": {"home": num("home_xgot"), "away": num("away_xgot")},
                 "xa": {"home": num("home_xa"), "away": num("away_xa")},
@@ -1066,7 +1066,7 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
             absent.append({"player": _sm_name(player_obj) or item.get("player_name"), "reason": _sm_name(item.get("type")) or _sm_name(sideline_obj.get("type")) or _sm_name(sideline_obj.get("category")) or item.get("category"), "status": sideline_obj.get("description") or item.get("description") or item.get("status"), "start_date": item.get("start_date"), "end_date": item.get("end_date")})
         stats_items = _sm_data(fixture.get("statistics"))
         stats_items = stats_items if isinstance(stats_items, list) else []
-        stat_map = {"ball possession": "possession", "possession": "possession", "total shots": "shots", "shots": "shots", "shots on target": "shots_on_target", "passes": "passes", "passes accuracy": "pass_completion_rate", "pass accuracy": "pass_completion_rate", "fouls": "fouls", "corners": "corners", "offsides": "offsides", "yellow cards": "yellow_cards", "red cards": "red_cards", "expected goals": "xg", "xg": "xg", "tackles": "tackles", "interceptions": "interceptions", "blocked shots": "blocked_shots", "saves": "saves", "crosses": "crosses", "crosses accuracy": "cross_completion_rate", "big chances": "big_chances", "shots inside box": "box_shots", "shots inside the box": "box_shots", "touches in opposition box": "box_touches", "expected goals on target": "xgot", "xgot": "xgot", "expected assists": "xa", "xa": "xa"}
+        stat_map = {"ball possession": "possession", "possession": "possession", "total shots": "shots", "shots": "shots", "shots on target": "shots_on_target", "passes": "passes", "passes accuracy": "pass_completion_rate", "pass accuracy": "pass_completion_rate", "fouls": "fouls", "corners": "corners", "offsides": "offsides", "yellow cards": "yellow_cards", "red cards": "red_cards", "expected goals": "xg", "xg": "xg", "tackles": "tackles", "interceptions": "interceptions", "blocked shots": "blocked_shots", "saves": "saves", "crosses": "crosses", "accurate crosses": "crosses_completed", "crosses accuracy": "cross_completion_rate", "big chances": "big_chances", "shots inside box": "box_shots", "shots inside the box": "box_shots", "touches in opposition box": "box_touches", "expected goals on target": "xgot", "xgot": "xgot", "expected assists": "xa", "xa": "xa"}
         team_stats = {}
         for stat in stats_items:
             if not isinstance(stat, dict): continue
