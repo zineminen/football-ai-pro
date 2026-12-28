@@ -893,6 +893,44 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     }
 
 
+def _draw_validation_gate(metrics: dict[str, Any], challenger_enabled: bool) -> dict[str, Any]:
+    """Require meaningful, above-prevalence draw performance before formal forecasts."""
+    expanded = (metrics or {}).get("expanded_feature_challenger") or {}
+    diagnostics = expanded.get("class_diagnostics") or {}
+    selected_name = "challenger" if challenger_enabled else "champion"
+    selected = diagnostics.get(selected_name) or {}
+    actual = selected.get("actual_counts") or {}
+    predicted = selected.get("predicted_counts") or {}
+    actual_draws = int(actual.get("draw", 0) or 0)
+    total_actual = sum(int(value or 0) for value in actual.values())
+    draw_prevalence = actual_draws / total_actual if total_actual else 0.0
+    draw_top_picks = int(selected.get("draw_top_picks", predicted.get("draw", 0)) or 0)
+    recall_value = selected.get("draw_recall", (selected.get("class_recall") or {}).get("draw"))
+    precision_value = selected.get("draw_precision", (selected.get("class_precision") or {}).get("draw"))
+    draw_recall = float(recall_value or 0.0)
+    draw_precision = float(precision_value) if precision_value is not None else None
+    passed = (
+        draw_top_picks >= 10
+        and draw_recall >= 0.05
+        and draw_precision is not None
+        and draw_precision > draw_prevalence
+    )
+    return {
+        "status": "passed" if passed else "blocked",
+        "selected_model": selected_name,
+        "draw_top_picks": draw_top_picks,
+        "draw_recall": draw_recall,
+        "draw_precision": draw_precision,
+        "draw_prevalence": draw_prevalence,
+        "minimum_draw_top_picks": 10,
+        "minimum_draw_recall": 0.05,
+        "reason": None if passed else (
+            "平局类别尚未达到最低滚动回测门槛：需要至少10次平局首选、"
+            "平局召回率不低于5%，且平局精确率高于样本中的平局基准占比。"
+        ),
+    }
+
+
 def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
     key = league_key.upper()
     artifact = db.scalar(select(LeagueModelArtifact).where(LeagueModelArtifact.league_key == key))
@@ -906,6 +944,16 @@ def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
         and len(artifact_data.get("total_goal_weights", [])) == 7
     )
     model_ready = artifact.status == "ready" and model_current
+    status_metrics = artifact.metrics or {}
+    status_challenger_enabled = (
+        artifact_data.get("expanded_feature_challenger", {}).get("production_enabled") is True
+        and status_metrics.get("expanded_feature_challenger", {}).get("production_enabled") is True
+    )
+    draw_validation = _draw_validation_gate(status_metrics, status_challenger_enabled)
+    overall_quality_pass = (
+        status_metrics.get("quality_status") == "validated_better_than_prevalence_baseline"
+        or status_challenger_enabled
+    )
     return {
         "status": artifact.status if model_current else "stale_artifact_requires_retraining",
         "league_key": key,
@@ -914,6 +962,8 @@ def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
         "model_current": model_current,
         "model_ready": model_ready,
         "multi_market_ready": model_ready and multi_market_ready,
+        "draw_validation": draw_validation,
+        "recommendation_eligible": model_ready and overall_quality_pass and draw_validation["status"] == "passed",
         "quality_status": (
             "validated_better_than_prevalence_baseline"
             if model_current
@@ -924,10 +974,11 @@ def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
         ),
         "market_quality": {
             "one_x_two": (
-                "validated_better_than_prevalence_baseline"
-                if artifact_data.get("expanded_feature_challenger", {}).get("production_enabled") is True
-                and (artifact.metrics or {}).get("expanded_feature_challenger", {}).get("production_enabled") is True
-                else (artifact.metrics or {}).get("quality_status", "not_evaluated")
+                "draw_validation_blocked"
+                if draw_validation["status"] != "passed"
+                else "validated_better_than_prevalence_baseline"
+                if overall_quality_pass
+                else status_metrics.get("quality_status", "not_evaluated")
             ),
             "handicap_1x2": ((artifact.metrics or {}).get("goal_margin_validation") or {}).get("quality_status", "not_evaluated"),
             "home_goal_bands": ((artifact.metrics or {}).get("home_goal_validation") or {}).get("quality_status", "not_evaluated"),
@@ -937,13 +988,9 @@ def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
         "modules": {
             "one_x_two": (
                 "trained_quality_pass"
-                if artifact.status == "ready" and (
-                    (artifact.metrics or {}).get("quality_status") == "validated_better_than_prevalence_baseline"
-                    or (
-                        artifact_data.get("expanded_feature_challenger", {}).get("production_enabled") is True
-                        and (artifact.metrics or {}).get("expanded_feature_challenger", {}).get("production_enabled") is True
-                    )
-                )
+                if artifact.status == "ready" and overall_quality_pass and draw_validation["status"] == "passed"
+                else "trained_quality_warning_draw_validation_blocked"
+                if artifact.status == "ready" and draw_validation["status"] != "passed"
                 else "trained_quality_warning" if artifact.status == "ready" else "unavailable"
             ),
             "handicap_1x2": (
@@ -1025,6 +1072,17 @@ def predict_from_league_model(
     )
     if challenger_enabled:
         model_quality = "validated_better_than_prevalence_baseline"
+    draw_validation = _draw_validation_gate(model_metrics, challenger_enabled)
+    if draw_validation["status"] != "passed":
+        return {
+            "status": "blocked",
+            "reason": draw_validation["reason"],
+            "league_key": key,
+            "model_version": artifact_row.model_version,
+            "model_quality": model_quality,
+            "draw_validation": draw_validation,
+            "recommendation_eligible": False,
+        }
     if model_quality != "validated_better_than_prevalence_baseline":
         return {
             "status": "blocked",
