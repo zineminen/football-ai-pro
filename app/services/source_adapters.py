@@ -73,6 +73,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             "EPL": "eng.1", "EFL_CHAMPIONSHIP": "eng.2",
             "LALIGA": "esp.1", "SERIE_A": "ita.1",
             "BUNDESLIGA": "ger.1", "LIGUE_1": "fra.1",
+            "J_LEAGUE": "jpn.1", "A_LEAGUE_MEN": "aus.1",
         }
         if league in espn_slugs:
             feeds.append({
