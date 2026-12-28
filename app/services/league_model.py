@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timezone
+import numpy as np
+
 from typing import Any
 
 from sqlalchemy import select
@@ -473,62 +475,46 @@ def _walk_forward_validation(
 TRAINING_EPOCHS = 350
 
 
+def _fit_softmax(
+    rows: list[tuple[list[float], int]],
+    class_count: int,
+    epochs: int = TRAINING_EPOCHS,
+) -> list[list[float]]:
+    """Vectorized, deterministic batch-gradient fit for faster large-league training."""
+    if not rows:
+        return [[0.0] * FEATURE_COUNT for _ in range(class_count)]
+    features = np.asarray([item[0] for item in rows], dtype=np.float64)
+    labels = np.asarray([item[1] for item in rows], dtype=np.int64)
+    weights = np.zeros((class_count, features.shape[1]), dtype=np.float64)
+    sample_indices = np.arange(len(labels))
+    learning_rate = 0.06
+    regularization = 0.002
+    sample_scale = 1.0 / len(labels)
+    for epoch in range(epochs):
+        logits = features @ weights.T
+        logits -= np.max(logits, axis=1, keepdims=True)
+        np.clip(logits, -60.0, 60.0, out=logits)
+        probabilities = np.exp(logits)
+        probabilities /= np.sum(probabilities, axis=1, keepdims=True)
+        probabilities[sample_indices, labels] -= 1.0
+        gradients = (probabilities.T @ features) * sample_scale
+        gradients[:, 1:] += regularization * weights[:, 1:]
+        rate = learning_rate / (1.0 + epoch / 250.0)
+        weights -= rate * gradients
+    return weights.tolist()
+
+
 def _fit(rows: list[tuple[list[float], int]], epochs: int = TRAINING_EPOCHS) -> list[list[float]]:
-    feature_count = len(rows[0][0]) if rows else FEATURE_COUNT
-    weights = [[0.0] * feature_count for _ in range(3)]
-    if not rows:
-        return weights
-    learning_rate = 0.06
-    regularization = 0.002
-    for epoch in range(epochs):
-        gradients = [[0.0] * feature_count for _ in range(3)]
-        for features, label in rows:
-            probabilities = _softmax([sum(w * x for w, x in zip(class_weights, features)) for class_weights in weights])
-            for class_index in range(3):
-                error = probabilities[class_index] - (1.0 if class_index == label else 0.0)
-                for j, value in enumerate(features):
-                    gradients[class_index][j] += error * value
-        rate = learning_rate / (1.0 + epoch / 250.0)
-        scale = 1.0 / len(rows)
-        for class_index in range(3):
-            for j in range(feature_count):
-                gradient = gradients[class_index][j] * scale
-                if j:
-                    gradient += regularization * weights[class_index][j]
-                weights[class_index][j] -= rate * gradient
-    return weights
+    return _fit_softmax(rows, 3, epochs)
 
 
-
-def _fit_multiclass(rows: list[tuple[list[float], int]], class_count: int, epochs: int = TRAINING_EPOCHS) -> list[list[float]]:
+def _fit_multiclass(
+    rows: list[tuple[list[float], int]],
+    class_count: int,
+    epochs: int = TRAINING_EPOCHS,
+) -> list[list[float]]:
     """Fit a league-local softmax classifier for an arbitrary discrete target."""
-    feature_count = len(rows[0][0]) if rows else FEATURE_COUNT
-    weights = [[0.0] * feature_count for _ in range(class_count)]
-    if not rows:
-        return weights
-    learning_rate = 0.06
-    regularization = 0.002
-    for epoch in range(epochs):
-        gradients = [[0.0] * feature_count for _ in range(class_count)]
-        for features, label in rows:
-            probabilities = _softmax([
-                sum(w * x for w, x in zip(class_weights, features))
-                for class_weights in weights
-            ])
-            for class_index in range(class_count):
-                error = probabilities[class_index] - (1.0 if class_index == label else 0.0)
-                for j, value in enumerate(features):
-                    gradients[class_index][j] += error * value
-        rate = learning_rate / (1.0 + epoch / 250.0)
-        scale = 1.0 / len(rows)
-        for class_index in range(class_count):
-            for j in range(feature_count):
-                gradient = gradients[class_index][j] * scale
-                if j:
-                    gradient += regularization * weights[class_index][j]
-                weights[class_index][j] -= rate * gradient
-    return weights
-
+    return _fit_softmax(rows, class_count, epochs)
 
 def _goal_margin_class(home_score: int, away_score: int) -> int:
     margin = home_score - away_score
