@@ -398,6 +398,9 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
         if league_key and source_config.get("competition_scope") == "adult_men_first_team":
             row["competition"] = LEAGUES[league_key]["name"]
             row["is_adult_competition"] = True
+            row["competition_category"] = "adult_men_first_team"
+        if source_config.get("timezone"):
+            row["timezone"] = source_config["timezone"]
         score = record.get("score") if isinstance(record.get("score"), dict) else {}
         ft = score.get("ft") if isinstance(score, dict) else None
         home_score = record.get("ft_home") if record.get("ft_home") is not None else record.get(source_config.get("full_time_home_field", ""))
