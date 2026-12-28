@@ -161,8 +161,8 @@ def _row_identity_conflicts(rows: list[HistoricalMatchRecord]) -> dict[str, list
     for side in ("home", "away"):
         ids = sorted({str(getattr(row, f"{side}_team_id")) for row in rows if getattr(row, f"{side}_team_id")})
         names = {_normalize_team(getattr(row, f"{side}_team")) for row in rows if getattr(row, f"{side}_team")}
-        if len(ids) > 1 or (not ids and len(names) > 1):
-            conflicts[f"{side}_team"] = ids or sorted(names)
+        if len(names) > 1 or (not names and len(ids) > 1):
+            conflicts[f"{side}_team"] = sorted(names) or ids
     return conflicts
 
 
@@ -295,6 +295,7 @@ def _merge_existing_record(
         "home_team": record.get("home_team"),
         "away_team_id": record.get("away_team_id"),
         "away_team": record.get("away_team"),
+        "match_status": record.get("match_status"),
     }
     for field, value in incoming_values.items():
         current = getattr(existing, field)
@@ -303,6 +304,14 @@ def _merge_existing_record(
                 mismatch = _date_key(current) != _date_key(value)
             elif field in {"home_team", "away_team"}:
                 mismatch = _normalize_team(current) != _normalize_team(value)
+            elif field in {"home_team_id", "away_team_id"}:
+                side = "home" if field.startswith("home") else "away"
+                current_name = record.get(f"{side}_team")
+                existing_name = getattr(existing, f"{side}_team")
+                mismatch = (
+                    current != value
+                    and _normalize_team(existing_name) != _normalize_team(current_name)
+                )
             else:
                 mismatch = current != value
             if mismatch:
@@ -311,13 +320,21 @@ def _merge_existing_record(
             setattr(existing, field, value)
     if conflicts:
         existing.validation_status = "quarantined"
-        existing.quarantine_reasons = sorted(set(existing.quarantine_reasons or []) | {"duplicate_identity_conflict"})
+        existing.quarantine_reasons = sorted(
+            set(existing.quarantine_reasons or [])
+            | set(result.get("reasons") or [])
+            | {"duplicate_identity_conflict"}
+        )
         existing.raw_record["duplicate_identity_conflicts"] = conflicts
     elif existing.validation_status != "accepted" and result.get("status") == "accepted":
         existing.validation_status = "accepted"
         existing.quarantine_reasons = []
     if record.get("dataset_key") and not existing.dataset_key:
         existing.dataset_key = record.get("dataset_key")
+    if record.get("match_status") == "closed":
+        existing.match_status = "closed"
+    elif not existing.match_status and record.get("match_status"):
+        existing.match_status = record.get("match_status")
     incoming_evidence = record.get("evidence_status") or "unverified"
     if _EVIDENCE_RANK.get(incoming_evidence, 0) > _EVIDENCE_RANK.get(existing.evidence_status, 0):
         existing.evidence_status = incoming_evidence

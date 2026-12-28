@@ -109,3 +109,22 @@ def test_schedule_refresh_timestamp_does_not_create_duplicate_history_rows():
     assert persist_historical_import(db, [refreshed]) == {"inserted": 0, "already_present": 1}
     assert db.scalar(select(func.count()).select_from(HistoricalMatchRecord)) == 1
     db.close()
+
+
+def test_missing_provider_id_uses_canonical_match_identity():
+    db = make_session()
+    first = make_result()
+    first["record"]["provider_match_id"] = None
+    first["record"]["home_team_id"] = None
+    first["record"]["away_team_id"] = None
+    second = make_result()
+    second["record"]["provider_match_id"] = None
+    second["record"]["home_team_id"] = None
+    second["record"]["away_team_id"] = None
+    second["record"]["source"] = "second_public_source"
+    assert persist_historical_import(db, [first]) == {"inserted": 1, "already_present": 0}
+    assert persist_historical_import(db, [second]) == {"inserted": 0, "already_present": 1}
+    row = db.scalar(select(HistoricalMatchRecord))
+    assert row.provider_match_id == "epl:2026-12-20:homefc:awayfc"
+    assert db.scalar(select(func.count()).select_from(HistoricalMatchRecord)) == 1
+    db.close()
