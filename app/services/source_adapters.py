@@ -98,37 +98,38 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "data_categories": ["17_postmatch_player_stats"],
                 "provided_fields": {"17_postmatch_player_stats": ["minutes", "goals", "assists", "shots", "saves"]},
             })
-            feeds.append({
-                "name": "open-matchday-odds-fixtures", "provider": "open-matchday",
-                "refresh_interval_minutes": 5, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_fixtures_2627.csv",
-                "format": "csv", "record_kind": "odds_fixture_index", "timezone": tz,
-                "competition_scope": "adult_men_first_team", "pre_match_only": True,
-                "data_categories": ["15_market_movement"],
-                "provided_fields": {"15_market_movement": ["line_change_timestamp"]},
-            })
-            feeds.append({
-                "name": "open-matchday-odds-1x2", "provider": "open-matchday",
-                "refresh_interval_minutes": 5, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_1x2_2627.csv",
-                "format": "csv", "record_kind": "odds_1x2", "timezone": tz,
-                "competition_scope": "adult_men_first_team", "pre_match_only": True,
-                "data_categories": ["14_odds", "15_market_movement"],
-                "provided_fields": {
-                    "14_odds": ["european_1x2_odds", "opening_odds", "bookmaker", "multi_bookmaker_average"],
-                    "15_market_movement": ["bookmaker_disagreement", "odds_volatility"],
-                },
-            })
-            feeds.append({
-                "name": "open-matchday-odds-markets", "provider": "open-matchday",
-                "refresh_interval_minutes": 5, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_markets_2627.csv",
-                "format": "csv", "record_kind": "odds_markets", "timezone": tz,
-                "competition_scope": "adult_men_first_team", "pre_match_only": True,
-                "data_categories": ["14_odds", "15_market_movement"],
-                "provided_fields": {
-                    "14_odds": ["asian_handicap_odds", "over_under_odds", "opening_odds", "bookmaker"],
-                    "15_market_movement": ["opening_line", "current_line", "opening_water", "current_water", "water_movement", "bookmaker_disagreement", "odds_volatility"],
-                },
-            })
-        if json_file:
+            if league in {"EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A", "LIGUE_1"}:
+                feeds.append({
+                    "name": "open-matchday-odds-fixtures", "provider": "open-matchday",
+                    "refresh_interval_minutes": 5, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_fixtures_2627.csv",
+                    "format": "csv", "record_kind": "odds_fixture_index", "timezone": tz,
+                    "competition_scope": "adult_men_first_team", "pre_match_only": True,
+                    "data_categories": ["15_market_movement"],
+                    "provided_fields": {"15_market_movement": ["line_change_timestamp"]},
+                })
+                feeds.append({
+                    "name": "open-matchday-odds-1x2", "provider": "open-matchday",
+                    "refresh_interval_minutes": 5, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_1x2_2627.csv",
+                    "format": "csv", "record_kind": "odds_1x2", "timezone": tz,
+                    "competition_scope": "adult_men_first_team", "pre_match_only": True,
+                    "data_categories": ["14_odds", "15_market_movement"],
+                    "provided_fields": {
+                        "14_odds": ["european_1x2_odds", "opening_odds", "bookmaker", "multi_bookmaker_average"],
+                        "15_market_movement": ["bookmaker_disagreement", "odds_volatility"],
+                    },
+                })
+                feeds.append({
+                    "name": "open-matchday-odds-markets", "provider": "open-matchday",
+                    "refresh_interval_minutes": 5, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_markets_2627.csv",
+                    "format": "csv", "record_kind": "odds_markets", "timezone": tz,
+                    "competition_scope": "adult_men_first_team", "pre_match_only": True,
+                    "data_categories": ["14_odds", "15_market_movement"],
+                    "provided_fields": {
+                        "14_odds": ["asian_handicap_odds", "over_under_odds", "opening_odds", "bookmaker"],
+                        "15_market_movement": ["opening_line", "current_line", "opening_water", "current_water", "water_movement", "bookmaker_disagreement", "odds_volatility"],
+                    },
+                })
+            if json_file:
             feeds.append({
                 "name": "openfootball",
                 "provider": "openfootball",
