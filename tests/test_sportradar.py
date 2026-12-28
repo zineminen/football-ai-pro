@@ -126,6 +126,7 @@ def test_season_schedule_preserves_official_final_scores():
                     },
                     "sport_event_status": {
                         "status": "closed", "home_score": 2, "away_score": 1,
+                        "period_scores": [{"number": 1, "home_score": 1, "away_score": 0}],
                     },
                 }],
             },
@@ -144,6 +145,7 @@ def test_season_schedule_preserves_official_final_scores():
     assert match["away_score"] == 1
     assert match["competition_id"] == "sr:competition:17"
     assert match["competition_gender"] == "men"
+    assert match["period_scores"] == [{"number": 1, "home_score": 1, "away_score": 0}]
 
 
 def test_fetch_match_data_reads_summary_and_lineups_without_claiming_full_readiness():
