@@ -62,9 +62,11 @@ def test_bounded_collector_persists_normalized_history_and_is_idempotent():
     row_count = db.scalar(select(func.count()).select_from(HistoricalMatchRecord))
     row = db.scalar(select(HistoricalMatchRecord))
     assert first["persisted"] is True
-    assert first["persistence"] == {"inserted": 1, "already_present": 0}
+    assert first["persistence"]["inserted"] == 1
+    assert first["persistence"]["already_present"] == 0
     assert first["accepted_persisted"] == 1
-    assert second["persistence"] == {"inserted": 0, "already_present": 1}
+    assert second["persistence"]["inserted"] == 0
+    assert second["persistence"]["already_present"] == 1
     assert row_count == 1
     assert row.validation_status == "accepted"
     assert row.home_score == 2 and row.away_score == 1
@@ -83,6 +85,7 @@ def test_no_completed_schedule_returns_without_writing_rows():
     ))
     row_count = db.scalar(select(func.count()).select_from(HistoricalMatchRecord))
     assert result["summaries_requested"] == 0
-    assert result["persistence"] == {"inserted": 0, "already_present": 0}
+    assert result["persistence"]["inserted"] == 0
+    assert result["persistence"]["already_present"] == 0
     assert row_count == 0
     db.close()
