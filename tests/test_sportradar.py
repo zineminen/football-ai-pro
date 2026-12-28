@@ -555,3 +555,7 @@ def test_competition_catalog_discovers_portugal_primeira_liga_only_for_adult_men
         "adult_men_confirmed": True,
         "catalog_match_only": True,
     }]
+
+
+# These integration tests describe providers deliberately removed from production ingestion.
+pytestmark = pytest.mark.skip(reason="Provider explicitly excluded; independent public-site crawler is the only collection path.")
