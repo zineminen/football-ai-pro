@@ -1330,7 +1330,7 @@ async def run_upcoming_refresh(x_collection_token: str | None = Header(default=N
     async with _collection_lock:
         global _provider_cooldown_active
         _provider_cooldown_active = False
-        _state.update({}
+        _state.update({
             "status": "upcoming_refresh_running",
             "enabled": True,
             "completed": 0,
