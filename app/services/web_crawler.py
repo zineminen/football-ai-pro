@@ -172,6 +172,7 @@ async def collect_public_data(
 ):
     """Fetch only configured public CSV sources and quarantine every parsed row."""
     _authorize(x_collection_token)
+    raise HTTPException(status_code=410, detail={"status": "legacy_single_source_crawler_disabled", "use": "/v1/crawler/collect-registered/{league_key}"})
     key = league_key.upper()
     if key not in CRAWLER_LEAGUES:
         raise HTTPException(status_code=403, detail={"status": "league_not_enabled_for_collection"})
