@@ -69,6 +69,9 @@ COLLECTION_INTERVAL_SECONDS = 300
 
 
 async def _registered_collection_loop():
+    # Let Render complete HTTP port detection before the first batch collection.
+    await asyncio.sleep(45)
+    logger.info("public crawler background loop started")
     while True:
         if not settings.fap_collection_token:
             logger.error("public crawler not started: FAP_COLLECTION_TOKEN is not configured")
