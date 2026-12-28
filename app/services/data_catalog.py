@@ -33,7 +33,7 @@ DATA_BLOCKS: dict[str, dict[str, Any]] = {
     "07_team_technical_trends": {"name": "赛前球队技术趋势", "phase": "pre", "fields": [
         "rolling_possession", "shots", "shots_on_target", "pass_completion_rate",
         "tackles", "interceptions", "fouls", "corners", "blocked_shots", "saves",
-        "crosses", "cross_completion_rate", "offsides", "yellow_cards", "red_cards",
+        "crosses", "crosses_completed", "cross_completion_rate", "offsides", "yellow_cards", "red_cards",
         "xg", "xga", "xgot", "xa", "big_chances", "box_shots", "box_touches", "transition_efficiency"]},
     "08_player_form": {"name": "赛前球员状态", "phase": "pre", "fields": [
         "player_last5_appearances", "player_last10_appearances", "starts", "minutes",
