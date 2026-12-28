@@ -20,6 +20,13 @@ FEATURE_ORDER = [
     "home_vs_away_points_difference",
     "home_vs_away_goal_difference",
     "rest_days_difference",
+    "absolute_elo_gap",
+    "absolute_recent_points_gap",
+    "absolute_recent_goal_difference_gap",
+    "home_recent_draw_rate",
+    "away_recent_draw_rate",
+    "combined_recent_goals_for",
+    "combined_recent_goals_against",
 ]
 
 
@@ -32,7 +39,7 @@ def _utc(value: datetime | None) -> datetime | None:
 
 
 def _avg(rows: list[dict[str, Any]], field: str) -> float:
-    return sum(float(row[field]) for row in rows) / len(rows) if rows else 0.0
+    return sum(float(row.get(field, 0.0)) for row in rows) / len(rows) if rows else 0.0
 
 
 def _team_features(
@@ -54,6 +61,8 @@ def _team_features(
     home_gd, away_gd = _avg(home_recent, "goal_difference"), _avg(away_recent, "goal_difference")
     home_gf, away_gf = _avg(home_recent, "goals_for"), _avg(away_recent, "goals_for")
     home_ga, away_ga = _avg(home_recent, "goals_against"), _avg(away_recent, "goals_against")
+    home_draw_rate = _avg(home_recent, "is_draw")
+    away_draw_rate = _avg(away_recent, "is_draw")
 
     home_venue_points = _avg(home_at_home, "points")
     away_venue_points = _avg(away_away, "points")
@@ -79,6 +88,13 @@ def _team_features(
         (home_venue_points - away_venue_points) / 3.0,
         (home_venue_gd - away_venue_gd) / 3.0,
         rest_difference,
+        abs(home_rating - away_rating) / 400.0,
+        abs(home_points - away_points) / 3.0,
+        abs(home_gd - away_gd) / 3.0,
+        home_draw_rate,
+        away_draw_rate,
+        (home_gf + away_gf) / 4.0,
+        (home_ga + away_ga) / 4.0,
     ]
 
 
@@ -134,11 +150,13 @@ def build_challenger_rows(records: list[Any]) -> tuple[list[tuple[list[float], i
                 "kickoff": kickoff_text, "venue": "home", "points": home_points,
                 "goals_for": home_score, "goals_against": away_score,
                 "goal_difference": home_score - away_score,
+                "is_draw": 1.0 if label == 1 else 0.0,
             })
             histories.setdefault(away_id, []).append({
                 "kickoff": kickoff_text, "venue": "away", "points": away_points,
                 "goals_for": away_score, "goals_against": home_score,
                 "goal_difference": away_score - home_score,
+                "is_draw": 1.0 if label == 1 else 0.0,
             })
 
     state = {
