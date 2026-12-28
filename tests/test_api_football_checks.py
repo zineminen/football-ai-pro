@@ -14,7 +14,7 @@ def test_api_football_coverage_check_requires_key(monkeypatch):
             return ProviderStatus("api_football", False, "not configured")
 
     monkeypatch.setattr(checks, "ApiFootballClient", FakeClient)
-    monkeypatch.setattr(checks.settings, "sportradar_test_token", "collection-test-token")
+    monkeypatch.setattr(checks.settings, "fap_collection_token", "collection-test-token")
     response = client.post("/v1/providers/api-football/coverage-check", headers={"X-Collection-Token": "collection-test-token"})
     assert response.status_code == 503
     assert response.json()["detail"]["status"] == "not_configured"
@@ -40,7 +40,7 @@ def test_api_football_coverage_check_uses_one_exact_probe(monkeypatch):
             }
 
     monkeypatch.setattr(checks, "ApiFootballClient", FakeClient)
-    monkeypatch.setattr(checks.settings, "sportradar_test_token", "collection-test-token")
+    monkeypatch.setattr(checks.settings, "fap_collection_token", "collection-test-token")
     monkeypatch.setattr(checks, "_last_check_at", -1_000_000.0)
     response = client.post("/v1/providers/api-football/coverage-check", headers={"X-Collection-Token": "collection-test-token"})
     assert response.status_code == 200
@@ -68,7 +68,7 @@ def test_api_football_coverage_check_sanitizes_auth_failure(monkeypatch):
             })
 
     monkeypatch.setattr(checks, "ApiFootballClient", FakeClient)
-    monkeypatch.setattr(checks.settings, "sportradar_test_token", "collection-test-token")
+    monkeypatch.setattr(checks.settings, "fap_collection_token", "collection-test-token")
     monkeypatch.setattr(checks, "_last_check_at", -1_000_000.0)
     response = client.post("/v1/providers/api-football/coverage-check", headers={"X-Collection-Token": "collection-test-token"})
     assert response.status_code == 502
@@ -99,7 +99,7 @@ def test_api_football_plan_restriction_is_not_reported_as_upstream_failure(monke
             )
 
     monkeypatch.setattr(checks, "ApiFootballClient", FakeClient)
-    monkeypatch.setattr(checks.settings, "sportradar_test_token", "collection-test-token")
+    monkeypatch.setattr(checks.settings, "fap_collection_token", "collection-test-token")
     monkeypatch.setattr(checks, "_last_check_at", -1_000_000.0)
     response = client.post(
         "/v1/providers/api-football/coverage-check",
@@ -132,7 +132,7 @@ def test_primeira_liga_coverage_check_uses_portuguese_2024_probe(monkeypatch):
             }
 
     monkeypatch.setattr(checks, "ApiFootballClient", FakeClient)
-    monkeypatch.setattr(checks.settings, "sportradar_test_token", "collection-test-token")
+    monkeypatch.setattr(checks.settings, "fap_collection_token", "collection-test-token")
     monkeypatch.setattr(checks, "_last_primeira_check_at", -1_000_000.0)
     response = client.post(
         "/v1/providers/api-football/primeira-liga-coverage-check",
@@ -151,7 +151,7 @@ def test_primeira_liga_coverage_check_uses_portuguese_2024_probe(monkeypatch):
 def test_primeira_liga_coverage_check_requires_collection_token(monkeypatch):
     import app.services.api_football_checks as checks
 
-    monkeypatch.setattr(checks.settings, "sportradar_test_token", "collection-test-token")
+    monkeypatch.setattr(checks.settings, "fap_collection_token", "collection-test-token")
     response = client.post("/v1/providers/api-football/primeira-liga-coverage-check")
     assert response.status_code == 401
 
@@ -185,7 +185,7 @@ def test_primeira_liga_fixtures_audit_reports_counts_without_persisting(monkeypa
             }
 
     monkeypatch.setattr(checks, "ApiFootballClient", FakeClient)
-    monkeypatch.setattr(checks.settings, "sportradar_test_token", "collection-test-token")
+    monkeypatch.setattr(checks.settings, "fap_collection_token", "collection-test-token")
     monkeypatch.setattr(checks, "_last_primeira_fixtures_check_at", -1_000_000.0)
     response = client.post(
         "/v1/providers/api-football/primeira-liga-fixtures-check",
