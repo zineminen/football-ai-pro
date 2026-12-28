@@ -12,6 +12,7 @@ import ipaddress
 import socket
 import re
 import secrets
+import unicodedata
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from typing import Any
@@ -44,7 +45,8 @@ LEAGUE_TIMEZONES = {
     "EPL": "Europe/London", "EFL_CHAMPIONSHIP": "Europe/London",
     "LALIGA": "Europe/Madrid", "SERIE_A": "Europe/Rome",
     "BUNDESLIGA": "Europe/Berlin", "LIGUE_1": "Europe/Paris",
-    "PRIMEIRA_LIGA": "Europe/Lisbon",
+    "PRIMEIRA_LIGA": "Europe/Lisbon", "J_LEAGUE": "Asia/Tokyo",
+    "A_LEAGUE_MEN": "Australia/Sydney",
 }
 FOOTBALL_DATA_CODES = {
     "EPL": "E0", "EFL_CHAMPIONSHIP": "E1", "LALIGA": "SP",
@@ -58,6 +60,7 @@ class CrawlerRecord(Base):
     source_name: Mapped[str] = mapped_column(String(80))
     source_url: Mapped[str] = mapped_column(Text)
     source_record_id: Mapped[str] = mapped_column(String(200), index=True)
+    canonical_match_key: Mapped[str | None] = mapped_column(String(320), index=True, nullable=True)
     status: Mapped[str] = mapped_column(String(24), default="quarantined", index=True)
     quality_score: Mapped[int] = mapped_column(Integer, default=0)
     reasons: Mapped[list] = mapped_column(JSON, default=list)
@@ -90,6 +93,52 @@ def _safe_url(url: str) -> bool:
         )
     except (OSError, ValueError):
         return False
+
+def _identity_team(value: Any) -> str:
+    text = unicodedata.normalize('NFKD', str(value or '')).encode('ascii', 'ignore').decode('ascii')
+    text = re.sub(r'\\b(fc|cf|afc|sc|club)\\b', ' ', text, flags=re.I)
+    return re.sub(r'[^a-z0-9]+', '', text.casefold())
+
+
+def canonical_match_key(league_key: str, row: dict[str, Any]) -> str | None:
+    """Stable identity shared across sources; excludes provider-specific IDs."""
+    home, away = _identity_team(row.get('home_team')), _identity_team(row.get('away_team'))
+    kickoff, match_date = row.get('kickoff_utc'), row.get('match_date')
+    if kickoff:
+        try:
+            dt = datetime.fromisoformat(str(kickoff).replace('Z', '+00:00'))
+            match_date = dt.astimezone(ZoneInfo(LEAGUE_TIMEZONES.get(league_key, 'UTC'))).date().isoformat()
+        except (ValueError, TypeError):
+            return None
+    if not (home and away and match_date):
+        return None
+    return f'{league_key}:{str(match_date)[:10]}:{home}:{away}'
+
+
+def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any], source_name: str,
+                              source_url: str, source_record_id: str) -> dict[str, Any]:
+    """Fill missing values only; preserve disagreements with source attribution."""
+    merged = dict(existing)
+    observations = list(merged.get('_source_observations') or [])
+    conflicts = list(merged.get('_field_conflicts') or [])
+    observed_at = datetime.now(timezone.utc).isoformat()
+    observations.append({'source': source_name, 'source_url': source_url,
+                         'source_record_id': source_record_id, 'observed_at': observed_at})
+    protected = {'_source_observations', '_field_conflicts'}
+    for field, value in incoming.items():
+        if field in protected or value in (None, '', [], {}):
+            continue
+        current = merged.get(field)
+        if current in (None, '', [], {}):
+            merged[field] = value
+        elif current != value:
+            conflicts.append({'field': field, 'existing_value': current,
+                              'incoming_value': value, 'incoming_source': source_name,
+                              'incoming_source_url': source_url, 'observed_at': observed_at})
+    merged['_source_observations'] = observations
+    if conflicts:
+        merged['_field_conflicts'] = conflicts
+    return merged
 
 def validate_record(league_key: str, row: dict[str, Any], source_url: str, source_name: str) -> tuple[int, list[str]]:
     reasons: list[str] = []
@@ -367,31 +416,43 @@ async def collect_registered_sources(
                 inserted = 0
                 identity_rejected = 0
                 with SessionLocal() as db:
-                    candidate_ids = {
-                        str(row.get("source_record_id")) for row in rows
-                        if isinstance(row, dict) and row.get("source_record_id")
-                    }
-                    existing_ids = set()
-                    if candidate_ids:
-                        existing_ids = set(db.scalars(select(CrawlerRecord.source_record_id).where(
-                            CrawlerRecord.league_key == key,
-                            CrawlerRecord.source_name == name,
-                            CrawlerRecord.source_record_id.in_(candidate_ids),
-                        )).all())
-                    seen_ids = set(existing_ids)
-                    for index, row in enumerate(rows):
+                    # Backfill canonical identities for prior crawler rows once per league.
+                    legacy_rows = list(db.scalars(select(CrawlerRecord).where(
+                        CrawlerRecord.league_key == key, CrawlerRecord.canonical_match_key.is_(None)
+                    )))
+                    for legacy in legacy_rows:
+                        legacy_key = canonical_match_key(key, legacy.payload or {})
+                        if legacy_key:
+                            legacy.canonical_match_key = legacy_key
+                    for row in rows:
                         row.setdefault("competition", key)
                         if not row.get("source_record_id"):
                             identity_rejected += 1
                             continue
                         record_id = str(row["source_record_id"])
-                        if record_id in seen_ids:
+                        match_key = canonical_match_key(key, row)
+                        if not match_key:
+                            identity_rejected += 1
                             continue
-                        seen_ids.add(record_id)
+                        existing = db.scalar(select(CrawlerRecord).where(
+                            CrawlerRecord.league_key == key,
+                            CrawlerRecord.canonical_match_key == match_key,
+                        ).order_by(CrawlerRecord.id.asc()).limit(1))
+                        if existing:
+                            existing.payload = _merge_source_observation(
+                                existing.payload or {}, row, name, url, record_id)
+                            score, reasons = validate_record(key, existing.payload, existing.source_url, existing.source_name)
+                            existing.quality_score, existing.reasons = score, reasons
+                            existing.status = "quarantined" if not reasons else "rejected"
+                            continue
+                        row["_source_observations"] = [{
+                            "source": name, "source_url": url, "source_record_id": record_id,
+                            "observed_at": datetime.now(timezone.utc).isoformat(),
+                        }]
                         score, reasons = validate_record(key, row, url, name)
                         db.add(CrawlerRecord(
                             league_key=key, source_name=name, source_url=url,
-                            source_record_id=str(row["source_record_id"]),
+                            source_record_id=record_id, canonical_match_key=match_key,
                             status="quarantined" if not reasons else "rejected",
                             quality_score=score, reasons=reasons, payload=row,
                         ))
