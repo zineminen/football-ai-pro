@@ -870,7 +870,7 @@ def _parse_understat_match_records(records: list[dict[str, Any]], source_config:
         away = away_obj.get("title") or away_team_obj.get("title")
         match_datetime = str(meta.get("datetime") or meta.get("date") or "")
         match_date = match_datetime[:10]
-        is_result = meta.get("isResult") is True or str(meta.get("isResult") or "").lower() == "true"
+        is_result = meta.get("isResult") is True or str(meta.get("isResult") or "").lower() in {"true", "1"}
         if not match_id or not home or not away or not match_date or not is_result:
             continue
         goals = meta.get("goals") if isinstance(meta.get("goals"), dict) else {}
