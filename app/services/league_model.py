@@ -613,7 +613,7 @@ def _build_rows(records: list[HistoricalMatchRecord]) -> tuple[list[tuple[list[f
         # duplicate/simultaneous team records cannot become row-order dependent.
         rating_deltas: dict[str, float] = {}
         form_updates: list[tuple[str, int, int, str, int, int]] = []
-        for home_id, away_id, label, home_score, away_score in updates:
+        for home_id, away_id, label, home_score, away_score in sorted(updates):
             home_rating = ratings.get(home_id, 1500.0)
             away_rating = ratings.get(away_id, 1500.0)
             expected_home = _sigmoid_expected(home_rating + 55.0 - away_rating)
