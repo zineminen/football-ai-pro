@@ -355,15 +355,17 @@ async def collect_registered_sources(
                 result["rows_seen"] = len(rows)
                 total_seen += len(rows)
                 inserted = 0
+                identity_rejected = 0
                 with SessionLocal() as db:
                     for index, row in enumerate(rows):
-                        # A provider must explicitly map and confirm adult men's competition.
-                        # Never synthesize unstable IDs or assert adult status. The provider mapping
-                        # must supply a stable source_record_id and explicit adult-men evidence.
                         row.setdefault("competition", key)
+                        if not row.get("source_record_id"):
+                            identity_rejected += 1
+                            continue
                         score, reasons = validate_record(key, row, url, name)
                         duplicate = db.scalar(select(CrawlerRecord).where(
                             CrawlerRecord.league_key == key,
+                            CrawlerRecord.source_name == name,
                             CrawlerRecord.source_record_id == row["source_record_id"],
                         ))
                         if duplicate:
@@ -379,7 +381,8 @@ async def collect_registered_sources(
                         db.rollback()
                     else:
                         db.commit()
-                result.update({"status": "parsed", "stored": inserted, "dry_run": dry_run})
+                result.update({"status": "parsed", "stored": inserted,
+                               "identity_rejected": identity_rejected, "dry_run": dry_run})
                 total_stored += inserted
             except (httpx.HTTPError, UnicodeError, ValueError, TypeError) as exc:
                 result["reason"] = type(exc).__name__
