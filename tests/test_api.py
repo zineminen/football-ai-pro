@@ -41,6 +41,20 @@ def test_prediction_is_not_fabricated():
     assert "blocked" in str(response.json()).lower()
 
 
+def test_new_league_predictions_are_blocked_without_verified_model_artifacts():
+    for league_key in ("PRIMEIRA_LIGA", "EFL_CHAMPIONSHIP"):
+        match = client.post("/v1/matches", json={
+            "league_key": league_key,
+            "home_team": "Test Home",
+            "away_team": "Test Away",
+            "is_adult_competition": True,
+        })
+        assert match.status_code == 200
+        response = client.post("/v1/predictions", json={"match_id": match.json()["id"]})
+        assert response.status_code == 503
+        assert "blocked" in str(response.json()).lower()
+
+
 def test_sportradar_connection_check_requires_server_side_key(monkeypatch):
     import app.main as main
 
