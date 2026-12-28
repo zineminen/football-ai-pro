@@ -8,6 +8,8 @@ from __future__ import annotations
 import csv
 import io
 import json
+import ipaddress
+import socket
 import re
 import secrets
 from datetime import datetime, timezone
@@ -27,33 +29,17 @@ from app.models import utcnow
 
 router = APIRouter()
 
-# Twenty data domains matching the supplied specification image.
-DATA_MODULES = {
-    "01_match_base": ["match_id", "competition", "season", "round", "stage", "group", "match_status", "kickoff_utc", "timezone"],
-    "02_teams": ["home_team_id", "away_team_id", "home_team", "away_team", "country"],
-    "03_venue": ["venue", "city", "country", "capacity", "home_ground", "neutral_venue", "surface", "venue_type"],
-    "04_referee": ["referee_id", "referee", "country", "appointments", "yellow_cards", "red_cards", "penalties", "fouls"],
-    "05_result_labels": ["home_score", "away_score", "half_home_score", "half_away_score", "total_goals", "goal_difference", "btts", "over_under_labels"],
-    "06_team_prematch_state": ["home_last5", "home_last10", "away_last5", "away_last10", "points", "home_points", "away_points", "home_goals_for", "home_goals_against", "away_goals_for", "away_goals_against"],
-    "07_team_technical_trends": ["rolling_shots", "shots_on_target", "conversion_rate", "possession", "tackles", "interceptions", "xg", "xga", "set_piece_trends"],
-    "08_player_prematch_state": ["player_minutes", "starts", "goals", "assists", "ratings", "availability", "injury_status"],
-    "09_player_load": ["last7_days_minutes", "last14_days_minutes", "last30_days_minutes", "rest_days", "consecutive_starts", "travel_load"],
-    "10_lineups": ["lineup_confirmed", "lineup_published_at", "formation", "starting11", "substitutes", "missing_players"],
-    "11_squad_strength": ["starting_xi_strength", "bench_strength", "average_age", "experience", "depth_score"],
-    "12_schedule_density": ["previous_match_at", "next_match_at", "matches_last7_days", "matches_last14_days", "matches_last30_days", "travel_distance"],
-    "13_table_pressure": ["rank", "points", "goal_difference", "points_to_title", "points_to_relegation", "remaining_matches"],
-    "14_odds": ["bookmaker", "market", "selection", "decimal_odds", "captured_at", "is_closing"],
-    "15_market_movement": ["opening_line", "current_line", "line_movement", "opening_odds", "current_odds", "water_change", "captured_at"],
-    "16_postmatch_team_stats": ["post_shots", "post_shots_on_target", "post_possession", "post_corners", "post_fouls", "post_xg", "post_xga"],
-    "17_postmatch_player_stats": ["player_id", "post_minutes", "post_goals", "post_assists", "post_shots", "post_passes", "post_tackles", "post_xg", "post_xa"],
-    "18_event_timeline": ["event_id", "event_type", "minute", "added_time", "team_id", "player_id", "event_detail"],
-    "19_shot_map": ["shot_id", "minute", "player_id", "x", "y", "shot_type", "body_part", "outcome", "xg"],
-    "20_data_quality": ["available_at", "pulled_at", "is_pre_kickoff", "quality_status", "source_url", "source_name", "confidence", "missing_rate", "update_status"],
-}
+# Crawl scope is derived only from the existing league registry.
+# No new competition can be introduced by a crawler URL or page.
+CRAWLER_LEAGUES = frozenset(
+    key for key, cfg in LEAGUES.items()
+    if cfg.get("dataset") and cfg.get("provider_collection_enabled") is True
+)
+YOUTH_MARKERS = re.compile(
+    r"(^|[^a-z0-9])(u\s?1[789]|u\s?2[013]|women|female|youth|reserve|academy)([^a-z0-9]|$)",
+    re.I,
+)
 
-# Only sources with stable public endpoints and a clear machine-readable format.
-# football-data.co.uk historical CSVs cover these European competitions; Japan and
-# Australia are deliberately not fabricated where no equivalent free feed is configured.
 LEAGUE_TIMEZONES = {
     "EPL": "Europe/London", "EFL_CHAMPIONSHIP": "Europe/London",
     "LALIGA": "Europe/Madrid", "SERIE_A": "Europe/Rome",
@@ -65,7 +51,6 @@ FOOTBALL_DATA_CODES = {
     "SERIE_A": "I1", "BUNDESLIGA": "D1", "LIGUE_1": "F1",
     "PRIMEIRA_LIGA": "P1",
 }
-SOURCE_HOSTS = {"www.football-data.co.uk", "football-data.co.uk", "api.openligadb.de"}
 YOUTH_MARKERS = re.compile(r"(^|[^a-z0-9])(u\s?1[789]|u\s?2[013]|women|female|youth|reserve|academy)([^a-z0-9]|$)", re.I)
 
 
@@ -94,9 +79,20 @@ def _authorize(token: str | None) -> None:
 
 
 def _safe_url(url: str) -> bool:
+    """Allow public HTTPS sources without credentials; block SSRF/private hosts."""
     parsed = urlparse(url)
-    return parsed.scheme == "https" and parsed.hostname in SOURCE_HOSTS and not parsed.username and not parsed.password
-
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        return False
+    host = parsed.hostname.rstrip(".").lower()
+    if host in {"localhost", "localhost.localdomain"}:
+        return False
+    try:
+        addresses = {item[4][0] for item in socket.getaddrinfo(host, None)}
+        return bool(addresses) and all(
+            (ip := ipaddress.ip_address(address)).is_global for address in addresses
+        )
+    except (OSError, ValueError):
+        return False
 
 def validate_record(league_key: str, row: dict[str, Any], source_url: str, source_name: str) -> tuple[int, list[str]]:
     reasons: list[str] = []
@@ -122,9 +118,10 @@ def validate_record(league_key: str, row: dict[str, Any], source_url: str, sourc
     if not _safe_url(source_url):
         reasons.append("source_not_allowlisted")
     # Scores/results and post-match stats may only be stored as post-match labels.
-    if row.get("match_status") in {"scheduled", "not_started"} and any(row.get(k) is not None for k in ("home_score", "away_score", "post_xg", "post_shots")):
-        reasons.append("postmatch_fields_on_prematch_record")
-    if row.get("match_status") in {"finished", "closed", "ended"} and (row.get("home_score") is None or row.get("away_score") is None):
+    if any(k in row for k in ("post_xg", "post_shots", "home_shots", "away_shots", "home_corners", "away_corners", "odds")):
+        reasons.append("postmatch_or_unverified_timing_fields_not_allowed")
+    labels = row.get("result_label") or {}
+    if row.get("match_status") in {"finished", "closed", "ended"} and (labels.get("home_score") is None or labels.get("away_score") is None):
         reasons.append("finished_match_missing_final_score")
     present = sum(1 for value in row.values() if value not in (None, "", [], {}))
     completeness = min(100, int(present / max(1, len(row)) * 100))
@@ -157,18 +154,12 @@ def _parse_fd_csv(content: str, league_key: str, source_url: str, season: str) -
             "match_id": f"{league_key}:{season}:{date_value}:{home}:{away}",
             "competition": league_key, "season": season, "home_team": home, "away_team": away,
             "kickoff_utc": kickoff, "match_status": status, "is_adult_competition": True,
-            "home_score": int(raw["FTHG"]) if status == "finished" else None,
-            "away_score": int(raw["FTAG"]) if status == "finished" else None,
-            "half_home_score": int(raw["HTHG"]) if raw.get("HTHG") not in (None, "") else None,
-            "half_away_score": int(raw["HTAG"]) if raw.get("HTAG") not in (None, "") else None,
-            "referee": raw.get(" referee") or raw.get("Referee"),
-            "home_shots": raw.get("HS"), "away_shots": raw.get("AS"),
-            "home_shots_on_target": raw.get("HST"), "away_shots_on_target": raw.get("AST"),
-            "home_corners": raw.get("HC"), "away_corners": raw.get("AC"),
-            "home_fouls": raw.get("HF"), "away_fouls": raw.get("AF"),
-            "home_yellows": raw.get("HY"), "away_yellows": raw.get("AY"),
-            "home_reds": raw.get("HR"), "away_reds": raw.get("AR"),
-            "odds": {k: raw.get(k) for k in ("B365H","B365D","B365A","BWH","BWD","BWA","PSH","PSD","PSA") if raw.get(k)},
+            "result_label": {
+                "home_score": int(raw["FTHG"]) if status == "finished" else None,
+                "away_score": int(raw["FTAG"]) if status == "finished" else None,
+                "half_home_score": int(raw["HTHG"]) if raw.get("HTHG") not in (None, "") else None,
+                "half_away_score": int(raw["HTAG"]) if raw.get("HTAG") not in (None, "") else None,
+            },
             "source_fields": sorted(raw.keys()),
         }
         output.append(row)
@@ -185,8 +176,8 @@ async def collect_public_data(
     """Fetch only configured public CSV sources and quarantine every parsed row."""
     _authorize(x_collection_token)
     key = league_key.upper()
-    if key not in LEAGUES:
-        raise HTTPException(status_code=400, detail={"status": "unsupported_league"})
+    if key not in CRAWLER_LEAGUES:
+        raise HTTPException(status_code=403, detail={"status": "league_not_enabled_for_collection"})
     if key not in FOOTBALL_DATA_CODES:
         return {"status": "source_not_configured", "league_key": key, "stored": 0,
                 "reason": "No verified free machine-readable source is configured for this league; no substitute source is guessed."}
