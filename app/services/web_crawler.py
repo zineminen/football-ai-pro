@@ -1040,6 +1040,54 @@ def list_registered_sources(x_collection_token: str | None = Header(default=None
 
 
 @router.post("/v1/crawler/collect-registered/{league_key}")
+def _has_observed_value(value):
+    if isinstance(value, dict):
+        return any(_has_observed_value(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_has_observed_value(item) for item in value)
+    return value not in (None, "")
+
+
+def _observed_categories_for_row(row: dict[str, Any], source: dict[str, Any]) -> list[str]:
+    configured = list(source.get("data_categories") or [])
+    observed = []
+    for category in configured:
+        present = False
+        if category == "01_match_basics":
+            present = bool(row.get("match_date") and row.get("home_team") and row.get("away_team"))
+        elif category == "02_team_identity":
+            present = bool(row.get("home_team_id") or row.get("away_team_id") or row.get("team_ids"))
+        elif category == "03_venue":
+            present = any(_has_observed_value(row.get(field)) for field in ("venue_name", "venue_city", "venue_country", "venue_capacity"))
+        elif category == "04_referee":
+            present = any(_has_observed_value(row.get(field)) for field in ("referee_id", "referee_name", "referee_country"))
+        elif category == "05_result_labels":
+            labels = row.get("result_label") if isinstance(row.get("result_label"), dict) else {}
+            present = labels.get("home_score") is not None and labels.get("away_score") is not None
+        elif category == "10_lineup":
+            present = any(_has_observed_value(row.get(field)) for field in ("starting_xi", "expected_starting_xi", "substitutes", "absent_players", "injury_suspension_list"))
+        elif category == "11_coach_tactics":
+            present = any(_has_observed_value(row.get(field)) for field in ("coach_name", "coach_id", "coach_tactical_profile", "team_tactical_profile"))
+        elif category == "14_odds":
+            present = bool(row.get("_odds_quotes") or row.get("odds_opening"))
+        elif category == "15_market_movement":
+            present = bool(row.get("_odds_quotes") or row.get("_market_quotes"))
+        elif category == "16_postmatch_team_stats":
+            present = _has_observed_value(row.get("postmatch_team_stats"))
+        elif category == "17_postmatch_player_stats":
+            present = _has_observed_value(row.get("postmatch_player_stats"))
+        elif category == "18_event_timeline":
+            present = _has_observed_value(row.get("event_timeline") or row.get("goal_events"))
+        elif category == "19_shot_map":
+            present = _has_observed_value(row.get("shot_map"))
+        else:
+            field_map = source.get("provided_fields") if isinstance(source.get("provided_fields"), dict) else {}
+            fields = field_map.get(category) or []
+            present = any(_has_observed_value(row.get(field)) for field in fields)
+        if present:
+            observed.append(category)
+    return observed
+
 async def collect_registered_sources(
     league_key: str,
     dry_run: bool = Query(default=False),
@@ -1301,7 +1349,8 @@ async def collect_registered_sources(
                                     if isinstance(quote, dict) and not quote.get("captured_at"):
                                         quote["captured_at"] = ref_payload.get("odds_update_utc")
                         record_source_url = str(row.get("_source_url") or url)
-                        row["_data_categories"] = list(source.get("data_categories") or [])
+                        observed_categories = _observed_categories_for_row(row, source)
+                        row["_data_categories"] = observed_categories
                         row["_provided_fields"] = source.get("provided_fields") or {}
                         row["_source_provider"] = str(source.get("provider") or name)
                         row["_source_domain"] = urlparse(record_source_url).netloc
@@ -1337,7 +1386,7 @@ async def collect_registered_sources(
                         row["_source_observations"] = [{
                             "source": name, "source_url": record_source_url, "source_record_id": record_id,
                             "observed_at": datetime.now(timezone.utc).isoformat(),
-                            "data_categories": list(source.get("data_categories") or []),
+                            "data_categories": observed_categories,
                             "provided_fields": source.get("provided_fields") or {},
                             "provider": str(source.get("provider") or name),
                             "domain": urlparse(record_source_url).netloc,
