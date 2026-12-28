@@ -21,7 +21,6 @@ from app.leagues import LEAGUES
 from app.providers.sportradar import SportradarClient, SportradarAPIError
 from app.providers.base import ProviderNotConfigured
 from app.providers.api_football import ApiFootballClient
-from app.services.sportmonks_checks import router as sportmonks_checks_router
 from app.services.api_football_checks import router as api_football_checks_router
 from app.services.prediction import run_prediction
 from app.providers.sportradar_checks import router as sportradar_checks_router
@@ -43,7 +42,6 @@ app.include_router(sportradar_checks_router)
 app.include_router(sportradar_batch_router)
 app.include_router(odds_fusion_experiment_router)
 app.include_router(api_football_checks_router)
-app.include_router(sportmonks_checks_router)
 _last_sportradar_test_at = 0.0
 _last_sportradar_coverage_at = 0.0
 _last_sportradar_seasons_at = 0.0
