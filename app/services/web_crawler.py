@@ -273,8 +273,10 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
                        item.get('source_record_id') == source_record_id for item in observations)
     if not already_seen:
         observations.append({'source': source_name, 'source_url': source_url,
-                             'source_record_id': source_record_id, 'observed_at': observed_at})
-    protected = {'_source_observations', '_field_conflicts', '_odds_quotes', '_market_quotes', '_block_payloads', 'goal_events', 'postmatch_player_stats', 'postmatch_team_stats', 'odds_opening'}
+                             'source_record_id': source_record_id, 'observed_at': observed_at,
+                             'data_categories': list(incoming.get('_data_categories') or []),
+                             'provided_fields': incoming.get('_provided_fields') or {}})
+    protected = {'_source_observations', '_field_conflicts', '_odds_quotes', '_market_quotes', '_block_payloads', '_data_categories', '_provided_fields', 'goal_events', 'postmatch_player_stats', 'postmatch_team_stats', 'odds_opening'}
     incoming_quotes = incoming.get("_odds_quotes") if isinstance(incoming.get("_odds_quotes"), list) else []
     if incoming_quotes:
         merged_quotes = list(merged.get("_odds_quotes") or [])
@@ -590,11 +592,21 @@ def audit_data_blocks(payload: dict[str, Any], blocks: dict[str, dict[str, Any]]
                        and payload.get("match_date") and payload.get("canonical_match_key"))
     for block_key, spec in DATA_BLOCKS.items():
         block = blocks.get(block_key) or {}
-        missing = [field for field in spec["fields"] if block.get(field) not in (None, "", [], {})]
-        completeness = round(len(missing) / max(1, len(spec["fields"])), 4)
+        present_fields = [field for field in spec["fields"] if block.get(field) not in (None, "", [], {})]
+        missing = [field for field in spec["fields"] if field not in present_fields]
+        completeness = round(len(present_fields) / max(1, len(spec["fields"])), 4)
+        derived_support = {
+            "06_team_form": {"05_result_labels", "16_postmatch_team_stats"},
+            "07_team_technical_trends": {"16_postmatch_team_stats"},
+            "08_player_form": {"17_postmatch_player_stats"},
+            "09_player_workload": {"17_postmatch_player_stats"},
+            "12_schedule_density": {"01_match_basics", "05_result_labels"},
+            "13_table_pressure": {"05_result_labels"},
+        }
+        relevant_categories = {block_key} | derived_support.get(block_key, set())
         independent_sources = sorted({
             str(item.get("source")) for item in source_observations
-            if item.get("source") and block_key in (item.get("data_categories") or [])
+            if item.get("source") and relevant_categories.intersection(set(item.get("data_categories") or []))
         })
         phase = spec["phase"]
         time_valid = None
@@ -961,6 +973,8 @@ async def collect_registered_sources(
                                 for quote in row.get("_odds_quotes") or []:
                                     if isinstance(quote, dict) and not quote.get("captured_at"):
                                         quote["captured_at"] = ref_payload.get("odds_update_utc")
+                        row["_data_categories"] = list(source.get("data_categories") or [])
+                        row["_provided_fields"] = source.get("provided_fields") or {}
                         row.setdefault("competition", key)
                         if not row.get("source_record_id"):
                             identity_rejected += 1
@@ -991,6 +1005,8 @@ async def collect_registered_sources(
                         row["_source_observations"] = [{
                             "source": name, "source_url": url, "source_record_id": record_id,
                             "observed_at": datetime.now(timezone.utc).isoformat(),
+                            "data_categories": list(source.get("data_categories") or []),
+                            "provided_fields": source.get("provided_fields") or {},
                         }]
                         row["_block_payloads"] = build_block_payloads(
                             row, name, now_utc, "pending_review", "new")
@@ -1025,7 +1041,38 @@ async def collect_registered_sources(
                 result["reason"] = type(exc).__name__
                 _record_source_state(key, name, status="parse_or_fetch_error", error=result["reason"], attempted_at=now_utc)
             source_results.append(result)
+    derived_records_updated = 0
+    block_quality_counts: dict[str, dict[str, int]] = {}
+    with SessionLocal() as db:
+        records_for_derivation = list(db.scalars(select(CrawlerRecord).where(
+            CrawlerRecord.league_key == key,
+            CrawlerRecord.canonical_match_key.is_not(None),
+            CrawlerRecord.status.in_(["quarantined", "review_accepted"]),
+        )).order_by(CrawlerRecord.id.asc()).all())
+        league_payloads = [record.payload or {} for record in records_for_derivation]
+        for record in records_for_derivation:
+            payload = dict(record.payload or {})
+            payload.update(derive_pre_match_features(payload, league_payloads))
+            payload["canonical_match_key"] = record.canonical_match_key
+            pulled = record.pulled_at or datetime.now(timezone.utc)
+            blocks = build_block_payloads(
+                payload, record.source_name, pulled,
+                record.status, "derived_refresh",
+            )
+            payload["_block_payloads"] = blocks
+            payload["_block_quality"] = audit_data_blocks(
+                payload, blocks, payload.get("_source_observations") or [],
+            )
+            record.payload = payload
+            derived_records_updated += 1
+            for block_key, result in payload["_block_quality"].items():
+                bucket = block_quality_counts.setdefault(block_key, {"accepted": 0, "incomplete_or_unverified": 0})
+                bucket[result["acceptance_status"]] = bucket.get(result["acceptance_status"], 0) + 1
+        db.commit()
+
     return {"status": "completed", "league_key": key, "sources_attempted": len(sources),
+            "derived_records_updated": derived_records_updated,
+            "block_quality_counts": block_quality_counts,
             "sources_parsed": sum(1 for x in source_results if x["status"] == "parsed"),
             "sources_skipped_fresh": sum(1 for x in source_results if x["status"] == "skipped_fresh"),
             "rows_seen": total_seen, "stored": total_stored, "training_imported": 0,
