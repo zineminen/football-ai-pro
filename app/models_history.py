@@ -8,8 +8,8 @@ class HistoricalMatchRecord(Base):
     """Append-only audit row for every accepted or quarantined history import."""
     __tablename__ = "historical_match_records"
     __table_args__ = (
-        UniqueConstraint("league_key", "provider_match_id", "record_fingerprint",
-                         name="uq_history_league_event_fingerprint"),
+        UniqueConstraint("league_key", "provider_match_id",
+                         name="uq_history_league_provider_match"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)

@@ -14,16 +14,16 @@ def make_result(home_score=2, away_score=1, status="accepted", reasons=None):
         "record": {
             "league_key": "EPL",
             "dataset_key": "epl",
-            "provider_match_id": "sr:sport_event:987",
+            "provider_match_id": "test:event:987",
             "kickoff_utc": "2026-12-20T16:30:00+00:00",
-            "home_team_id": "sr:competitor:1",
+            "home_team_id": "test:competitor:1",
             "home_team": "Home FC",
-            "away_team_id": "sr:competitor:2",
+            "away_team_id": "test:competitor:2",
             "away_team": "Away FC",
             "home_score": home_score,
             "away_score": away_score,
             "match_status": "closed",
-            "source": "Sportradar Soccer v4",
+            "source": "public_test_source",
             "evidence_status": "official_confirmed",
             "observed_at": "2026-12-27T00:00:00+00:00",
         },
@@ -55,18 +55,39 @@ def test_historical_import_is_idempotent_and_preserves_audit_status():
     db.close()
 
 
-def test_historical_import_keeps_changed_score_as_separate_audit_version():
+def test_changed_score_conflict_quarantines_same_canonical_match():
     db = make_session()
     first = make_result()
     corrected = make_result(home_score=0, away_score=0, status="quarantined",
                              reasons=["conflicting_source_result"])
     outcome = persist_historical_import(db, [first, corrected])
     rows = list(db.scalars(select(HistoricalMatchRecord).order_by(HistoricalMatchRecord.id)))
-    assert outcome["inserted"] == 2
-    assert len(rows) == 2
-    assert rows[0].validation_status == "accepted"
-    assert rows[1].validation_status == "quarantined"
-    assert rows[1].quarantine_reasons == ["conflicting_source_result"]
+    assert outcome == {"inserted": 1, "already_present": 1}
+    assert len(rows) == 1
+    assert rows[0].validation_status == "quarantined"
+    assert "duplicate_identity_conflict" in rows[0].quarantine_reasons
+    assert len(rows[0].raw_record["source_observations"]) == 2
+    db.close()
+
+
+def test_new_source_evidence_merges_into_existing_match():
+    db = make_session()
+    first = make_result()
+    first["record"]["source"] = "public_source_a"
+    first["record"]["raw_record"] = {"source_urls": {"primary": "https://example.org/a"}}
+    second = make_result()
+    second["record"]["source"] = "public_source_b"
+    second["record"]["raw_record"] = {"source_urls": {"secondary": "https://example.org/b"}}
+    assert persist_historical_import(db, [first]) == {"inserted": 1, "already_present": 0}
+    assert persist_historical_import(db, [second]) == {"inserted": 0, "already_present": 1}
+    row = db.scalar(select(HistoricalMatchRecord))
+    assert db.scalar(select(func.count()).select_from(HistoricalMatchRecord)) == 1
+    assert row.source == "multi_source_merged"
+    assert row.raw_record["source_urls"] == {
+        "primary": "https://example.org/a",
+        "secondary": "https://example.org/b",
+    }
+    assert len(row.raw_record["source_observations"]) == 2
     db.close()
 
 
