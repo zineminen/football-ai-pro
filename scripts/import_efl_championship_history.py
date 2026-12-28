@@ -104,7 +104,7 @@ def main():
 
     # Verify the reported walk-forward window is aligned to the actual
     # chronological 60% boundary of the cross-checked EFL match dates.
-    training_metrics = training.get("metrics") or {}
+    training_metrics = (training.get("training_result") or {}).get("metrics") or training.get("metrics") or {}
     walk_forward = training_metrics.get("walk_forward_validation") or {}
     folds = walk_forward.get("fold_details") or []
     distinct_dates = sorted({record["kickoff_utc"][:10] for record in records})
