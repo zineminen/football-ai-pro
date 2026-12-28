@@ -47,17 +47,31 @@ def classify_snapshot_stage(kickoff_utc: datetime, captured_at: datetime,
     for stage, target in SNAPSHOT_TARGETS.items():
         if abs(minutes_to_kickoff - target) <= SNAPSHOT_TOLERANCE_MINUTES:
             return stage
-    return None
+    return "latest_pre_match"
 
 
 def validate_market_snapshot(market_type: str, line: str | None,
                              odds: dict[str, Any], is_pre_kickoff: bool) -> dict[str, Any]:
     if not is_pre_kickoff:
         raise ValueError("in-play and post-kickoff prices cannot enter pre-match odds snapshots")
-    if market_type not in {"european_1x2", "asian_handicap"}:
-        raise ValueError("only European 1X2 and Asian handicap markets are accepted here")
+    supported = {
+        "european_1x2", "asian_handicap", "european_handicap",
+        "over_under", "both_teams_to_score", "draw_no_bet", "double_chance",
+    }
+    if market_type not in supported:
+        raise ValueError("unsupported pre-match market type")
     if market_type == "european_1x2" and set(odds) != {"home", "draw", "away"}:
         raise ValueError("European 1X2 requires home, draw and away prices")
-    if market_type == "asian_handicap" and (not line or set(odds) != {"home", "away"}):
-        raise ValueError("Asian handicap requires a line and both home/away prices")
+    if market_type in {"asian_handicap", "european_handicap", "over_under"} and not line:
+        raise ValueError("handicap and totals markets require their source line")
+    if market_type == "over_under" and set(odds) != {"over", "under"}:
+        raise ValueError("over/under requires over and under prices")
+    if market_type == "both_teams_to_score" and set(odds) != {"yes", "no"}:
+        raise ValueError("both-teams-to-score requires yes and no prices")
+    if market_type == "draw_no_bet" and set(odds) != {"home", "away"}:
+        raise ValueError("draw-no-bet requires home and away prices")
+    if market_type == "asian_handicap" and set(odds) != {"home", "away"}:
+        raise ValueError("Asian handicap requires home and away prices")
+    if len(odds) < 2:
+        raise ValueError("at least two market selections are required")
     return decimal_odds_to_no_vig(odds)
