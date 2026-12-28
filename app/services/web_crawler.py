@@ -616,10 +616,10 @@ async def collect_registered_sources(
                                 canonical.payload, canonical.source_name, canonical.pulled_at or now_utc,
                                 canonical.status, "backfilled")
                         db.flush()
-                        db.execute(text(
-                            "CREATE UNIQUE INDEX IF NOT EXISTS uq_crawler_match_identity "
-                            "ON crawler_quarantine_records (league_key, canonical_match_key)"
-                        ))
+                    db.execute(text(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS uq_crawler_match_identity "
+                        "ON crawler_quarantine_records (league_key, canonical_match_key)"
+                    ))
                     for row in rows:
                         row.setdefault("competition", key)
                         if not row.get("source_record_id"):
