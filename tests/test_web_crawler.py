@@ -530,8 +530,8 @@ def test_sportmonks_fixture_parser_maps_bookmakers_venue_referee_events_and_shot
     odds = []
     for market_id, market_name, labels, line_field, line_value in [
         (1, "3 Way Result", [("Home", 2.0), ("Draw", 3.5), ("Away", 4.0)], None, None),
-        (28, "Asian Handicap", [("Home", 1.91), ("Away", 1.95)], "handicap", "-0.5"),
-        (12, "Over/Under", [("Over", 1.88), ("Under", 1.98)], "total", "2.5"),
+        (6, "Asian Handicap", [("Home", 1.91), ("Away", 1.95)], "handicap", "-0.5"),
+        (80, "Over/Under", [("Over", 1.88), ("Under", 1.98)], "total", "2.5"),
     ]:
         for label, price in labels:
             item = {"market_id": market_id, "market": {"data": {"id": market_id, "name": market_name}},
