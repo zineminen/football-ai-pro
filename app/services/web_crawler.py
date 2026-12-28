@@ -367,19 +367,25 @@ async def collect_registered_sources(
                 inserted = 0
                 identity_rejected = 0
                 with SessionLocal() as db:
+                    candidate_ids = {
+                        str(row.get("source_record_id")) for row in rows
+                        if isinstance(row, dict) and row.get("source_record_id")
+                    }
+                    existing_ids = set()
+                    if candidate_ids:
+                        existing_ids = set(db.scalars(select(CrawlerRecord.source_record_id).where(
+                            CrawlerRecord.league_key == key,
+                            CrawlerRecord.source_name == name,
+                            CrawlerRecord.source_record_id.in_(candidate_ids),
+                        )).all())
                     for index, row in enumerate(rows):
                         row.setdefault("competition", key)
                         if not row.get("source_record_id"):
                             identity_rejected += 1
                             continue
-                        score, reasons = validate_record(key, row, url, name)
-                        duplicate = db.scalar(select(CrawlerRecord).where(
-                            CrawlerRecord.league_key == key,
-                            CrawlerRecord.source_name == name,
-                            CrawlerRecord.source_record_id == row["source_record_id"],
-                        ))
-                        if duplicate:
+                        if str(row["source_record_id"]) in existing_ids:
                             continue
+                        score, reasons = validate_record(key, row, url, name)
                         db.add(CrawlerRecord(
                             league_key=key, source_name=name, source_url=url,
                             source_record_id=str(row["source_record_id"]),
