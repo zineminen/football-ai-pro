@@ -553,7 +553,7 @@ def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict
             "fouls": "fouls", "corners": "corners", "rolling_possession": "possession",
             "pass_completion_rate": "pass_completion_rate", "xg": "xg",
             "tackles": "tackles", "interceptions": "interceptions", "blocked_shots": "blocked_shots",
-            "saves": "saves", "crosses": "crosses", "cross_completion_rate": "cross_completion_rate",
+            "saves": "saves", "crosses": "crosses", "crosses_completed": "crosses_completed", "cross_completion_rate": "cross_completion_rate",
             "offsides": "offsides", "yellow_cards": "yellow_cards", "red_cards": "red_cards",
             "xgot": "xgot", "xa": "xa", "big_chances": "big_chances",
             "box_shots": "box_shots", "box_touches": "box_touches",
