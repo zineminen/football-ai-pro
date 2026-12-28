@@ -916,22 +916,26 @@ async def reconcile_official_results(
                 existing_kickoff = existing.kickoff_utc if existing else None
                 if existing_kickoff and existing_kickoff.tzinfo is None:
                     existing_kickoff = existing_kickoff.replace(tzinfo=timezone.utc)
-                same_result = bool(
+                exact_existing_result = bool(
                     existing
                     and existing.home_team_id == candidate["home_team_id"]
                     and existing.away_team_id == candidate["away_team_id"]
                     and existing_kickoff == candidate_kickoff
                     and existing.home_score == candidate["home_score"]
                     and existing.away_score == candidate["away_score"]
+                )
+                if (
+                    exact_existing_result
                     and existing.validation_status == "accepted"
                     and existing.evidence_status == "official_confirmed"
-                )
-                if same_result:
+                ):
                     league_report["already_present"] += 1
                     report["already_present"] += 1
                     continue
 
-                is_conflict = existing is not None
+                # A matching user-screenshot record can be supplemented by an
+                # independent official provider record; only mismatched values conflict.
+                is_conflict = existing is not None and not exact_existing_result
                 reasons = ["provider_event_result_or_identity_conflicts_with_existing_record"] if is_conflict else []
                 db.add(HistoricalMatchRecord(
                     league_key=league_key,
