@@ -71,3 +71,48 @@ def test_public_history_fetch_retries_transient_503(monkeypatch):
     monkeypatch.setattr(public_efl_history.time, "sleep", lambda seconds: None)
     assert public_efl_history._fetch_text("https://example.invalid/public.csv") == "season,date,home,away\\n"
     assert calls["count"] == 2
+
+
+def test_matchday_nightly_parser_keeps_played_results_and_skips_scheduled_fixtures():
+    content = """match_id,competition,season,matchweek,date_uk,kickoff_utc,home,away,status,home_score,away_score,half_time_home,half_time_away
+    1,Championship,2026,1,2026-08-08,2026-08-08T11:30:00Z,Leeds United,Derby County,played,2,1,1,0
+    2,Championship,2026,2,2026-08-15,2026-08-15T14:00:00Z,Leeds United,Cardiff City,scheduled,,,,
+    """
+    rows = public_efl_history.parse_matchday_nightly_results(content)
+    key = ("2026-08-08", normalize_team("Leeds United"), normalize_team("Derby County"))
+    assert len(rows) == 1
+    assert (rows[key]["home_score"], rows[key]["away_score"]) == (2, 1)
+    assert (rows[key]["half_time_home_score"], rows[key]["half_time_away_score"]) == (1, 0)
+
+
+def test_collector_uses_matchday_nightly_as_fallback_when_openfootball_has_no_score(monkeypatch):
+    primary = """Date,Season,Division,Tier,Expunged,HomeTeam,AwayTeam,hGoal,aGoal
+    2019-08-03,2019/2020,EFL Championship,2,0,Leeds United,Derby County,1,0
+    2026-08-08,2026/2027,EFL Championship,2,0,Leeds United,Cardiff City,2,1
+    """
+    archive = """match_id,competition,season,date_uk,kickoff_utc,home,away,home_score,away_score,half_time_home,half_time_away
+    11,Championship,2019,2019-08-03,2019-08-03T11:30:00Z,Leeds United,Derby County,1,0,0,0
+    """
+    current = """match_id,competition,season,matchweek,kickoff_utc,start_utc,end_utc,last_event_utc,date_uk,time_to_be_confirmed,home,away,status,home_score,away_score,half_time_home,half_time_away,ground,attendance,url
+    22,Championship,2026,1,2026-08-08T11:30:00Z,2026-08-08T11:30:00Z,,,2026-08-08,false,Leeds United,Cardiff City,played,2,1,1,0,Elland Road,37000,
+    """
+    def fake_fetch(url):
+        if url == public_efl_history.CSV_URL:
+            return primary
+        if url == public_efl_history.MATCHDAY_NIGHTLY_ARCHIVE_URL:
+            return archive
+        if url == public_efl_history.MATCHDAY_NIGHTLY_CURRENT_URL:
+            return current
+        if url.startswith(public_efl_history.OPENFOOTBALL_BASE):
+            return ""
+        raise AssertionError(f"Unexpected source URL: {url}")
+
+    monkeypatch.setattr(public_efl_history, "_fetch_text", fake_fetch)
+    monkeypatch.setattr(public_efl_history, "MIN_CROSS_CHECKED_RECORDS", 2)
+    monkeypatch.setattr(public_efl_history, "MIN_CROSS_CHECK_RATE", 0.5)
+    records, report = public_efl_history.collect_cross_checked_efl_history()
+    assert len(records) == 2
+    assert report["cross_checked"] == 2
+    assert report["cross_checked_by_source"]["matchdaynightly"] == 2
+    assert all("matchdaynightly_results" in item["raw_record"]["cross_check"]["sources"] for item in records)
+    assert all(item["evidence_status"] == "independently_cross_checked" for item in records)

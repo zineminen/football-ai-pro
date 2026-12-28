@@ -1,8 +1,9 @@
-"""Two-source cross-check for adult EFL Championship history (2004/05 onward).
+"""Cross-check adult EFL Championship history against licensed public archives.
 
-Primary archive: England Football League results CSV (CC BY 4.0).
-Independent cross-check: OpenFootball England season text files (public domain).
-Only date, home/away identity and full-time score matches are accepted.
+Primary: England Football Results (CC BY 4.0).
+Secondary: OpenFootball (public domain) and Matchday Nightly (CC BY 4.0).
+A match is accepted only when date, home/away identity and full-time score agree
+between the primary archive and at least one secondary publisher.
 """
 from __future__ import annotations
 
@@ -18,7 +19,11 @@ from typing import Any
 
 CSV_URL = "https://raw.githubusercontent.com/seanelvidge/England-football-results/main/League_Results.csv"
 OPENFOOTBALL_BASE = "https://raw.githubusercontent.com/openfootball/england/master"
-SOURCE_NAME = "seanelvidge/England-football-results+openfootball/england"
+MATCHDAY_NIGHTLY_ARCHIVE_URL = "https://raw.githubusercontent.com/nightlydata-official/english-football-analytics-open-data/main/data/results-archive.csv"
+MATCHDAY_NIGHTLY_CURRENT_URL = "https://raw.githubusercontent.com/nightlydata-official/english-football-analytics-open-data/main/data/matches.csv"
+SOURCE_NAME = "seanelvidge/England-football-results+openfootball+matchdaynightly/england"
+MIN_CROSS_CHECKED_RECORDS = 5000
+MIN_CROSS_CHECK_RATE = 0.85
 ALLOWED_DIVISIONS = {"Football League Championship", "EFL Championship"}
 DATE_RE = re.compile(r"^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})(?:\s+(\d{4}))?$")
 MATCH_RE = re.compile(
@@ -108,6 +113,48 @@ def parse_openfootball_results(content: str, season_start_year: int) -> dict[tup
     return results
 
 
+def parse_matchday_nightly_results(content: str) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """Parse licensed Matchday Nightly result rows; scheduled fixtures are ignored."""
+    results: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for row in csv.DictReader(io.StringIO(content)):
+        if row.get("competition", "").strip().casefold() != "championship":
+            continue
+        status = row.get("status", "").strip().casefold()
+        if status and status not in {"played", "finished", "complete", "completed"}:
+            continue
+        date = (row.get("date_uk") or row.get("date") or "").strip()
+        home, away = row.get("home", "").strip(), row.get("away", "").strip()
+        try:
+            home_score, away_score = int(row.get("home_score", "")), int(row.get("away_score", ""))
+        except (TypeError, ValueError):
+            continue
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) or not home or not away:
+            continue
+        key = (date, normalize_team(home), normalize_team(away))
+        item = {
+            "home": home,
+            "away": away,
+            "home_score": home_score,
+            "away_score": away_score,
+            "half_time_home_score": _optional_int(row.get("half_time_home") or row.get("half_time_home_score")),
+            "half_time_away_score": _optional_int(row.get("half_time_away") or row.get("half_time_away_score")),
+            "match_id": row.get("match_id", "").strip() or None,
+            "kickoff_utc": row.get("kickoff_utc", "").strip() or None,
+        }
+        previous = results.get(key)
+        if previous and (previous["home_score"], previous["away_score"]) != (home_score, away_score):
+            raise ValueError(f"Conflicting Matchday Nightly scores for match identity: {key}")
+        results[key] = item
+    return results
+
+
+def _optional_int(value: Any) -> int | None:
+    try:
+        return int(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
 def collect_cross_checked_efl_history() -> tuple[list[dict[str, Any]], dict[str, Any]]:
     primary_text = _fetch_text(CSV_URL)
     primary_rows = list(csv.DictReader(io.StringIO(primary_text)))
@@ -125,16 +172,49 @@ def collect_cross_checked_efl_history() -> tuple[list[dict[str, Any]], dict[str,
     for row in eligible:
         by_season[row["Season"].strip()].append(row)
 
+    # Matchday Nightly is a separately published CC BY 4.0 dataset. Its archive
+    # covers selected seasons through 2025/26; its current-season table covers
+    # completed 2026/27 fixtures. It fills gaps where OpenFootball has no score.
+    matchday_archive = parse_matchday_nightly_results(_fetch_text(MATCHDAY_NIGHTLY_ARCHIVE_URL))
+    matchday_current = parse_matchday_nightly_results(_fetch_text(MATCHDAY_NIGHTLY_CURRENT_URL))
+    matchday_results = dict(matchday_archive)
+    for key, value in matchday_current.items():
+        previous = matchday_results.get(key)
+        if previous and (previous["home_score"], previous["away_score"]) != (value["home_score"], value["away_score"]):
+            raise ValueError(f"Conflicting Matchday Nightly archive/current scores for match identity: {key}")
+        matchday_results[key] = value
+
     observed_at = datetime.now(timezone.utc).isoformat()
     records: list[dict[str, Any]] = []
     report: dict[str, Any] = {
-        "primary_rows": len(eligible), "cross_checked": 0, "mismatches": 0, "seasons": {}
+        "primary_rows": len(eligible),
+        "cross_checked": 0,
+        "mismatches": 0,
+        "score_conflicts": 0,
+        "unmatched": 0,
+        "cross_checked_by_source": {"openfootball": 0, "matchdaynightly": 0},
+        "three_way_cross_checked": 0,
+        "secondary_dataset_rows": {
+            "matchdaynightly_archive": len(matchday_archive),
+            "matchdaynightly_current": len(matchday_current),
+        },
+        "seasons": {},
+        "source_licenses": {
+            "england_football_results": "CC BY 4.0",
+            "openfootball": "Public domain",
+            "matchday_nightly": "CC BY 4.0",
+        },
     }
     for season, season_rows in sorted(by_season.items()):
         directory = _season_directory(season)
         secondary_url = f"{OPENFOOTBALL_BASE}/{directory}/2-championship.txt"
         secondary = parse_openfootball_results(_fetch_text(secondary_url), int(directory[:4]))
-        matched = 0
+        season_matched = 0
+        season_openfootball = 0
+        season_matchday = 0
+        season_three_way = 0
+        season_conflicts = 0
+        season_unmatched = 0
         for row in season_rows:
             date = row["Date"].strip()
             home, away = row["HomeTeam"].strip(), row["AwayTeam"].strip()
@@ -142,10 +222,40 @@ def collect_cross_checked_efl_history() -> tuple[list[dict[str, Any]], dict[str,
                 home_score, away_score = int(row["hGoal"]), int(row["aGoal"])
             except (TypeError, ValueError):
                 continue
-            counterpart = secondary.get((date, normalize_team(home), normalize_team(away)))
-            if not counterpart or (
-                counterpart["home_score"], counterpart["away_score"]
-            ) != (home_score, away_score):
+            key = (date, normalize_team(home), normalize_team(away))
+            openfootball_match = secondary.get(key)
+            matchday_match = matchday_results.get(key)
+            secondary_sources: list[str] = []
+            source_urls: dict[str, str] = {}
+            score_conflict = False
+
+            if openfootball_match:
+                if (openfootball_match["home_score"], openfootball_match["away_score"]) == (home_score, away_score):
+                    secondary_sources.append("openfootball_season_txt")
+                    source_urls["openfootball"] = secondary_url
+                    season_openfootball += 1
+                    report["cross_checked_by_source"]["openfootball"] += 1
+                else:
+                    score_conflict = True
+
+            if matchday_match:
+                if (matchday_match["home_score"], matchday_match["away_score"]) == (home_score, away_score):
+                    secondary_sources.append("matchdaynightly_results")
+                    source_urls["matchdaynightly"] = (
+                        MATCHDAY_NIGHTLY_CURRENT_URL if key in matchday_current else MATCHDAY_NIGHTLY_ARCHIVE_URL
+                    )
+                    season_matchday += 1
+                    report["cross_checked_by_source"]["matchdaynightly"] += 1
+                else:
+                    score_conflict = True
+
+            if score_conflict:
+                season_conflicts += 1
+                report["score_conflicts"] += 1
+                continue
+            if not secondary_sources:
+                season_unmatched += 1
+                report["unmatched"] += 1
                 continue
 
             home_slug, away_slug = normalize_team(home), normalize_team(away)
@@ -158,19 +268,32 @@ def collect_cross_checked_efl_history() -> tuple[list[dict[str, Any]], dict[str,
                 "kickoff_precision": "date_only",
                 "cross_check": {
                     "matched": True,
-                    "sources": ["england_results_csv", "openfootball_season_txt"],
+                    "sources": ["england_results_csv", *secondary_sources],
                     "date_and_home_away_match": True,
                     "home_score_match": True,
                     "away_score_match": True,
+                    "secondary_source_count": len(secondary_sources),
+                    "upstream_feed_identity": "Matchday Nightly upstream feed not disclosed; publisher-level corroboration recorded.",
                 },
-                "source_urls": {"primary": CSV_URL, "secondary": secondary_url},
-                "openfootball_team_names": {
-                    "home": counterpart["home"], "away": counterpart["away"]
-                },
+                "source_urls": {"primary": CSV_URL, **source_urls},
+                "source_licenses": report["source_licenses"],
             }
-            if counterpart["half_time_home_score"] is not None and counterpart["half_time_away_score"] is not None:
-                raw_record["half_time_home_score"] = counterpart["half_time_home_score"]
-                raw_record["half_time_away_score"] = counterpart["half_time_away_score"]
+            half_time_home = half_time_away = None
+            if openfootball_match:
+                raw_record["openfootball_team_names"] = {
+                    "home": openfootball_match["home"], "away": openfootball_match["away"]
+                }
+                half_time_home = openfootball_match["half_time_home_score"]
+                half_time_away = openfootball_match["half_time_away_score"]
+            if matchday_match:
+                raw_record["matchdaynightly_match_id"] = matchday_match["match_id"]
+                if half_time_home is None or half_time_away is None:
+                    half_time_home = matchday_match["half_time_home_score"]
+                    half_time_away = matchday_match["half_time_away_score"]
+            if half_time_home is not None and half_time_away is not None:
+                raw_record["half_time_home_score"] = half_time_home
+                raw_record["half_time_away_score"] = half_time_away
+
             records.append({
                 "league_key": "EFL_CHAMPIONSHIP",
                 "provider_match_id": f"efl-championship:{date}:{home_slug}:{away_slug}",
@@ -190,20 +313,30 @@ def collect_cross_checked_efl_history() -> tuple[list[dict[str, Any]], dict[str,
                 "observed_at": observed_at,
                 "raw_record": raw_record,
             })
-            matched += 1
+            season_matched += 1
+            report["cross_checked"] += 1
+            if len(secondary_sources) == 2:
+                season_three_way += 1
+                report["three_way_cross_checked"] += 1
+
         report["seasons"][season] = {
             "primary_rows": len(season_rows),
-            "cross_checked": matched,
-            "mismatches": len(season_rows) - matched,
+            "cross_checked": season_matched,
+            "cross_checked_by_openfootball": season_openfootball,
+            "cross_checked_by_matchdaynightly": season_matchday,
+            "three_way_cross_checked": season_three_way,
+            "score_conflicts": season_conflicts,
+            "unmatched": season_unmatched,
             "secondary_source": secondary_url,
         }
-        report["cross_checked"] += matched
+
     report["mismatches"] = len(eligible) - report["cross_checked"]
     report["cross_check_rate"] = report["cross_checked"] / len(eligible)
-    if report["cross_checked"] < 5000 or report["cross_check_rate"] < 0.85:
+    if report["cross_checked"] < MIN_CROSS_CHECKED_RECORDS or report["cross_check_rate"] < MIN_CROSS_CHECK_RATE:
         raise RuntimeError(
             f"Cross-source coverage below acceptance threshold: {report['cross_checked']} "
-            f"rows, rate={report['cross_check_rate']:.3f}"
+            f"rows, rate={report['cross_check_rate']:.3f}, conflicts={report['score_conflicts']}, "
+            f"unmatched={report['unmatched']}"
         )
     ids = [item["provider_match_id"] for item in records]
     if len(ids) != len(set(ids)):
