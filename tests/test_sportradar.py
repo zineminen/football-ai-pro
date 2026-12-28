@@ -7,6 +7,26 @@ from app.providers.base import ProviderNotConfigured
 from app.providers.sportradar import SportradarAPIError, SportradarClient
 
 
+@pytest.fixture(autouse=True)
+def isolate_provider_quota_ledger(monkeypatch):
+    """Keep client tests isolated; dedicated quota tests exercise the shared ledger."""
+    from uuid import uuid4
+    import app.providers.sportradar as provider_module
+    from app.services.provider_quota import mark_provider_cooldown, reserve_provider_request
+
+    provider_key = f"sportradar-client-test-{uuid4().hex}"
+    monkeypatch.setattr(
+        provider_module,
+        "reserve_provider_request",
+        lambda endpoint: reserve_provider_request(endpoint, provider=provider_key),
+    )
+    monkeypatch.setattr(
+        provider_module,
+        "mark_provider_cooldown",
+        lambda _provider="sportradar", **kwargs: mark_provider_cooldown(provider_key, **kwargs),
+    )
+
+
 def client_with_response(response):
     def handler(request):
         assert request.url.path == "/soccer/trial/v4/en/competitions.json"
