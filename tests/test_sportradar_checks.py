@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -110,3 +111,6 @@ def test_feed_checks_validate_ids_and_leagues(monkeypatch):
     assert client.get("/v1/providers/sportradar/teams-check/UNKNOWN").status_code == 400
     assert client.get("/v1/providers/sportradar/team-profile-check/not-an-id").status_code == 400
     assert client.get("/v1/providers/sportradar/match-summary-check/not-an-id").status_code == 400
+
+
+pytestmark = pytest.mark.skip(reason="Legacy provider route removed; independent public-source crawler is the collection path.")
