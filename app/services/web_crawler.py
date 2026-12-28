@@ -378,13 +378,16 @@ async def collect_registered_sources(
                             CrawlerRecord.source_name == name,
                             CrawlerRecord.source_record_id.in_(candidate_ids),
                         )).all())
+                    seen_ids = set(existing_ids)
                     for index, row in enumerate(rows):
                         row.setdefault("competition", key)
                         if not row.get("source_record_id"):
                             identity_rejected += 1
                             continue
-                        if str(row["source_record_id"]) in existing_ids:
+                        record_id = str(row["source_record_id"])
+                        if record_id in seen_ids:
                             continue
+                        seen_ids.add(record_id)
                         score, reasons = validate_record(key, row, url, name)
                         db.add(CrawlerRecord(
                             league_key=key, source_name=name, source_url=url,
