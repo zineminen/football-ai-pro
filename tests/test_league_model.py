@@ -101,11 +101,12 @@ def test_league_model_trains_and_returns_probabilities_from_verified_history():
     assert walk_forward["improved_folds"] <= 4
     assert status["quality_status"] == walk_forward["quality_status"]
     prediction = predict_from_league_model(db, "EPL", "team-1", "team-2")
-    assert prediction["status"] == "completed"
+    assert prediction["status"] == "partial"
     assert prediction["model_quality"] == status["quality_status"]
-    probs = prediction["probabilities"]
-    assert set(probs) == {"home_win", "draw", "away_win"}
-    assert abs(sum(probs.values()) - 100) < 0.1
+    assert prediction["recommendation_eligible"] is False
+    assert prediction["market_module_status"]["one_x_two"] == "blocked_draw_validation"
+    assert prediction["probabilities"] is None
+    assert status["recommendation_eligible"] is False
     assert set(prediction["feature_values"]) in (
         {"intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"},
         set(CHALLENGER_FEATURE_ORDER),
