@@ -1,7 +1,7 @@
 """Server-side automatic Sportradar data-access validation.
 
-One upstream request is issued at a time. State is process-local and resets
-after a Render restart; this is a diagnostic runner, not durable ingestion.
+Provider-wide request pacing and cooldown are enforced by the durable shared
+quota ledger in app.services.provider_quota, not process-local timers.
 """
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import asyncio
 import logging
 import re
 import secrets
-import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
@@ -35,7 +34,7 @@ from app.providers.sportradar_checks import TARGETS, teams_check, season_info_ch
 router = APIRouter()
 logger = logging.getLogger("football_ai_pro.auto_collection")
 AUTO_LEAGUES = list(TARGETS)
-REQUEST_GAP_SECONDS = 1.1  # Trial default is 1 QPS; keep a small safety margin.
+REQUEST_GAP_SECONDS = 1.1  # Compatibility/config visibility only; pacing is enforced by the durable provider ledger.
 CYCLE_GAP_SECONDS = 24 * 60 * 60  # Budget the default 1,000-call rolling 30-day trial quota.
 ODDS_LOOKAHEAD_HOURS = 48
 MAX_ODDS_REQUESTS_PER_RUN = 2
@@ -48,7 +47,6 @@ MAX_SUMMARY_FALLBACK_PER_LEAGUE = 0  # Skip incomplete schedule scores and retry
 MAX_HALFTIME_BACKFILL_PER_LEAGUE = 2  # Two recent summary requests per league per daily pass, bounded by the trial quota.
 MAX_DETAILED_HISTORY_AGE_DAYS = 365  # Older events are archived to basic scores by the provider.
 MAX_UPCOMING_PREDICTIONS_PER_LEAGUE = 3  # Bound daily model runs without extra provider requests.
-_last_upstream_request_at = 0.0
 _season_catalogs: dict[str, list[str]] = {}
 _season_cursors: dict[str, int] = {league: 0 for league in AUTO_LEAGUES}
 _pinned_seasons: dict[str, str] = {}  # Keep draining a partially processed page before rotating seasons.
@@ -201,13 +199,8 @@ def _record(league: str, check_name: str, status: str, data: Any = None) -> None
 
 
 async def _invoke(league: str, check_name: str, fn: Callable[[], Awaitable[Any]]) -> Any:
-    global _last_upstream_request_at
     _state["current"] = {"league_key": league, "check": check_name}
     _state["updated_at"] = _now()
-    wait = REQUEST_GAP_SECONDS - (time.monotonic() - _last_upstream_request_at)
-    if wait > 0:
-        await asyncio.sleep(wait)
-    _last_upstream_request_at = time.monotonic()
     try:
         result = await fn()
         status = result.get("status", "accessible") if isinstance(result, dict) else "accessible"

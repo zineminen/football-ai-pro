@@ -5,7 +5,9 @@ all requested leagues/feeds are licensed or that match collection is complete.
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from statistics import median, pstdev
 from typing import Any
 
@@ -13,7 +15,7 @@ import httpx
 
 from app.config import settings
 from app.providers.base import ProviderNotConfigured, ProviderStatus
-from app.services.provider_quota import reserve_provider_request
+from app.services.provider_quota import mark_provider_cooldown, reserve_provider_request
 
 
 class SportradarAPIError(RuntimeError):
@@ -110,7 +112,7 @@ class SportradarClient:
             raise ValueError("SPORTRADAR_TIMEOUT_SECONDS must be positive.")
 
     @staticmethod
-    def _reserve_quota(endpoint: str) -> None:
+    async def _reserve_quota(endpoint: str) -> None:
         try:
             quota = reserve_provider_request(endpoint)
         except Exception:
@@ -119,12 +121,78 @@ class SportradarClient:
                 "Sportradar request blocked because the durable quota ledger is unavailable.",
             ) from None
         if not quota["allowed"]:
-            raise SportradarAPIError(
-                "trial_quota_guard",
-                f"Sportradar trial safety limit reached: {quota['used']}/{quota['limit']} requests "
-                f"in the rolling {quota['window_days']}-day window; upstream request was not sent.",
-                429,
-            )
+            reason = quota.get("reason", "trial_quota_guard")
+            if reason == "provider_cooldown":
+                category = "provider_cooldown"
+                message = "Sportradar requests are paused by a provider-wide cooldown."
+            elif reason == "provider_queue_backpressure":
+                category = "provider_queue_backpressure"
+                message = "Sportradar request queue is full; no upstream request was sent."
+            else:
+                category = "trial_quota_guard"
+                message = (
+                    f"Sportradar trial safety limit reached: {quota.get('used', 'unknown')}/"
+                    f"{quota.get('limit', 'unknown')} requests in the rolling "
+                    f"{quota.get('window_days', 'unknown')}-day window; upstream request was not sent."
+                )
+            raise SportradarAPIError(category, message, 429)
+        wait_seconds = float(quota.get("wait_seconds", 0) or 0)
+        if wait_seconds > 0:
+            await asyncio.sleep(wait_seconds)
+
+    @staticmethod
+    def _rate_limit_error(response: httpx.Response, product: str = "Sportradar") -> None:
+        """Classify Sportradar's two documented 429 families without leaking body data."""
+        header_type = str(response.headers.get("x-amzn-errortype", "")).lower()
+        body_markers = ""
+        try:
+            payload = response.json()
+            if isinstance(payload, dict):
+                body_markers = " ".join(
+                    str(payload.get(key, "")) for key in ("code", "type", "error", "__type", "message")
+                ).lower()
+        except ValueError:
+            body_markers = ""
+        markers = f"{header_type} {body_markers}"
+        retry_after_seconds = None
+        retry_after = response.headers.get("Retry-After")
+        if retry_after:
+            try:
+                retry_after_seconds = max(0.0, float(retry_after))
+            except ValueError:
+                try:
+                    retry_date = parsedate_to_datetime(retry_after)
+                    if retry_date.tzinfo is None:
+                        retry_date = retry_date.replace(tzinfo=timezone.utc)
+                    retry_after_seconds = max(
+                        0.0, (retry_date.astimezone(timezone.utc) - datetime.now(timezone.utc)).total_seconds()
+                    )
+                except (TypeError, ValueError, OverflowError):
+                    retry_after_seconds = None
+
+        if "limitexceededexception" in markers or "quota exceeded" in markers or "monthly quota" in markers:
+            category = "quota_exceeded"
+            cooldown = max(30 * 24 * 60 * 60, retry_after_seconds or 0)
+        elif "toomanyrequestsexception" in markers or "too many requests" in markers or "throttl" in markers:
+            category = "rate_limit_throttled"
+            cooldown = max(2.0, retry_after_seconds or 0)
+        else:
+            category = "rate_limit_unknown"
+            cooldown = max(60.0, retry_after_seconds or 0)
+
+        try:
+            mark_provider_cooldown("sportradar", seconds=cooldown, reason=category)
+        except Exception:
+            category = "rate_limit_cooldown_ledger_failed"
+        suffix = (
+            f" Retry after approximately {int(retry_after_seconds)} seconds."
+            if retry_after_seconds is not None else ""
+        )
+        raise SportradarAPIError(
+            category,
+            f"{product} returned HTTP 429 ({category}); no automatic retry was attempted.{suffix}",
+            429,
+        )
 
     def status(self) -> ProviderStatus:
         configured = bool(self._api_key and self._api_key.strip())
@@ -147,7 +215,7 @@ class SportradarClient:
         if not request_key or not request_key.strip():
             raise ProviderNotConfigured("Sportradar API key is not configured.")
 
-        self._reserve_quota(f"{api_family}/{feed_path}")
+        await self._reserve_quota(f"{api_family}/{feed_path}")
         url = f"{self.BASE_URL}/{api_family}/{self.access_level}/v4/{self.language}/{feed_path}.json"
         headers = {
             "accept": "application/json",
@@ -175,9 +243,7 @@ class SportradarClient:
         if status == 404:
             raise SportradarAPIError("endpoint", "Sportradar endpoint was not found.", status)
         if status == 429:
-            retry_after = response.headers.get("Retry-After")
-            suffix = f" Retry-After: {retry_after}." if retry_after else ""
-            raise SportradarAPIError("rate_limit", "Sportradar request quota/rate limit reached." + suffix, status)
+            self._rate_limit_error(response)
         if 500 <= status <= 599:
             raise SportradarAPIError("upstream", "Sportradar service returned a server error.", status)
         if status < 200 or status >= 300:
@@ -396,7 +462,7 @@ class SportradarClient:
         if not api_key or not api_key.strip():
             raise ProviderNotConfigured("SPORTRADAR_ODDS_API_KEY or SPORTRADAR_API_KEY is not configured.")
         endpoint = f"sports/{sport_id}/competitions"
-        self._reserve_quota(f"oddscomparison-prematch/{endpoint}")
+        await self._reserve_quota(f"oddscomparison-prematch/{endpoint}")
         url = f"https://api.sportradar.com/oddscomparison-prematch/{self.access_level}/v2/en/{endpoint}.json"
         try:
             async with httpx.AsyncClient(
@@ -415,7 +481,7 @@ class SportradarClient:
         if status == 404:
             raise SportradarAPIError("endpoint", "Odds Comparison competition coverage endpoint was not found.", status)
         if status == 429:
-            raise SportradarAPIError("rate_limit", "Odds Comparison request quota/rate limit reached.", status)
+            self._rate_limit_error(response, "Sportradar Odds Comparison")
         if status >= 500:
             raise SportradarAPIError("upstream", "Odds Comparison service returned a server error.", status)
         if status < 200 or status >= 300:
@@ -484,7 +550,7 @@ class SportradarClient:
         if not api_key or not api_key.strip():
             raise ProviderNotConfigured("SPORTRADAR_ODDS_API_KEY or SPORTRADAR_API_KEY is not configured.")
         endpoint = f"sports/{sport_id}/schedules/{date}/schedules"
-        self._reserve_quota(f"oddscomparison-prematch/{endpoint}")
+        await self._reserve_quota(f"oddscomparison-prematch/{endpoint}")
         url = f"https://api.sportradar.com/oddscomparison-prematch/{self.access_level}/v2/en/{endpoint}.json"
         try:
             async with httpx.AsyncClient(
@@ -508,7 +574,7 @@ class SportradarClient:
         if status == 404:
             raise SportradarAPIError("endpoint", "Odds Comparison daily schedules endpoint was not found.", status)
         if status == 429:
-            raise SportradarAPIError("rate_limit", "Odds Comparison request quota/rate limit reached.", status)
+            self._rate_limit_error(response, "Sportradar Odds Comparison")
         if status >= 500:
             raise SportradarAPIError("upstream", "Odds Comparison service returned a server error.", status)
         if status < 200 or status >= 300:
@@ -575,7 +641,7 @@ class SportradarClient:
         api_key = getattr(settings, "sportradar_odds_api_key", None) or self._api_key
         if not api_key or not api_key.strip():
             raise ProviderNotConfigured("SPORTRADAR_ODDS_API_KEY or SPORTRADAR_API_KEY is not configured.")
-        self._reserve_quota(f"oddscomparison-prematch/{sport_event_id}/sport_event_markets")
+        await self._reserve_quota(f"oddscomparison-prematch/{sport_event_id}/sport_event_markets")
         url = f"https://api.sportradar.com/oddscomparison-prematch/{self.access_level}/v2/en/sport_events/{sport_event_id}/sport_event_markets.json"
         try:
             async with httpx.AsyncClient(
@@ -594,7 +660,7 @@ class SportradarClient:
         if status == 404:
             raise SportradarAPIError("endpoint", "Odds Comparison event markets endpoint was not found.", status)
         if status == 429:
-            raise SportradarAPIError("rate_limit", "Odds Comparison request quota/rate limit reached.", status)
+            self._rate_limit_error(response, "Sportradar Odds Comparison")
         if status >= 500:
             raise SportradarAPIError("upstream", "Odds Comparison service returned a server error.", status)
         if status < 200 or status >= 300:
