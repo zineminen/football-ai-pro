@@ -1039,6 +1039,19 @@ async def _run_league(league: str, season_step: int = 0) -> bool:
         await _skip(league, "historical_summary_sample", "Schedule feed did not return a usable sample.")
         return True
     try:
+        identity_backfill = await asyncio.to_thread(
+            _backfill_existing_history_competition_identity, league, schedule
+        )
+        _record(
+            league,
+            "historical_competition_identity_backfill",
+            identity_backfill.get("status", "completed"),
+            identity_backfill,
+        )
+    except Exception as exc:
+        logger.exception("historical_competition_identity_backfill_failed league=%s", league)
+        _record(league, "historical_competition_identity_backfill", "failed", {"error_type": type(exc).__name__})
+    try:
         upcoming_result = await asyncio.to_thread(_persist_upcoming_predictions, league, schedule)
         _record(league, "upcoming_prediction", "accessible", upcoming_result)
     except Exception as exc:
