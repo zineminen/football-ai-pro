@@ -11,33 +11,90 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - name: Refresh confirmed upcoming fixtures
+      - name: Resolve current production branch commit
+        id: production
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected_commit=$(curl --fail --silent --show-error \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/zineminen/football-ai-pro/branches/feature%2Ffootball-ai-pro-3.10" \
+            | python -c 'import json,sys; print(json.load(sys.stdin)["commit"]["sha"])')
+          if ! [[ "$expected_commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Could not resolve production branch commit."
+            exit 1
+          fi
+          echo "expected_commit=$expected_commit" >> "$GITHUB_OUTPUT"
+          echo "Production branch commit: $expected_commit"
+
+      - name: Wait for the exact Render production commit
+        shell: bash
+        env:
+          EXPECTED_COMMIT: ${{ steps.production.outputs.expected_commit }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..32}; do
+            code=$(curl --silent --show-error -o readiness.json -w "%{http_code}" \
+              --connect-timeout 10 --max-time 20 \
+              https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+            echo "Render readiness HTTP: $code"
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("deployment_commit") == sys.argv[1] else 1)' "$EXPECTED_COMMIT"; then
+              echo "Verified exact deployed production commit: $EXPECTED_COMMIT"
+              exit 0
+            fi
+            if [ "$attempt" -lt 32 ]; then sleep 15; fi
+          done
+          echo "::error::Render did not expose the latest production branch commit; refusing to run against stale code."
+          cat readiness.json || true
+          exit 1
+
+      - name: Refresh confirmed adult upcoming fixtures once
         env:
           COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
         shell: bash
         run: |
+          set -euo pipefail
           if [ -z "$COLLECTION_TOKEN" ]; then
-            echo "Missing GitHub Actions secret FAP_COLLECTION_TOKEN."
+            echo "::error::Missing GitHub Actions secret FAP_COLLECTION_TOKEN."
             exit 1
           fi
-          for attempt in {1..6}; do
-            code=$(curl -sS -o response.json -w "%{http_code}" \
-              --connect-timeout 15 --max-time 240 \
-              -X POST \
-              -H "X-Collection-Token: $COLLECTION_TOKEN" \
-              https://football-ai-pro-api.onrender.com/v1/providers/sportradar/auto-check/upcoming/run || true)
-            echo "HTTP status: $code"
-            if [ "$code" -ge 200 ] && [ "$code" -lt 300 ]; then
-              cat response.json
-              exit 0
-            fi
-            cat response.json || true
-            if [ "$code" = "401" ] || [ "$code" = "404" ]; then
-              exit 1
-            fi
-            if [ "$attempt" -lt 6 ]; then sleep 20; fi
-          done
-          echo "Upcoming refresh endpoint did not become available."
-          exit 1
+          code=$(curl --silent --show-error -o response.json -w "%{http_code}" \
+            --connect-timeout 15 --max-time 240 \
+            --request POST \
+            --header "X-Collection-Token: $COLLECTION_TOKEN" \
+            --header "Accept: application/json" \
+            https://football-ai-pro-api.onrender.com/v1/providers/sportradar/auto-check/upcoming/run || true)
+          echo "Upcoming refresh HTTP $code"
+          cat response.json || true
+          if [ "$code" = "409" ]; then
+            echo "Another collection is active; fixture refresh is deferred to the next scheduled pass."
+            exit 0
+          fi
+          if [ "$code" != "200" ]; then
+            echo "::error::Upcoming fixture refresh failed; no retry was issued."
+            exit 1
+          fi
+          python - <<'PY'
+          import json
+          import sys
+          with open("response.json", encoding="utf-8") as stream:
+              report = json.load(stream)
+          if (
+              report.get("status") != "completed"
+              or report.get("leagues_processed") != report.get("leagues_total")
+              or report.get("failures")
+          ):
+              print("Upcoming fixture refresh is partial/failed:", json.dumps(report, ensure_ascii=False))
+              sys.exit(1)
+          print(
+              "Verified upcoming refresh:",
+              f"leagues={report.get('leagues_processed')}/{report.get('leagues_total')}",
+              f"fixtures={report.get('upcoming_fixtures_considered')}",
+              f"snapshots={report.get('baseline_snapshots_created')}",
+          )
+          PY
