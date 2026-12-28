@@ -10,6 +10,7 @@ import csv
 import io
 import json
 import os
+import unicodedata
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 
@@ -38,6 +39,12 @@ _LEAGUE_FEEDS = {
     "J_LEAGUE": ("JPN_1_j1-league", None, "Asia/Tokyo", None),
     "A_LEAGUE_MEN": ("AUS_1_a-league", None, "Australia/Sydney", None),
 }
+
+
+def _team_key(value: Any) -> str:
+    normalized = unicodedata.normalize("NFKD", str(value or "")).encode("ascii", "ignore").decode("ascii")
+    normalized = re.sub(r"\\b(fc|cf|afc|sc|club)\\b", " ", normalized, flags=re.I)
+    return re.sub(r"[^a-z0-9]+", "", normalized.casefold())
 
 
 def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
@@ -472,7 +479,7 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
         return date_value, home, away
 
     def make_id(date_value: str, home: str, away: str) -> str:
-        return f"{league_key}:{date_value}:{_identity_team(home)}:{_identity_team(away)}"
+        return f"{league_key}:{date_value}:{_team_key(home)}:{_team_key(away)}"
 
     if kind == "results_stats":
         for record in records:
