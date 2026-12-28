@@ -739,14 +739,42 @@ def audit_data_blocks(payload: dict[str, Any], blocks: dict[str, dict[str, Any]]
             and relevant_categories.intersection(set(item.get("data_categories") or []))
         })
         phase = spec["phase"]
+        block_observations = [item for item in source_observations if relevant_categories.intersection(set(item.get("data_categories") or []))]
+        observation_times = []
+        for observation in block_observations:
+            try:
+                observed_value = observation.get("observed_at")
+                if observed_value:
+                    observation_times.append(datetime.fromisoformat(str(observed_value).replace("Z", "+00:00")))
+            except ValueError:
+                continue
+        block_captured_dt = max(observation_times) if observation_times else captured_dt
         time_valid = None
-        if kickoff_dt and captured_dt:
+        if kickoff_dt and block_captured_dt:
             if phase == "pre":
-                time_valid = captured_dt < kickoff_dt
+                time_valid = block_captured_dt < kickoff_dt
             elif phase == "post":
-                time_valid = captured_dt >= kickoff_dt
+                time_valid = block_captured_dt >= kickoff_dt
             else:
                 time_valid = True
+        odds_quote_age_minutes = None
+        if block_key in {"14_odds", "15_market_movement"}:
+            current_quote_times = []
+            for quote in payload.get("_odds_quotes") or []:
+                if not isinstance(quote, dict) or quote.get("source_marks_opening") is True or not quote.get("captured_at"):
+                    continue
+                try:
+                    quote_time = datetime.fromisoformat(str(quote.get("captured_at")).replace("Z", "+00:00"))
+                    if kickoff_dt and quote_time < kickoff_dt:
+                        current_quote_times.append(quote_time)
+                except ValueError:
+                    continue
+            if not current_quote_times or block_captured_dt is None:
+                time_valid = False
+            else:
+                latest_quote_time = max(current_quote_times)
+                odds_quote_age_minutes = round((block_captured_dt - latest_quote_time).total_seconds() / 60.0, 2)
+                time_valid = bool(time_valid is True and -5 <= odds_quote_age_minutes <= 30)
         numeric_issues = []
         def walk_numeric(field_name: str, value: Any):
             if isinstance(value, dict):
@@ -759,7 +787,7 @@ def audit_data_blocks(payload: dict[str, Any], blocks: dict[str, dict[str, Any]]
                 yield field_name, value
         for field, value in block.items():
             for nested_field, item in walk_numeric(field, value):
-                if item < 0:
+                if item < 0 and not any(token in nested_field for token in ("line", "handicap", "movement", "change")):
                     numeric_issues.append(f"{nested_field}:negative")
                 if ("rate" in nested_field or "possession" in nested_field) and item > 100:
                     numeric_issues.append(f"{nested_field}:over_100")
@@ -775,6 +803,7 @@ def audit_data_blocks(payload: dict[str, Any], blocks: dict[str, dict[str, Any]]
             "independent_source_count": len(independent_sources),
             "independent_sources": independent_sources,
             "time_valid": time_valid,
+            "odds_quote_age_minutes": odds_quote_age_minutes if block_key in {"14_odds", "15_market_movement"} else None,
             "match_identity_valid": identity_ok,
             "numeric_anomaly_checks": "failed" if numeric_issues else "passed",
             "numeric_anomalies": numeric_issues,
