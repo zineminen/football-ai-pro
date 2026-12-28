@@ -530,6 +530,68 @@ async def collect_registered_sources(
     if not sources:
         return {"status": "no_sources_registered", "league_key": key, "sources_attempted": 0,
                 "stored": 0, "note": "No verified multi-source feed is registered for this league; no single-site fallback is presented as multi-source."}
+
+    # Global one-time migration must run before any source can be skipped as fresh.
+    # It consolidates duplicate observations across every enabled league, then adds
+    # a database uniqueness guard so concurrent collection cannot reinsert a fixture.
+    if not dry_run:
+        migration_now = datetime.now(timezone.utc)
+        with SessionLocal() as db:
+            pending_identity_count = db.scalar(
+                select(func.count()).select_from(CrawlerRecord).where(
+                    CrawlerRecord.canonical_identity_checked.is_(False)
+                )
+            ) or 0
+            if pending_identity_count:
+                legacy_rows = list(db.scalars(select(CrawlerRecord).order_by(
+                    CrawlerRecord.league_key.asc(), CrawlerRecord.id.asc()
+                )))
+                canonical_rows: dict[tuple[str, str], CrawlerRecord] = {}
+                for legacy in legacy_rows:
+                    legacy.payload = legacy.payload or {}
+                    legacy_league = legacy.league_key
+                    legacy_key = canonical_match_key(legacy_league, legacy.payload)
+                    legacy.canonical_identity_checked = True
+                    if not legacy_key:
+                        continue
+                    identity = (legacy_league, legacy_key)
+                    prior = canonical_rows.get(identity)
+                    if prior:
+                        duplicate_payload = legacy.payload
+                        prior.payload = _merge_source_observation(
+                            prior.payload or {}, duplicate_payload, legacy.source_name,
+                            legacy.source_url, legacy.source_record_id)
+                        prior_observations = list(prior.payload.get("_source_observations") or [])
+                        for observation in duplicate_payload.get("_source_observations") or []:
+                            if observation not in prior_observations:
+                                prior_observations.append(observation)
+                        prior.payload["_source_observations"] = prior_observations
+                        prior_conflicts = list(prior.payload.get("_field_conflicts") or [])
+                        for conflict in duplicate_payload.get("_field_conflicts") or []:
+                            if conflict not in prior_conflicts:
+                                prior_conflicts.append(conflict)
+                        if prior_conflicts:
+                            prior.payload["_field_conflicts"] = prior_conflicts
+                        score, reasons = validate_record(
+                            legacy_league, prior.payload, prior.source_url, prior.source_name)
+                        prior.quality_score, prior.reasons = score, reasons
+                        prior.status = "quarantined" if not reasons else "rejected"
+                        prior.quality_score = max(prior.quality_score or 0, legacy.quality_score or 0)
+                        db.delete(legacy)
+                    else:
+                        legacy.canonical_match_key = legacy_key
+                        canonical_rows[identity] = legacy
+                for (legacy_league, _), canonical in canonical_rows.items():
+                    canonical.payload["_block_payloads"] = build_block_payloads(
+                        canonical.payload, canonical.source_name,
+                        canonical.pulled_at or migration_now, canonical.status, "backfilled")
+                db.flush()
+            db.execute(text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_crawler_match_identity "
+                "ON crawler_quarantine_records (league_key, canonical_match_key)"
+            ))
+            db.commit()
+
     source_results = []
     total_seen = total_stored = 0
     async with httpx.AsyncClient(timeout=25, follow_redirects=False,
@@ -572,54 +634,6 @@ async def collect_registered_sources(
                 odds_stored = 0
                 identity_rejected = 0
                 with SessionLocal() as db:
-                    # One-time full canonicalization consolidates the previous multi-provider
-                    # duplicate rows while retaining source observations and field conflicts.
-                    pending_identity_count = db.scalar(select(func.count()).select_from(CrawlerRecord).where(
-                        CrawlerRecord.league_key == key,
-                        CrawlerRecord.canonical_identity_checked.is_(False),
-                    )) or 0
-                    if pending_identity_count:
-                        legacy_rows = list(db.scalars(select(CrawlerRecord).where(
-                            CrawlerRecord.league_key == key
-                        ).order_by(CrawlerRecord.id.asc())))
-                        canonical_rows: dict[str, CrawlerRecord] = {}
-                        for legacy in legacy_rows:
-                            legacy.payload = legacy.payload or {}
-                            legacy_key = canonical_match_key(key, legacy.payload)
-                            legacy.canonical_identity_checked = True
-                            if not legacy_key:
-                                continue
-                            prior = canonical_rows.get(legacy_key)
-                            if prior:
-                                duplicate_payload = legacy.payload
-                                prior.payload = _merge_source_observation(
-                                    prior.payload or {}, duplicate_payload, legacy.source_name,
-                                    legacy.source_url, legacy.source_record_id)
-                                prior_observations = list(prior.payload.get("_source_observations") or [])
-                                for observation in duplicate_payload.get("_source_observations") or []:
-                                    if observation not in prior_observations:
-                                        prior_observations.append(observation)
-                                prior.payload["_source_observations"] = prior_observations
-                                prior_conflicts = list(prior.payload.get("_field_conflicts") or [])
-                                for conflict in duplicate_payload.get("_field_conflicts") or []:
-                                    if conflict not in prior_conflicts:
-                                        prior_conflicts.append(conflict)
-                                if prior_conflicts:
-                                    prior.payload["_field_conflicts"] = prior_conflicts
-                                prior.quality_score = max(prior.quality_score or 0, legacy.quality_score or 0)
-                                db.delete(legacy)
-                            else:
-                                legacy.canonical_match_key = legacy_key
-                                canonical_rows[legacy_key] = legacy
-                        for canonical in canonical_rows.values():
-                            canonical.payload["_block_payloads"] = build_block_payloads(
-                                canonical.payload, canonical.source_name, canonical.pulled_at or now_utc,
-                                canonical.status, "backfilled")
-                        db.flush()
-                    db.execute(text(
-                        "CREATE UNIQUE INDEX IF NOT EXISTS uq_crawler_match_identity "
-                        "ON crawler_quarantine_records (league_key, canonical_match_key)"
-                    ))
                     for row in rows:
                         row.setdefault("competition", key)
                         if not row.get("source_record_id"):
