@@ -1066,13 +1066,14 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
             absent.append({"player": _sm_name(player_obj) or item.get("player_name"), "reason": _sm_name(item.get("type")) or _sm_name(sideline_obj.get("type")) or _sm_name(sideline_obj.get("category")) or item.get("category"), "status": sideline_obj.get("description") or item.get("description") or item.get("status"), "start_date": item.get("start_date"), "end_date": item.get("end_date")})
         stats_items = _sm_data(fixture.get("statistics"))
         stats_items = stats_items if isinstance(stats_items, list) else []
-        stat_map = {"ball possession": "possession", "possession": "possession", "total shots": "shots", "shots": "shots", "shots on target": "shots_on_target", "passes": "passes", "passes accuracy": "pass_completion_rate", "pass accuracy": "pass_completion_rate", "fouls": "fouls", "corners": "corners", "offsides": "offsides", "yellow cards": "yellow_cards", "red cards": "red_cards", "expected goals": "xg", "xg": "xg"}
+        stat_map = {"ball possession": "possession", "possession": "possession", "total shots": "shots", "shots": "shots", "shots on target": "shots_on_target", "passes": "passes", "passes accuracy": "pass_completion_rate", "pass accuracy": "pass_completion_rate", "fouls": "fouls", "corners": "corners", "offsides": "offsides", "yellow cards": "yellow_cards", "red cards": "red_cards", "expected goals": "xg", "xg": "xg", "tackles": "tackles", "interceptions": "interceptions", "blocked shots": "blocked_shots", "saves": "saves", "crosses": "crosses", "crosses accuracy": "cross_completion_rate", "big chances": "big_chances", "shots inside box": "box_shots", "shots inside the box": "box_shots", "touches in opposition box": "box_touches", "expected goals on target": "xgot", "xgot": "xgot", "expected assists": "xa", "xa": "xa"}
         team_stats = {}
         for stat in stats_items:
             if not isinstance(stat, dict): continue
             field = stat_map.get((_sm_name(stat.get("type")) or stat.get("type_name") or "").lower())
             side = side_by_id.get(str(stat.get("participant_id") or ""))
-            value = _sm_number(stat.get("data") or stat.get("value"))
+            stat_value = stat.get("data") if stat.get("data") is not None else stat.get("value")
+            value = _sm_number(stat_value)
             if field and side and value is not None: team_stats.setdefault(field, {})[side] = value
         events = _sm_data(fixture.get("events"))
         events = events if isinstance(events, list) else []
