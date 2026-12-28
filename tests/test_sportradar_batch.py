@@ -997,15 +997,19 @@ def test_odds_schedule_filter_excludes_youth_and_unconfigured_competitions():
         {"sport_event_id": "sr:sport_event:3", "competition_id": "sr:competition:999",
          "competitors": [{"age_group": None}]},
         {"sport_event_id": "sr:sport_event:4", "competition_id": "sr:competition:17",
-         "competitors": [{"age_group": "U21"}]},
+         "competitors": [{"age_group": "U16"}]},
         {"sport_event_id": "sr:sport_event:5", "competition_id": "sr:competition:17",
          "competitors": [{"age_group": "senior"}]},
+        {"sport_event_id": "sr:sport_event:6", "competition_id": "sr:competition:17",
+         "competitors": [{"age_group": "under-15"}]},
+        {"sport_event_id": "sr:sport_event:7", "competition_id": "sr:competition:17",
+         "competitors": [{"age_group": "youth"}]},
     ])
     assert result["eligible_count"] == 2
     assert {x["sport_event_id"] for x in result["eligible_events"]} == {
         "sr:sport_event:1", "sr:sport_event:5"
     }
-    assert result["excluded_count"] == 3
+    assert result["excluded_count"] == 5
     assert result["unconfirmed_count"] == 0
     assert "youth age groups excluded" in result["eligibility_policy"]
 
