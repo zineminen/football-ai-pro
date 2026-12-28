@@ -557,6 +557,7 @@ async def sportradar_upcoming_schedule_check(league_key: str):
         "LIGUE_1": {"name": "Ligue 1", "season_id": "sr:season:140780", "competition_id": "sr:competition:34"},
         "J_LEAGUE": {"name": "J1 League", "season_id": "sr:season:142740", "competition_id": "sr:competition:196"},
         "A_LEAGUE_MEN": {"name": "A-League", "season_id": "sr:season:144174", "competition_id": "sr:competition:136"},
+        "EFL_CHAMPIONSHIP": {"name": "EFL Championship", "season_id": "sr:season:118699", "competition_id": "sr:competition:18"},
     }
     key = league_key.upper()
     target = targets.get(key)
