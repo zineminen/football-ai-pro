@@ -15,7 +15,7 @@ def test_automatic_validation_status_is_read_only():
     assert response.status_code == 200
     body = response.json()
     assert body["enabled"] is True
-    assert body["total"] == 14  # seven current-season schedules + seven half-time summary backfills
+    assert body["total"] == 16  # eight configured adult leagues + eight half-time summary backfills
     assert isinstance(body["results"], list)
 
 
@@ -28,7 +28,7 @@ def test_automatic_validation_page_does_not_require_browser_runner():
     assert "开始 / 继续自动验证" not in response.text
 
 
-def test_automatic_validation_runner_targets_seven_adult_leagues():
+def test_automatic_validation_runner_targets_configured_adult_leagues():
     import app.providers.sportradar_batch as automatic
 
     assert automatic.AUTO_LEAGUES == [
@@ -39,6 +39,7 @@ def test_automatic_validation_runner_targets_seven_adult_leagues():
         "LIGUE_1",
         "J_LEAGUE",
         "A_LEAGUE_MEN",
+        "EFL_CHAMPIONSHIP",
     ]
     assert automatic.CHECKS_PER_LEAGUE == 1
     assert 1.0 <= automatic.REQUEST_GAP_SECONDS < 2.0  # Sportradar trial default is 1 QPS
@@ -983,7 +984,7 @@ def test_odds_competition_coverage_matches_exact_adult_league_ids_and_keeps_unkn
         # A similarly named competition with another ID must not be joined.
         {"id": "sr:competition:999", "name": "Serie A", "gender": "men", "markets": True},
     ])
-    assert result["league_count"] == 7
+    assert result["league_count"] == 8
     assert result["leagues"]["EPL"]["coverage_status"] == "covered"
     assert result["leagues"]["LALIGA"]["coverage_status"] == "not_covered"
     assert result["leagues"]["J_LEAGUE"]["coverage_status"] == "gender_unconfirmed_or_not_mens"
