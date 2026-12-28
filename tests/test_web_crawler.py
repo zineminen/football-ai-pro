@@ -60,6 +60,7 @@ def test_default_registry_uses_independent_public_sites_and_only_enabled_leagues
     providers = {item["provider"] for feeds in registry.values() for item in feeds}
     assert "open-matchday" in providers
     assert "openfootball" in providers
+    assert "football-data.co.uk" in providers
     assert not any(any(marker.replace("_", "").replace("-", "") in
                        item["provider"].replace("_", "").replace("-", "")
                        for marker in EXCLUDED_PROVIDER_MARKERS)
@@ -96,3 +97,21 @@ def test_open_matchday_csv_normalizes_fixture_and_preserves_upstream_attribution
     assert rows[0]["away_team"] == "Chelsea"
     assert rows[0]["_upstream_source"] == "ESPN"
     assert rows[0]["result_label"]["away_score"] == 1
+
+
+def test_football_data_csv_parser_maps_date_teams_and_score_labels():
+    from app.services.source_adapters import parse_source_payload
+
+    payload = b"Date,Time,HomeTeam,AwayTeam,FTHG,FTAG,HTHG,HTAG\\n27/12/26,15:00,Arsenal,Chelsea,2,1,1,0\\n"
+    source = {
+        "timezone": "Europe/London", "competition_scope": "adult_men_first_team",
+        "date_field": "Date", "time_field": "Time", "home_field": "HomeTeam",
+        "away_field": "AwayTeam", "full_time_home_field": "FTHG",
+        "full_time_away_field": "FTAG", "half_time_home_field": "HTHG",
+        "half_time_away_field": "HTAG",
+    }
+    rows = parse_source_payload(payload, "text/csv", "csv", source_config=source, league_key="EPL")
+    assert rows[0]["source_record_id"] == "EPL:27/12/26:Arsenal:Chelsea"
+    assert rows[0]["result_label"]["home_score"] == 2
+    assert rows[0]["result_label"]["half_away_score"] == 0
+    assert rows[0]["is_adult_competition"] is True
