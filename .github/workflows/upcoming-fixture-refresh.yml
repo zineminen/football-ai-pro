@@ -5,6 +5,7 @@ on:
       - feature/football-ai-pro-3.10
     paths:
       - .github/dispatch/once.txt
+      - .github/dispatch/after-cooldown.txt
   schedule:
     - cron: "0 12 * * *"
   workflow_dispatch:
