@@ -525,10 +525,12 @@ def test_sportmonks_fixture_parser_maps_bookmakers_venue_referee_events_and_shot
     now = datetime.now(timezone.utc)
     kickoff = now - timedelta(days=1)
     stamp = (kickoff - timedelta(minutes=30)).isoformat()
-    lineups = [{"player_id": n, "participant_id": 1, "player": {"data": {"id": n, "name": f"Home Player {n}"}},
-                "type": {"data": {"name": "Starting XI"}}, "formation_field": f"1:{n}"} for n in range(1, 12)] +
-               [{"player_id": n + 100, "participant_id": 2, "player": {"data": {"id": n + 100, "name": f"Away Player {n}"}},
-                 "type": {"data": {"name": "Starting XI"}}, "formation_field": f"1:{n}"} for n in range(1, 12)]
+    lineups = (
+        [{"player_id": n, "participant_id": 1, "player": {"data": {"id": n, "name": f"Home Player {n}"}},
+          "type": {"data": {"name": "Starting XI"}}, "formation_field": f"1:{n}"} for n in range(1, 12)]
+        + [{"player_id": n + 100, "participant_id": 2, "player": {"data": {"id": n + 100, "name": f"Away Player {n}"}},
+           "type": {"data": {"name": "Starting XI"}}, "formation_field": f"1:{n}"} for n in range(1, 12)]
+    )
     odds = []
     for market_id, market_name, labels, line_field, line_value in [
         (1, "3 Way Result", [("Home", 2.0), ("Draw", 3.5), ("Away", 4.0)], None, None),
