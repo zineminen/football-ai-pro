@@ -1,6 +1,11 @@
 name: sportradar-lineup-injury-collection
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/sportradar-lineup-injury-collection.yml"
   # One fixture per six-hour UTC slot; the API rotates leagues and caps this at two calls.
   schedule:
     - cron: "0 */6 * * *"
