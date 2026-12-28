@@ -6,6 +6,10 @@ on:
     paths:
       - .github/dispatch/once.txt
       - .github/dispatch/after-cooldown.txt
+      - app/main.py
+      - app/services/web_crawler.py
+      - tests/test_web_crawler.py
+      - .github/workflows/upcoming-fixture-refresh.yml
   schedule:
     - cron: "0 12 * * *"
   workflow_dispatch:
