@@ -276,6 +276,11 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
         if isinstance(ht, list) and len(ht) == 2:
             half_home, half_away = ht[0], ht[1]
         finished = home_score not in (None, "") and away_score not in (None, "")
+        if espn_competition:
+            espn_status = espn_competition.get("status", {}).get("type", {})
+            finished = espn_status.get("completed") is True
+            if not finished:
+                home_score, away_score = None, None
         row["match_status"] = "finished" if finished else "scheduled"
         row["feature_scope"] = "outcome_label_only"
         row["result_label"] = {
