@@ -101,17 +101,23 @@ def validate_record(league_key: str, row: dict[str, Any], source_url: str, sourc
     competition = " ".join(str(row.get(k) or "") for k in ("competition", "home_team", "away_team"))
     if YOUTH_MARKERS.search(competition):
         reasons.append("youth_or_women_competition_excluded")
-    for field in ("source_record_id", "home_team", "away_team", "kickoff_utc"):
+    for field in ("source_record_id", "home_team", "away_team"):
         if not row.get(field):
             reasons.append(f"missing_{field}")
+    if row.get("historical_only") is True:
+        if not row.get("match_date"):
+            reasons.append("missing_match_date")
+    elif not row.get("kickoff_utc"):
+        reasons.append("missing_kickoff_utc")
     if row.get("home_team") and row.get("away_team") and str(row["home_team"]).strip().casefold() == str(row["away_team"]).strip().casefold():
         reasons.append("same_home_and_away_team")
-    try:
-        kickoff = datetime.fromisoformat(str(row.get("kickoff_utc", "")).replace("Z", "+00:00"))
-        if kickoff.tzinfo is None:
-            reasons.append("kickoff_timezone_missing")
-    except (TypeError, ValueError):
-        reasons.append("invalid_kickoff_utc")
+    if row.get("kickoff_utc"):
+        try:
+            kickoff = datetime.fromisoformat(str(row.get("kickoff_utc", "")).replace("Z", "+00:00"))
+            if kickoff.tzinfo is None:
+                reasons.append("kickoff_timezone_missing")
+        except (TypeError, ValueError):
+            reasons.append("invalid_kickoff_utc")
     if not _safe_url(source_url):
         reasons.append("source_url_not_public_https")
     # Scores/results and post-match stats may only be stored as post-match labels.
