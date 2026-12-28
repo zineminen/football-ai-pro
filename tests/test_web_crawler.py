@@ -62,6 +62,9 @@ def test_default_registry_uses_independent_public_sites_and_only_enabled_leagues
     assert "openfootball" in providers
     assert "football-data.co.uk" in providers
     assert "espn" in providers
+    for league in ("EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A", "BUNDESLIGA",
+                   "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN"):
+        assert any(item["provider"] == "espn" for item in registry[league])
     assert not any(any(marker.replace("_", "").replace("-", "") in
                        item["provider"].replace("_", "").replace("-", "")
                        for marker in EXCLUDED_PROVIDER_MARKERS)
