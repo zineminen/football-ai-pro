@@ -80,7 +80,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             feeds[1]["data_categories"] = ["05_result_labels", "16_postmatch_team_stats"]
             feeds[1]["provided_fields"] = {
                 "05_result_labels": ["full_time_score", "half_time_score", "result_1x2", "total_goals", "goal_difference", "both_teams_scored"],
-                "16_postmatch_team_stats": ["possession", "shots", "shots_on_target", "passes", "pass_completion_rate", "fouls", "corners", "offsides", "yellow_cards", "red_cards", "xg"],
+                "16_postmatch_team_stats": ["possession", "shots", "shots_on_target", "passes", "pass_completion_rate", "fouls", "corners", "offsides", "yellow_cards", "red_cards", "blocked_shots", "saves", "crosses", "cross_completion_rate", "tackles", "interceptions", "xg", "xgot", "xa", "big_chances", "box_shots", "box_touches"],
             }
             feeds.append({
                 "name": "open-matchday-goals", "provider": "open-matchday",
@@ -243,7 +243,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "10_lineup": ["lineup_confirmed", "lineup_published_at", "formation", "starting_xi", "substitutes", "player_positions", "shirt_numbers", "captain", "absent_players", "injury_suspension_list", "expected_starting_xi", "expected_lineup_status"],
                 "14_odds": ["european_1x2_odds", "asian_handicap_odds", "over_under_odds", "bookmaker", "multi_bookmaker_average"],
                 "15_market_movement": ["current_line", "current_water", "line_change_timestamp", "bookmaker_disagreement", "odds_volatility"],
-                "16_postmatch_team_stats": ["possession", "shots", "shots_on_target", "passes", "pass_completion_rate", "fouls", "corners", "offsides", "yellow_cards", "red_cards", "xg"],
+                "16_postmatch_team_stats": ["possession", "shots", "shots_on_target", "passes", "pass_completion_rate", "fouls", "corners", "offsides", "yellow_cards", "red_cards", "blocked_shots", "saves", "crosses", "cross_completion_rate", "tackles", "interceptions", "xg", "xgot", "xa", "big_chances", "box_shots", "box_touches"],
                 "17_postmatch_player_stats": ["player_rating", "minutes", "goals", "assists", "shots", "key_passes", "crosses", "tackles", "interceptions", "clearances", "blocks", "saves", "xg", "xa"],
                 "18_event_timeline": ["goals", "yellow_cards", "red_cards", "substitutions", "var", "penalties", "own_goals", "stoppage_time", "event_time", "player", "team", "event_sequence"],
             },
