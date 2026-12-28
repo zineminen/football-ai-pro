@@ -27,6 +27,7 @@ from app.providers.sportradar_checks import router as sportradar_checks_router
 from app.providers.sportradar_batch import router as sportradar_batch_router
 from app.services.odds_fusion_experiment import router as odds_fusion_experiment_router
 from app.services.result_reconciliation import extract_official_results
+from app.services.strict_history_import import router as strict_history_import_router
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +43,7 @@ app.include_router(sportradar_checks_router)
 app.include_router(sportradar_batch_router)
 app.include_router(odds_fusion_experiment_router)
 app.include_router(api_football_checks_router)
+app.include_router(strict_history_import_router)
 _last_sportradar_test_at = 0.0
 _last_sportradar_coverage_at = 0.0
 _last_sportradar_seasons_at = 0.0
