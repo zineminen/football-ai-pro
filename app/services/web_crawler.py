@@ -1341,16 +1341,24 @@ async def collect_registered_sources(
                 odds_stored = 0
                 identity_rejected = 0
                 with SessionLocal() as db:
+                    # Load odds-fixture identities once; avoid rescanning all records for every bookmaker row.
+                    external_ids = {str(row.get("openmatchday_match_id")) for row in rows
+                                    if row.get("openmatchday_match_id") and not (row.get("home_team") and row.get("away_team"))}
+                    openmatchday_reference_map = {}
+                    if external_ids:
+                        references = db.scalars(select(CrawlerRecord).where(
+                            CrawlerRecord.league_key == key,
+                            CrawlerRecord.canonical_match_key.is_not(None),
+                        ).order_by(CrawlerRecord.id.asc())).all()
+                        for item in references:
+                            external_id = str((item.payload or {}).get("openmatchday_match_id") or "")
+                            if external_id in external_ids:
+                                openmatchday_reference_map.setdefault(external_id, item)
                     for row in rows:
                         # Resolve bookmaker-only rows against the earlier odds-fixture index.
                         external_match_id = row.get("openmatchday_match_id")
                         if external_match_id and not (row.get("home_team") and row.get("away_team")):
-                            references = db.scalars(select(CrawlerRecord).where(
-                                CrawlerRecord.league_key == key,
-                                CrawlerRecord.canonical_match_key.is_not(None),
-                            ).order_by(CrawlerRecord.id.asc())).all()
-                            reference = next((item for item in references
-                                              if (item.payload or {}).get("openmatchday_match_id") == external_match_id), None)
+                            reference = openmatchday_reference_map.get(str(external_match_id))
                             if reference is not None:
                                 ref_payload = reference.payload or {}
                                 for field_name in ("home_team", "away_team", "match_date", "kickoff_utc", "match_status"):
