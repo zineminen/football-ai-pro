@@ -217,6 +217,18 @@ def build_block_payloads(row: dict[str, Any], source_name: str, pulled_at: datet
                     value = [event.get("scorer") for event in events if event.get("scorer")] or value
                 elif field == "team":
                     value = [event.get("side") for event in events if event.get("side")] or value
+            elif block_key == "06_team_form":
+                derived = row.get("derived_team_form") if isinstance(row.get("derived_team_form"), dict) else {}
+                value = derived.get(field, value)
+            elif block_key == "09_player_workload":
+                derived = row.get("derived_player_workload") if isinstance(row.get("derived_player_workload"), dict) else {}
+                value = derived.get(field, value)
+            elif block_key == "12_schedule_density":
+                derived = row.get("derived_schedule_density") if isinstance(row.get("derived_schedule_density"), dict) else {}
+                value = derived.get(field, value)
+            elif block_key == "13_table_pressure":
+                derived = row.get("derived_table_pressure") if isinstance(row.get("derived_table_pressure"), dict) else {}
+                value = derived.get(field, value)
             elif block_key == "07_team_technical_trends":
                 derived = row.get("derived_team_technical_trends") if isinstance(row.get("derived_team_technical_trends"), dict) else {}
                 value = derived.get(field, value)
