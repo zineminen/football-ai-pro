@@ -172,8 +172,11 @@ def _summarize_prematch_markets(markets: list[dict[str, Any]]) -> dict[str, Any]
             elif "asian handicap" in market_name_key or "total" in market_name_key or "over under" in market_name_key:
                 expected_outcomes = 2
             else:
-                expected_outcomes = 2
-            if len(implied) != expected_outcomes:
+                expected_outcomes = None
+            if (
+                (expected_outcomes is not None and len(implied) != expected_outcomes)
+                or (expected_outcomes is None and len(implied) not in {2, 3})
+            ):
                 continue
             total = sum(implied.values())
             if total <= 0:
