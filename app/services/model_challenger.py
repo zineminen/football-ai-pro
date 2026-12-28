@@ -27,6 +27,15 @@ FEATURE_ORDER = [
     "away_recent_draw_rate",
     "combined_recent_goals_for",
     "combined_recent_goals_against",
+    "home_recent_draw_rate_last10",
+    "away_recent_draw_rate_last10",
+    "home_venue_draw_rate",
+    "away_venue_draw_rate",
+    "head_to_head_draw_rate_last5",
+    "head_to_head_goals_total_last5",
+    "absolute_venue_points_gap",
+    "combined_venue_goals_for",
+    "combined_venue_goals_against",
 ]
 
 
@@ -48,10 +57,14 @@ def _team_features(
     ratings: dict[str, float],
     histories: dict[str, list[dict[str, Any]]],
     kickoff: datetime | None,
+    pair_histories: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[float]:
     home = histories.get(home_id, [])
     away = histories.get(away_id, [])
     home_recent, away_recent = home[-5:], away[-5:]
+    home_recent10, away_recent10 = home[-10:], away[-10:]
+    pair_key = f"{min(home_id, away_id)}|{max(home_id, away_id)}"
+    head_to_head = (pair_histories or {}).get(pair_key, [])[-5:]
     home_at_home = [row for row in home if row["venue"] == "home"][-5:]
     away_away = [row for row in away if row["venue"] == "away"][-5:]
 
@@ -63,11 +76,21 @@ def _team_features(
     home_ga, away_ga = _avg(home_recent, "goals_against"), _avg(away_recent, "goals_against")
     home_draw_rate = _avg(home_recent, "is_draw")
     away_draw_rate = _avg(away_recent, "is_draw")
+    home_draw_rate10 = _avg(home_recent10, "is_draw")
+    away_draw_rate10 = _avg(away_recent10, "is_draw")
+    home_venue_draw_rate = _avg(home_at_home, "is_draw")
+    away_venue_draw_rate = _avg(away_away, "is_draw")
+    h2h_draw_rate = _avg(head_to_head, "is_draw")
+    h2h_goals_total = _avg(head_to_head, "total_goals")
 
     home_venue_points = _avg(home_at_home, "points")
     away_venue_points = _avg(away_away, "points")
     home_venue_gd = _avg(home_at_home, "goal_difference")
     away_venue_gd = _avg(away_away, "goal_difference")
+    home_venue_gf = _avg(home_at_home, "goals_for")
+    away_venue_gf = _avg(away_away, "goals_for")
+    home_venue_ga = _avg(home_at_home, "goals_against")
+    away_venue_ga = _avg(away_away, "goals_against")
 
     rest_difference = 0.0
     target = _utc(kickoff)
@@ -95,6 +118,15 @@ def _team_features(
         away_draw_rate,
         (home_gf + away_gf) / 4.0,
         (home_ga + away_ga) / 4.0,
+        home_draw_rate10,
+        away_draw_rate10,
+        home_venue_draw_rate,
+        away_venue_draw_rate,
+        h2h_draw_rate,
+        h2h_goals_total / 3.0,
+        abs(home_venue_points - away_venue_points) / 3.0,
+        (home_venue_gf + away_venue_gf) / 4.0,
+        (home_venue_ga + away_venue_ga) / 4.0,
     ]
 
 
@@ -102,6 +134,7 @@ def build_challenger_rows(records: list[Any]) -> tuple[list[tuple[list[float], i
     """Build strictly pre-kickoff feature rows; simultaneous fixtures share state."""
     ratings: dict[str, float] = {}
     histories: dict[str, list[dict[str, Any]]] = {}
+    pair_histories: dict[str, list[dict[str, Any]]] = {}
     rows: list[tuple[list[float], int]] = []
     group_keys: list[Any] = []
 
@@ -127,7 +160,7 @@ def build_challenger_rows(records: list[Any]) -> tuple[list[tuple[list[float], i
             home_id, away_id = str(record.home_team_id), str(record.away_team_id)
             home_score, away_score = int(record.home_score), int(record.away_score)
             label = 0 if home_score > away_score else 1 if home_score == away_score else 2
-            rows.append((_team_features(home_id, away_id, ratings, histories, kickoff), label))
+            rows.append((_team_features(home_id, away_id, ratings, histories, kickoff, pair_histories), label))
             group_keys.append(kickoff)
             pending.append((record, label, home_score, away_score, 0))
 
@@ -158,10 +191,16 @@ def build_challenger_rows(records: list[Any]) -> tuple[list[tuple[list[float], i
                 "goal_difference": away_score - home_score,
                 "is_draw": 1.0 if label == 1 else 0.0,
             })
+            pair_key = f"{min(home_id, away_id)}|{max(home_id, away_id)}"
+            pair_histories.setdefault(pair_key, []).append({
+                "is_draw": 1.0 if label == 1 else 0.0,
+                "total_goals": float(home_score + away_score),
+            })
 
     state = {
         "team_ratings": ratings,
         "team_histories": {team: history[-30:] for team, history in histories.items()},
+        "pair_histories": {pair: history[-5:] for pair, history in pair_histories.items()},
         "feature_order": FEATURE_ORDER,
     }
     return rows, state, group_keys
@@ -175,7 +214,8 @@ def challenger_features_for_prediction(
 ) -> list[float]:
     ratings = state.get("team_ratings", {})
     histories = state.get("team_histories", {})
-    return _team_features(home_team_id, away_team_id, ratings, histories, kickoff)
+    pair_histories = state.get("pair_histories", {})
+    return _team_features(home_team_id, away_team_id, ratings, histories, kickoff, pair_histories)
 
 
 

@@ -318,7 +318,7 @@ def test_expanded_challenger_builds_only_pre_kickoff_features_and_serializable_s
     rows, state, group_keys = build_challenger_rows(records)
     assert len(rows) == 120
     assert len(group_keys) == 120
-    assert all(len(features) == len(CHALLENGER_FEATURE_ORDER) == 16 for features, _ in rows)
+    assert all(len(features) == len(CHALLENGER_FEATURE_ORDER) == 25 for features, _ in rows)
     assert {
         "absolute_elo_gap",
         "absolute_recent_points_gap",
@@ -327,9 +327,18 @@ def test_expanded_challenger_builds_only_pre_kickoff_features_and_serializable_s
         "away_recent_draw_rate",
         "combined_recent_goals_for",
         "combined_recent_goals_against",
+        "home_recent_draw_rate_last10",
+        "away_recent_draw_rate_last10",
+        "home_venue_draw_rate",
+        "away_venue_draw_rate",
+        "head_to_head_draw_rate_last5",
+        "head_to_head_goals_total_last5",
+        "absolute_venue_points_gap",
+        "combined_venue_goals_for",
+        "combined_venue_goals_against",
     }.issubset(set(CHALLENGER_FEATURE_ORDER))
     # The first fixture has no prior team history; no future/current score can leak into it.
-    assert rows[0][0] == [1.0] + [0.0] * 15
+    assert rows[0][0] == [1.0] + [0.0] * 24
     assert set(state) == {"team_ratings", "team_histories", "feature_order"}
     assert state["feature_order"] == CHALLENGER_FEATURE_ORDER
     assert all(len(history) <= 30 for history in state["team_histories"].values())
@@ -525,3 +534,22 @@ def test_binary_draw_probability_head_combines_without_breaking_probability_sum(
     assert abs(combined[1] - 0.4) < 1e-12
     assert abs(combined[2] - 0.225) < 1e-12
     assert abs(sum(combined) - 1.0) < 1e-12
+
+
+def test_head_to_head_draw_features_only_use_prior_matches():
+    from types import SimpleNamespace
+    from app.services.model_challenger import build_challenger_rows, CHALLENGER_FEATURE_ORDER
+
+    records = [
+        SimpleNamespace(id=i, home_team_id="A", away_team_id="B", home_score=1, away_score=1,
+                        kickoff_utc=datetime(2025, 1, i, tzinfo=timezone.utc))
+        for i in (1, 2)
+    ]
+    records.append(SimpleNamespace(id=3, home_team_id="A", away_team_id="B", home_score=2, away_score=0,
+                                   kickoff_utc=datetime(2025, 1, 3, tzinfo=timezone.utc)))
+    rows, state, _ = build_challenger_rows(records)
+    h2h_index = CHALLENGER_FEATURE_ORDER.index("head_to_head_draw_rate_last5")
+    assert rows[0][0][h2h_index] == 0.0
+    assert rows[1][0][h2h_index] == 0.0
+    assert rows[2][0][h2h_index] == 1.0
+    assert state["pair_histories"]["A|B"][-1]["is_draw"] == 0.0
