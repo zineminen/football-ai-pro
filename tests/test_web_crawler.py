@@ -253,3 +253,39 @@ def test_collection_plan_keeps_postmatch_labels_out_of_prematch_and_only_request
     assert "18_event_timeline" not in due
     assert "19_shot_map" not in due
     assert "02_team_identity" not in due
+
+
+
+def test_public_european_and_asian_odds_are_no_vig_normalized():
+    from app.services.odds_math import validate_market_snapshot
+
+    european = validate_market_snapshot(
+        "european_1x2", None, {"home": 2.0, "draw": 3.5, "away": 4.0}, True
+    )
+    assert abs(sum(european["no_vig_probabilities"].values()) - 1.0) < 1e-9
+    assert european["overround"] > 0
+    asian = validate_market_snapshot(
+        "asian_handicap", "-0.5", {"home": 1.91, "away": 1.95}, True
+    )
+    assert abs(sum(asian["no_vig_probabilities"].values()) - 1.0) < 1e-9
+
+
+def test_odds_snapshot_stage_requires_source_confirmed_opening_or_t_minus_window():
+    from datetime import datetime, timezone, timedelta
+    from app.services.odds_math import classify_snapshot_stage
+
+    kickoff = datetime(2026, 12, 29, 15, 0, tzinfo=timezone.utc)
+    assert classify_snapshot_stage(kickoff, kickoff - timedelta(hours=2)) == "T-120"
+    assert classify_snapshot_stage(kickoff, kickoff - timedelta(hours=1)) == "T-60"
+    assert classify_snapshot_stage(kickoff, kickoff - timedelta(minutes=30)) == "T-30"
+    assert classify_snapshot_stage(kickoff, kickoff - timedelta(days=2), source_marks_opening=True) == "opening"
+    assert classify_snapshot_stage(kickoff, kickoff + timedelta(minutes=1)) is None
+
+
+def test_post_kickoff_odds_cannot_be_stored_as_prematch_input():
+    import pytest
+    from app.services.odds_math import validate_market_snapshot
+
+    with pytest.raises(ValueError):
+        validate_market_snapshot("european_1x2", None,
+                                 {"home": 2.0, "draw": 3.0, "away": 4.0}, False)
