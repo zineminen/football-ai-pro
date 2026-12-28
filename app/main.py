@@ -25,6 +25,7 @@ from app.services.prediction import run_prediction
 from app.providers.sportradar_checks import router as sportradar_checks_router
 from app.providers.sportradar_batch import router as sportradar_batch_router
 from app.services.odds_fusion_experiment import router as odds_fusion_experiment_router
+from app.services.result_reconciliation import extract_official_results
 
 logger = logging.getLogger(__name__)
 
@@ -835,6 +836,154 @@ def train_model(league_key: str, db: Session = Depends(get_db)):
     if result.get("status") == "insufficient_verified_history":
         return result
     return result
+
+
+_RESULT_RECONCILE_COOLDOWN_SECONDS = 6 * 60 * 60
+_last_result_reconcile_at = 0.0
+
+
+@app.post("/v1/results/reconcile")
+async def reconcile_official_results(
+    x_collection_token: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    """Import official completed results from bounded adult-league Sportradar schedules."""
+    global _last_result_reconcile_at
+    expected_token = settings.sportradar_test_token
+    if not expected_token or not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
+        raise HTTPException(status_code=401, detail={"status": "unauthorized"})
+    if not settings.sportradar_api_key:
+        raise HTTPException(status_code=503, detail={"status": "not_configured", "provider": "sportradar"})
+    remaining = _RESULT_RECONCILE_COOLDOWN_SECONDS - (time.monotonic() - _last_result_reconcile_at)
+    if remaining > 0:
+        raise HTTPException(status_code=429, detail={
+            "status": "cooldown",
+            "retry_after_seconds": int(remaining) + 1,
+            "message": "Full seven-league result reconciliation is limited to once every six hours.",
+        })
+
+    targets = {
+        "EPL": "sr:season:140756",
+        "LALIGA": "sr:season:142176",
+        "SERIE_A": "sr:season:140782",
+        "BUNDESLIGA": "sr:season:140768",
+        "LIGUE_1": "sr:season:140780",
+        "J_LEAGUE": "sr:season:142740",
+        "A_LEAGUE_MEN": "sr:season:144174",
+    }
+    _last_result_reconcile_at = time.monotonic()
+    client = SportradarClient()
+    observed_at = datetime.now(timezone.utc)
+    report = {
+        "status": "completed_with_possible_partial_coverage",
+        "provider": "sportradar",
+        "observed_at": observed_at.isoformat(),
+        "provider_requests_planned": len(targets),
+        "provider_requests_made": 0,
+        "inserted": 0,
+        "already_present": 0,
+        "quarantined_conflicts": 0,
+        "leagues": {},
+        "production_model_changed": False,
+    }
+
+    for league_key, season_id in targets.items():
+        try:
+            schedule = await client.fetch_season_schedule(season_id, limit=1000)
+            report["provider_requests_made"] += 1
+            extracted = extract_official_results(league_key, season_id, schedule, observed_at=observed_at)
+            league_report = {
+                "status": "processed",
+                "schedule_rows": len(schedule.get("matches", [])),
+                "accepted_candidates": extracted["accepted_candidate_count"],
+                "inserted": 0,
+                "already_present": 0,
+                "quarantined_conflicts": 0,
+                "excluded": extracted["excluded"],
+                "in_feed_conflicts": extracted["conflicts"],
+            }
+            for candidate in extracted["accepted_candidates"]:
+                existing = (
+                    db.query(HistoricalMatchRecord)
+                    .filter(
+                        HistoricalMatchRecord.league_key == league_key,
+                        HistoricalMatchRecord.provider_match_id == candidate["provider_match_id"],
+                    )
+                    .order_by(HistoricalMatchRecord.id.desc())
+                    .first()
+                )
+                candidate_kickoff = datetime.fromisoformat(candidate["kickoff_utc"])
+                existing_kickoff = existing.kickoff_utc if existing else None
+                if existing_kickoff and existing_kickoff.tzinfo is None:
+                    existing_kickoff = existing_kickoff.replace(tzinfo=timezone.utc)
+                same_result = bool(
+                    existing
+                    and existing.home_team_id == candidate["home_team_id"]
+                    and existing.away_team_id == candidate["away_team_id"]
+                    and existing_kickoff == candidate_kickoff
+                    and existing.home_score == candidate["home_score"]
+                    and existing.away_score == candidate["away_score"]
+                    and existing.validation_status == "accepted"
+                    and existing.evidence_status == "official_confirmed"
+                )
+                if same_result:
+                    league_report["already_present"] += 1
+                    report["already_present"] += 1
+                    continue
+
+                is_conflict = existing is not None
+                reasons = ["provider_event_result_or_identity_conflicts_with_existing_record"] if is_conflict else []
+                db.add(HistoricalMatchRecord(
+                    league_key=league_key,
+                    dataset_key=season_id,
+                    provider_match_id=candidate["provider_match_id"],
+                    kickoff_utc=candidate_kickoff,
+                    home_team_id=candidate["home_team_id"],
+                    home_team=candidate["home_team"],
+                    away_team_id=candidate["away_team_id"],
+                    away_team=candidate["away_team"],
+                    home_score=candidate["home_score"],
+                    away_score=candidate["away_score"],
+                    match_status=candidate["match_status"],
+                    source=candidate["source"],
+                    evidence_status="official_conflict_quarantined" if is_conflict else candidate["evidence_status"],
+                    validation_status="quarantined" if is_conflict else candidate["validation_status"],
+                    quarantine_reasons=reasons,
+                    record_fingerprint=candidate["record_fingerprint"],
+                    raw_record=candidate["raw_record"],
+                    observed_at=observed_at,
+                ))
+                if is_conflict:
+                    league_report["quarantined_conflicts"] += 1
+                    report["quarantined_conflicts"] += 1
+                else:
+                    league_report["inserted"] += 1
+                    report["inserted"] += 1
+
+                db.query(Match).filter(
+                    Match.league_key == league_key,
+                    Match.provider_match_id == candidate["provider_match_id"],
+                ).update({"status": candidate["match_status"]}, synchronize_session=False)
+
+            report["leagues"][league_key] = league_report
+            db.commit()
+        except (ProviderNotConfigured, SportradarAPIError) as exc:
+            db.rollback()
+            report["leagues"][league_key] = {
+                "status": "unavailable",
+                "error_category": getattr(exc, "category", "not_configured"),
+                "message": str(exc),
+            }
+        except Exception as exc:
+            db.rollback()
+            logger.exception("Official result reconciliation failed for %s", league_key)
+            report["leagues"][league_key] = {"status": "failed", "error_type": type(exc).__name__}
+
+    failed = [key for key, value in report["leagues"].items() if value["status"] != "processed"]
+    report["failed_leagues"] = failed
+    if failed:
+        report["status"] = "partial"
+    return report
 
 
 @app.get("/v1/leagues")
