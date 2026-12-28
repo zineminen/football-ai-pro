@@ -434,7 +434,10 @@ def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict
         target_kickoff_dt = None
     target_match_key = target.get("canonical_match_key")
     future_by_team: dict[str, list[dict[str, Any]]] = {side: [] for side in teams}
-    for fixture in league_payloads:
+    target_is_upcoming = (target_kickoff_dt is not None and target_kickoff_dt > datetime.now(timezone.utc)) or (
+        target_kickoff_dt is None and target_date >= datetime.now(timezone.utc).date().isoformat()
+    )
+    for fixture in league_payloads if target_is_upcoming else []:
         if str(fixture.get("match_status", "")).lower() not in {"scheduled", "not_started", "fixture", "upcoming"}:
             continue
         fixture_date = _date_key(fixture.get("match_date") or fixture.get("kickoff_utc"))
@@ -691,6 +694,7 @@ def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict
     if derived_player_form: output["derived_player_form"] = derived_player_form
     output["derived_pre_match_source"] = "same_league_completed_matches_strictly_before_fixture"
     output["derived_as_of_match_date"] = target_date
+    output["derived_max_input_match_date"] = max((date for date, _ in prior), default=None)
     return output
 
 
