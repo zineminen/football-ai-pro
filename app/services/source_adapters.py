@@ -88,8 +88,14 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "name": "ESPN",
                 "provider": "espn",
                 "refresh_interval_minutes": 15,
-                "data_categories": ["01_match_basics", "02_team_identity", "05_result_labels"],
-                "provided_fields": {"01_match_basics": ["match_id", "competition_name", "kickoff_utc", "match_status"], "02_team_identity": ["home_team_name_en", "away_team_name_en"], "05_result_labels": ["full_time_score", "half_time_score"]},
+                "data_categories": ["01_match_basics", "02_team_identity", "03_venue", "04_referee", "05_result_labels"],
+                "provided_fields": {
+                    "01_match_basics": ["match_id", "competition_name", "kickoff_utc", "match_status"],
+                    "02_team_identity": ["home_team_name_en", "away_team_name_en"],
+                    "03_venue": ["venue_name", "venue_city", "venue_country", "venue_capacity"],
+                    "04_referee": ["referee_name", "referee_country"],
+                    "05_result_labels": ["full_time_score", "half_time_score"],
+                },
                 "required_fields": ["home_team", "away_team", "kickoff_utc"],
                 "url": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/scoreboard",
                 "format": "json",
@@ -449,6 +455,37 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
         espn_competitors = espn_competition.get("competitors", []) if isinstance(espn_competition, dict) else []
         espn_home = next((x for x in espn_competitors if x.get("homeAway") == "home"), {})
         espn_away = next((x for x in espn_competitors if x.get("homeAway") == "away"), {})
+        if espn_competition:
+            venue = espn_competition.get("venue") or record.get("venue") or {}
+            address = venue.get("address") if isinstance(venue.get("address"), dict) else {}
+            for field, value in (
+                ("venue_name", venue.get("fullName") or venue.get("name")),
+                ("venue_city", address.get("city")),
+                ("venue_country", address.get("country")),
+                ("venue_capacity", venue.get("capacity")),
+            ):
+                if value not in (None, ""):
+                    row[field] = value
+            if record.get("neutralSite") is not None:
+                row["neutral_venue"] = bool(record.get("neutralSite"))
+            officials = espn_competition.get("officials") or record.get("officials") or []
+            if isinstance(officials, list):
+                for official in officials:
+                    if not isinstance(official, dict):
+                        continue
+                    role = str(official.get("position") or
+                               (official.get("type") or {}).get("name", "")).casefold()
+                    if "referee" not in role:
+                        continue
+                    if official.get("id") is not None:
+                        row["referee_id"] = str(official["id"])
+                    referee_name = official.get("fullName") or official.get("displayName")
+                    if referee_name:
+                        row["referee_name"] = referee_name
+                    country = official.get("country")
+                    if isinstance(country, dict) and country.get("name"):
+                        row["referee_country"] = country["name"]
+                    break
         home = (record.get("team1") or record.get("home") or
                 record.get(source_config.get("home_field", "")) or
                 (espn_home.get("team", {}).get("displayName") if espn_home else None) or row.get("home_team"))
