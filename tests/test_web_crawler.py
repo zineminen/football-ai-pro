@@ -40,7 +40,7 @@ def test_validator_rejects_youth_and_non_public_urls():
 
 
 def test_finished_scores_are_isolated_as_result_labels():
-    csv_data = "Date,Time,HomeTeam,AwayTeam,FTHG,FTAG,HTHG,HTAG,HS,AS,HC,AC\\n27/12/26,15:00,Arsenal,Chelsea,2,1,1,0,12,8,5,3\\n"
+    csv_data = "Date,Time,HomeTeam,AwayTeam,FTHG,FTAG,HTHG,HTAG,HS,AS,HC,AC\n27/12/26,15:00,Arsenal,Chelsea,2,1,1,0,12,8,5,3\n"
     rows = _parse_fd_csv(csv_data, "EPL", "https://www.football-data.co.uk/mmz4281/2627/E0.csv", "2627")
     assert len(rows) == 1
     assert rows[0]["home_team"] == "Arsenal"
