@@ -1,5 +1,6 @@
-name: sportradar-match-enrichment
-# Manual entitlement verification run after enabling Odds Comparison Prematch on the existing Development application.
+name: sportradar-odds-collection
+# Every 30 minutes, the API selects only fixtures due under the 24h/6h/1h/30m policy.
+# Each run is capped at two requests and the rolling 30-day odds quota is soft-capped.
 on:
   push:
     branches:
@@ -7,43 +8,62 @@ on:
     paths:
       - ".github/workflows/sportradar-match-enrichment.yml"
   schedule:
-    - cron: "0 3 * * *"
+    - cron: "*/30 * * * *"
   workflow_dispatch:
+
 permissions:
   contents: read
+
 concurrency:
-  group: sportradar-match-enrichment
+  group: sportradar-odds-collection
   cancel-in-progress: false
+
 jobs:
   enrich:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Wait for Render deployment and collect verified upcoming match feeds
+      - name: Validate collection token
         env:
           COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        shell: bash
         run: |
           if [ -z "$COLLECTION_TOKEN" ]; then
-            echo "FAP_COLLECTION_TOKEN is not configured"
+            echo "::error::FAP_COLLECTION_TOKEN is not configured."
             exit 1
           fi
-          for attempt in $(seq 1 18); do
-            code=$(curl --silent --show-error --max-time 35 \
-              --output response.json --write-out "%{http_code}" \
+
+      - name: Collect due prematch odds with quota protection
+        env:
+          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+          API_BASE_URL: https://football-ai-pro-api.onrender.com
+        shell: bash
+        run: |
+          for attempt in {1..5}; do
+            code=$(curl --silent --show-error --output response.json --write-out "%{http_code}" \
+              --connect-timeout 15 --max-time 90 \
               --request POST \
               --header "X-Collection-Token: $COLLECTION_TOKEN" \
-              "https://football-ai-pro-api.onrender.com/v1/providers/sportradar/enrichment/run" || true)
-            echo "Attempt $attempt returned HTTP $code"
+              "$API_BASE_URL/v1/providers/sportradar/odds-collection/run" || true)
+            echo "Odds collection attempt $attempt HTTP $code"
             if [ "$code" = "200" ]; then
               cat response.json
+              python - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path("response.json").read_text())
+          allowed = {"completed", "nothing_due", "no_upcoming_fixtures", "odds_soft_quota_cap"}
+          if report.get("status") not in allowed:
+              raise SystemExit(f"Unexpected odds collection status: {report.get('status')}")
+          PY
               exit 0
             fi
-            if [ "$code" = "401" ] || [ "$code" = "403" ]; then
-              cat response.json
+            if [ "$code" = "401" ] || [ "$code" = "403" ] || [ "$code" = "404" ]; then
+              cat response.json || true
               exit 1
             fi
-            sleep 20
+            cat response.json || true
+            if [ "$attempt" -lt 5 ]; then sleep 20; fi
           done
-          cat response.json || true
-          echo "Enrichment endpoint did not become available"
+          echo "Odds collection endpoint remained unavailable after retries."
           exit 1
