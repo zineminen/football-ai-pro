@@ -5,6 +5,7 @@ all requested leagues/feeds are licensed or that match collection is complete.
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from statistics import median, pstdev
 from typing import Any
@@ -110,9 +111,9 @@ class SportradarClient:
             raise ValueError("SPORTRADAR_TIMEOUT_SECONDS must be positive.")
 
     @staticmethod
-    def _reserve_quota(endpoint: str) -> None:
+    async def _reserve_quota(endpoint: str) -> None:
         try:
-            quota = reserve_provider_request(endpoint)
+            quota = await asyncio.to_thread(reserve_provider_request, endpoint)
         except Exception:
             raise SportradarAPIError(
                 "quota_ledger_unavailable",
@@ -125,6 +126,9 @@ class SportradarClient:
                 f"in the rolling {quota['window_days']}-day window; upstream request was not sent.",
                 429,
             )
+        wait_seconds = max(0.0, float(quota.get("wait_seconds") or 0.0))
+        if wait_seconds:
+            await asyncio.sleep(wait_seconds)
 
     def status(self) -> ProviderStatus:
         configured = bool(self._api_key and self._api_key.strip())
@@ -147,7 +151,7 @@ class SportradarClient:
         if not request_key or not request_key.strip():
             raise ProviderNotConfigured("Sportradar API key is not configured.")
 
-        self._reserve_quota(f"{api_family}/{feed_path}")
+        await self._reserve_quota(f"{api_family}/{feed_path}")
         url = f"{self.BASE_URL}/{api_family}/{self.access_level}/v4/{self.language}/{feed_path}.json"
         headers = {
             "accept": "application/json",
@@ -396,7 +400,7 @@ class SportradarClient:
         if not api_key or not api_key.strip():
             raise ProviderNotConfigured("SPORTRADAR_ODDS_API_KEY or SPORTRADAR_API_KEY is not configured.")
         endpoint = f"sports/{sport_id}/competitions"
-        self._reserve_quota(f"oddscomparison-prematch/{endpoint}")
+        await self._reserve_quota(f"oddscomparison-prematch/{endpoint}")
         url = f"https://api.sportradar.com/oddscomparison-prematch/{self.access_level}/v2/en/{endpoint}.json"
         try:
             async with httpx.AsyncClient(
@@ -575,7 +579,7 @@ class SportradarClient:
         api_key = getattr(settings, "sportradar_odds_api_key", None) or self._api_key
         if not api_key or not api_key.strip():
             raise ProviderNotConfigured("SPORTRADAR_ODDS_API_KEY or SPORTRADAR_API_KEY is not configured.")
-        self._reserve_quota(f"oddscomparison-prematch/{sport_event_id}/sport_event_markets")
+        await self._reserve_quota(f"oddscomparison-prematch/{sport_event_id}/sport_event_markets")
         url = f"https://api.sportradar.com/oddscomparison-prematch/{self.access_level}/v2/en/sport_events/{sport_event_id}/sport_event_markets.json"
         try:
             async with httpx.AsyncClient(
