@@ -61,6 +61,7 @@ def test_default_registry_uses_independent_public_sites_and_only_enabled_leagues
     assert "open-matchday" in providers
     assert "openfootball" in providers
     assert "football-data.co.uk" in providers
+    assert "espn" in providers
     assert not any(any(marker.replace("_", "").replace("-", "") in
                        item["provider"].replace("_", "").replace("-", "")
                        for marker in EXCLUDED_PROVIDER_MARKERS)
@@ -115,3 +116,16 @@ def test_football_data_csv_parser_maps_date_teams_and_score_labels():
     assert rows[0]["result_label"]["home_score"] == 2
     assert rows[0]["result_label"]["half_away_score"] == 0
     assert rows[0]["is_adult_competition"] is True
+
+
+def test_espn_scoreboard_parser_does_not_treat_scheduled_zeroes_as_final_scores():
+    from app.services.source_adapters import parse_source_payload
+
+    payload = b'{"events":[{"id":"e123","date":"2026-12-29T19:30Z","competitions":[{"status":{"type":{"completed":false,"name":"STATUS_SCHEDULED"}},"competitors":[{"homeAway":"home","score":"0","team":{"displayName":"Arsenal"}},{"homeAway":"away","score":"0","team":{"displayName":"Chelsea"}}]}]}]}'
+    rows = parse_source_payload(payload, "application/json", "json",
+                                source_config={"competition_scope":"adult_men_first_team","timezone":"Europe/London"},
+                                league_key="EPL")
+    assert rows[0]["source_record_id"] == "e123"
+    assert rows[0]["match_status"] == "scheduled"
+    assert rows[0]["result_label"]["home_score"] is None
+    assert rows[0]["kickoff_utc"] == "2026-12-29T19:30:00+00:00"
