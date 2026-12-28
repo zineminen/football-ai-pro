@@ -219,7 +219,7 @@ def _footballtxt_records(payload: bytes, season: str | None = None) -> list[dict
     current_date = None
     current_year = int(season[:4]) if season and season[:4].isdigit() else None
     previous_month = None
-    date_re = re.compile(r"^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\\s+([A-Z][a-z]{2})\\s+(\\d{1,2})(?:\\s+(\\d{4}))?$")
+    date_re = re.compile(r"^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+([A-Z][a-z]{2})\s+(\d{1,2})(?:\s+(\d{4}))?$")
     months = {name: index for index, name in enumerate(
         ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)}
     for raw_line in text.splitlines():
@@ -244,10 +244,10 @@ def _footballtxt_records(payload: bytes, season: str | None = None) -> list[dict
         if current_date is None or " v " not in line:
             continue
         time_value = None
-        tm = re.match(r"^(\\d{1,2}:\\d{2})\\s+(.+)$", line)
+        tm = re.match(r"^(\d{1,2}:\d{2})\s+(.+)$", line)
         if tm:
             time_value, line = tm.group(1), tm.group(2).strip()
-        score_match = re.search(r"\\s+(\\d{1,2})-(\\d{1,2})(?:\\s+\\((\\d{1,2})-(\\d{1,2})\\))?$", line)
+        score_match = re.search(r"\s+(\d{1,2})-(\d{1,2})(?:\s+\\((\d{1,2})-(\d{1,2})\\))?$", line)
         score_values = [None, None, None, None]
         if score_match:
             score_values = [score_match.group(i) for i in range(1, 5)]
@@ -274,7 +274,9 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
     field_map = field_map or {}
     source_config = source_config or {}
     fmt = fmt.lower()
-    if fmt == "csv":
+    if fmt == "footballtxt":
+        records = _footballtxt_records(payload, source_config.get("season_code"))
+    elif fmt == "csv":
         text = payload.decode("utf-8-sig")
         records = list(csv.DictReader(io.StringIO(text)))
     elif fmt == "json":
