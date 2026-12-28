@@ -49,6 +49,15 @@ class ProviderRequestUsage(Base):
     requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
+class ProviderThrottleState(Base):
+    """Cross-worker provider cooldown after upstream throttling or quota exhaustion."""
+    __tablename__ = "provider_throttle_state"
+    provider: Mapped[str] = mapped_column(String(48), primary_key=True)
+    blocked_until: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    reason: Mapped[str] = mapped_column(String(48))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class SportradarSeasonCatalog(Base):
     """Durable cached season directory and rotation metadata per adult league."""
     __tablename__ = "sportradar_season_catalogs"
