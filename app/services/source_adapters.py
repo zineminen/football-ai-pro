@@ -1030,7 +1030,7 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
             for detail in detail_items if isinstance(detail_items, list) else []:
                 if not isinstance(detail, dict): continue
                 detail_name = (_sm_name(detail.get("type")) or detail.get("type_name") or "").lower()
-                detail_field = {"minutes": "minutes", "goals": "goals", "assists": "assists", "shots": "shots", "key passes": "key_passes", "crosses": "crosses", "tackles": "tackles", "interceptions": "interceptions", "clearances": "clearances", "blocks": "blocks", "saves": "saves", "expected goals": "xg", "xg": "xg", "expected assists": "xa", "xa": "xa", "rating": "rating"}.get(detail_name)
+                detail_field = {"minutes": "minutes", "goals": "goals", "assists": "assists", "shots": "shots", "key passes": "key_passes", "crosses": "crosses", "tackles": "tackles", "total tackles": "tackles", "interceptions": "interceptions", "total interceptions": "interceptions", "clearances": "clearances", "blocks": "blocks", "saves": "saves", "expected goals": "xg", "xg": "xg", "expected assists": "xa", "xa": "xa", "rating": "rating"}.get(detail_name)
                 detail_value = _sm_number(detail.get("data") or detail.get("value"))
                 if detail_field and detail_value is not None: player_row[detail_field] = detail_value
             player_rows.append(player_row)
