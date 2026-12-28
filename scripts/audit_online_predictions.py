@@ -62,6 +62,9 @@ ranked_runs AS (
         rr.evidence_status,
         rr.source AS result_source,
         rr.id AS result_record_id,
+        odds.payload->'odds_consensus_1x2' AS market_consensus,
+        odds.captured_at AS market_captured_at,
+        odds.payload->>'market_count' AS market_count,
         ROW_NUMBER() OVER (
             PARTITION BY m.league_key, m.provider_match_id, mr.model_version
             ORDER BY mr.started_at DESC, mr.id DESC
@@ -72,6 +75,15 @@ ranked_runs AS (
       ON rr.league_key = m.league_key
      AND rr.provider_match_id = m.provider_match_id
      AND rr.result_rank = 1
+    LEFT JOIN LATERAL (
+        SELECT ds.captured_at, ds.payload::jsonb AS payload
+        FROM data_snapshots ds
+        WHERE ds.match_id = m.id
+          AND ds.source = 'sportradar:prematch_odds'
+          AND ds.captured_at < m.kickoff_utc
+        ORDER BY ds.captured_at DESC, ds.id DESC
+        LIMIT 1
+    ) odds ON TRUE
     WHERE mr.status = 'completed'
       AND m.is_adult_competition IS TRUE
       AND m.provider_match_id IS NOT NULL
@@ -83,7 +95,7 @@ SELECT
     run_id, model_version, started_at, completed_at, result,
     match_id, league_key, provider_match_id, home_team, away_team,
     kickoff_utc, home_score, away_score, evidence_status,
-    result_source, result_record_id
+    result_source, result_record_id, market_consensus, market_captured_at, market_count
 FROM ranked_runs
 WHERE run_rank = 1
 ORDER BY kickoff_utc ASC, league_key ASC, provider_match_id ASC
@@ -98,15 +110,12 @@ def _outcome(home_score: int, away_score: int) -> str:
     return "away_win"
 
 
-def _probabilities(result: Any) -> dict[str, float] | None:
-    if not isinstance(result, dict):
-        return None
-    raw = result.get("probabilities")
+def _normalize_probabilities(raw: Any, aliases: dict[str, str] | None = None) -> dict[str, float] | None:
     if not isinstance(raw, dict):
         return None
-    keys = ("home_win", "draw", "away_win")
+    aliases = aliases or {key: key for key in ("home_win", "draw", "away_win")}
     try:
-        values = {key: float(raw[key]) for key in keys}
+        values = {target: float(raw[source]) for source, target in aliases.items()}
     except (KeyError, TypeError, ValueError):
         return None
     if any(not math.isfinite(value) or value < 0 for value in values.values()):
@@ -114,16 +123,29 @@ def _probabilities(result: Any) -> dict[str, float] | None:
     total = sum(values.values())
     if total <= 0:
         return None
-    # Production stores percentages. Normalize to fractions to tolerate rounding.
     return {key: value / total for key, value in values.items()}
 
 
-def summarize_predictions(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Calculate strict multiclass metrics from one row per event/version."""
+def _probabilities(result: Any) -> dict[str, float] | None:
+    if not isinstance(result, dict):
+        return None
+    return _normalize_probabilities(result.get("probabilities"))
+
+
+def _market_probabilities(row: dict[str, Any]) -> dict[str, float] | None:
+    market = row.get("market_consensus")
+    if not isinstance(market, dict) or market.get("status") != "calculated":
+        return None
+    return _normalize_probabilities(
+        market, {"home": "home_win", "draw": "draw", "away": "away_win"}
+    )
+
+def _summarize_with_probability_source(rows: list[dict[str, Any]], probability_getter: Any) -> dict[str, Any]:
+    """Calculate strict multiclass metrics for one probability source."""
     valid: list[tuple[dict[str, Any], dict[str, float], str]] = []
     excluded_missing_probabilities = 0
     for row in rows:
-        probs = _probabilities(row.get("result"))
+        probs = probability_getter(row)
         if probs is None:
             excluded_missing_probabilities += 1
             continue
@@ -186,6 +208,14 @@ def summarize_predictions(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def summarize_predictions(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    return _summarize_with_probability_source(rows, lambda row: _probabilities(row.get("result")))
+
+
+def summarize_market_predictions(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    return _summarize_with_probability_source(rows, _market_probabilities)
+
+
 def build_report(rows: list[dict[str, Any]]) -> dict[str, Any]:
     grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
@@ -195,6 +225,13 @@ def build_report(rows: list[dict[str, Any]]) -> dict[str, Any]:
     for (league, version), group_rows in sorted(grouped.items()):
         key = f"{league}::{version}"
         metrics = summarize_predictions(group_rows)
+        market_metrics = summarize_market_predictions(group_rows)
+        metrics["market_reference"] = {
+            **market_metrics,
+            "available_snapshot_count": sum(row.get("market_consensus") is not None for row in group_rows),
+            "calculated_snapshot_count": sum(_market_probabilities(row) is not None for row in group_rows),
+            "reference_only_not_model_input": True,
+        }
         metrics["matches"] = [
             {
                 "run_id": row["run_id"],
@@ -208,6 +245,9 @@ def build_report(rows: list[dict[str, Any]]) -> dict[str, Any]:
                 "probabilities": row.get("result", {}).get("probabilities") if isinstance(row.get("result"), dict) else None,
                 "result_evidence": row["evidence_status"],
                 "result_source": row["result_source"],
+                "market_consensus": row.get("market_consensus"),
+                "market_captured_at": row["market_captured_at"].isoformat() if hasattr(row.get("market_captured_at"), "isoformat") else (str(row.get("market_captured_at")) if row.get("market_captured_at") else None),
+                "market_count": row.get("market_count"),
             }
             for row in group_rows
         ]
