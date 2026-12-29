@@ -306,8 +306,7 @@ def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
             if kickoff <= now:
                 continue
             match_date = str(payload.get("match_date") or canonical.split(":", 2)[1])[:10]
-            league_timezone = ZoneInfo(LEAGUE_TIMEZONES.get(key, "UTC"))
-            if kickoff.astimezone(league_timezone).date().isoformat() != match_date:
+            if _league_local_match_date(key, kickoff) != match_date:
                 skipped += 1
                 continue
             provider_id = "crawler:" + canonical
@@ -423,6 +422,11 @@ def _identity_team(value: Any) -> str:
     text = unicodedata.normalize('NFKD', str(value or '')).encode('ascii', 'ignore').decode('ascii')
     text = re.sub(r'\b(fc|cf|afc|sc|club)\b', ' ', text, flags=re.I)
     return re.sub(r'[^a-z0-9]+', '', text.casefold())
+
+
+def _league_local_match_date(league_key: str, kickoff: datetime) -> str:
+    """Return the fixture date in the competition's local timezone, not a fixed global timezone."""
+    return kickoff.astimezone(ZoneInfo(LEAGUE_TIMEZONES.get(league_key.upper(), "UTC"))).date().isoformat()
 
 
 def canonical_match_key(league_key: str, row: dict[str, Any]) -> str | None:
