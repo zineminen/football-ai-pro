@@ -168,7 +168,9 @@ button:active{transform:scale(.985)}button:disabled{opacity:.55;cursor:wait}
 <label>已核验比赛（运行时检查模型资格）</label><select id="readyMatch"><option value="">正在读取已核验比赛…</option></select>
 <div class="grid"><button id="readyRefresh" type="button">刷新比赛列表</button><button id="readyRun" type="button">运行在线模型</button></div>
 <div id="readyResult" class="status" style="margin-top:12px">等待加载。</div><div id="enrichmentResult" class="status" style="margin-top:12px">选择比赛后自动读取伤停、首发和盘口数据状态。</div></section>
-<section class="card odds-converter"><div class="section-head"><div><span class="eyebrow">MARKET ALIGNMENT</span><h2>三盘换算与盘口差异</h2><p class="muted">竞彩折算 · 北单折算 · 365实盘；统一主队让球口径</p></div><span class="live-dot">本地计算</span></div>
+<section class="card odds-converter"><div class="section-head"><div><span class="eyebrow">MARKET ALIGNMENT</span><h2>三盘换算与盘口差异</h2><p class="muted">竞彩折算 · 北单折算 · 365实盘；统一主队让球口径</p></div><span class="live-dot">实时源核验</span></div>
+<div id="liveMarketResult" class="market-result" aria-live="polite"><div class="empty-state">选择已核验比赛后，自动读取最近30分钟内带真实博彩公司报价时间的亚洲让球数据。</div></div>
+<div class="market-actions"><button type="button" id="refreshLiveMarkets">刷新实时赔率</button><span class="fine-print">仅展示真实报价时间可核验的数据</span></div>
 <div class="market-grid">
 <div class="market-panel"><label>竞彩折算盘口（主队视角）</label><input id="lotteryLine" type="number" step="0.25" placeholder="例：-0.75"><small>示例仅作格式说明；负数＝主队让球；正数＝主队受让</small></div>
 <div class="market-panel"><label>北单官方让球数</label><input id="northHandicap" type="number" step="1" placeholder="例：-1"><small>录入北单官方让球数，按主队视角</small><label>北单胜 / 平 / 负赔率</label><div class="triple-input"><input id="northWin" type="number" step="0.01" placeholder="胜"><input id="northDraw" type="number" step="0.01" placeholder="平"><input id="northLose" type="number" step="0.01" placeholder="负"></div></div>
@@ -205,6 +207,7 @@ function esc(v){return String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':
 function pct(v){return Number.isFinite(Number(v))?Number(v).toFixed(2)+'%':'未提供';}
 
 async function loadEnrichment(matchId){
+ loadMarketComparison(matchId);
  enrichmentOut.textContent='正在读取已采集的伤停、首发和盘口快照…';
  try{
   const data=await fetchJson('/v1/matches/'+encodeURIComponent(matchId)+'/data-enrichment');
@@ -272,6 +275,36 @@ const pr=await fetch('/v1/predictions',{method:'POST',headers:{'Content-Type':'a
 out.textContent='比赛记录：'+JSON.stringify(m,null,2)+'\\n预测资格检查（HTTP '+pr.status+'）：\\n'+JSON.stringify(r,null,2);
 }catch(err){out.textContent='操作失败：'+err.message}finally{btn.disabled=false}});
 function connectionText(data,status){const s=data.status||data.detail?.status||'';let heading='连接检查未完成',desc='服务器未返回可识别的连接状态。';if(status>=200&&status<300&&(s==='connected'||data.accessible===true)){heading='Sportradar 连接成功';desc='服务器已使用已配置的密钥访问 Sportradar 数据目录。';}else if(s==='not_configured'){heading='尚未配置 Sportradar 密钥';desc='请在 Render 环境变量中配置 SPORTRADAR_API_KEY 后再测试。';}else if(s==='failed'||status>=400){heading='Sportradar 连接失败';desc=data.detail?.message||data.message||'上游服务暂时不可用、请求受限或连接超时。';}else if(s==='cooldown'){heading='连接检查请求过于频繁';desc='请等待服务器提示的冷却时间后再试。';}return '<b>'+esc(heading)+'</b><p>'+esc(desc)+'</p><p>HTTP 状态：'+status+'；连接状态：'+esc(s||'未知')+'</p><details><summary>查看技术返回详情</summary><pre>'+esc(JSON.stringify(data,null,2))+'</pre></details>';}
+let activeMarketMatchId=null;
+async function loadMarketComparison(matchId){
+ activeMarketMatchId=matchId;
+ const panel=document.getElementById('liveMarketResult');
+ if(!panel)return;
+ panel.innerHTML='<div class="empty-state">正在读取实时盘口与报价时间…</div>';
+ try{
+  const data=await fetchJson('/v1/matches/'+encodeURIComponent(matchId)+'/market-comparison');
+  const plates=data.plates||{};
+  const quotes=Array.isArray(data.quotes)?data.quotes:[];
+  const statusLabel=(v)=>v==='live'?'实时数据已核验':v==='not_connected'?'数据源未接通':'暂无有效报价';
+  const bet365=plates.bet365||{};
+  const bet365Quotes=Array.isArray(bet365.quotes)?bet365.quotes:[];
+  if(bet365Quotes.length){
+   const best=bet365Quotes.slice().sort((a,b)=>a.age_minutes-b.age_minutes)[0];
+   document.getElementById('market365Line').value=best.handicap_line??'';
+   if(best.source_quote_timestamp){
+    const d=new Date(best.source_quote_timestamp);
+    const local=new Date(d.getTime()-d.getTimezoneOffset()*60000);
+    document.getElementById('market365Time').value=local.toISOString().slice(0,16);
+   }
+  }
+  const rows=quotes.map(q=>'<tr><td>'+esc(q.bookmaker)+'</td><td>'+esc(q.handicap_line)+'</td><td>'+esc(q.home_odds??'—')+' / '+esc(q.away_odds??'—')+'</td><td>'+esc(q.age_minutes)+'分钟</td><td>'+esc(new Date(q.source_quote_timestamp).toLocaleString())+'</td></tr>').join('');
+  const plateHtml=[['竞彩',plates.jingcai],['北单',plates.beidan],['365',bet365]].map(([name,p])=>'<div class="market-chip"><b>'+name+'</b><strong class="'+(p?.status==='live'?'alert-ok':'alert-a')+'">'+statusLabel(p?.status)+'</strong></div>').join('');
+  panel.innerHTML='<div class="market-summary">'+plateHtml+'<div class="market-chip"><b>有效博彩公司</b><strong>'+esc(data.bookmaker_count??0)+'</strong></div></div>'+
+   (rows?'<table class="market-table"><tr><td>博彩公司</td><td>主队让球</td><td>主 / 客赔率</td><td>报价年龄</td><td>报价时间</td></tr>'+rows+'</table>':'<div class="empty-state">当前比赛没有通过时间戳与新鲜度验收的实时亚洲让球报价。历史赔率和爬虫抓取时间不会冒充实时赔率。</div>')+
+   '<p class="fine-print">竞彩、北单状态按独立官方数据源验收；未接通时不参与三盘差异等级计算。当前接口仅将 SportMonks 返回且报价时间在30分钟内的博彩公司盘口认定为有效实时数据。</p>';
+ }catch(e){panel.innerHTML='<div class="empty-state">实时盘口读取失败：'+esc(e.message)+'</div>';}
+}
+document.getElementById('refreshLiveMarkets').addEventListener('click',()=>{if(activeMarketMatchId)loadMarketComparison(activeMarketMatchId);});
 function quarterLine(value){const n=Number(value);if(!Number.isFinite(n))return null;return Math.round(n*4)/4;}
 function lineText(value){const n=quarterLine(value);if(n===null)return '缺失';return (n>0?'+':'')+String(n);}
 function renderMarketConversion(){
