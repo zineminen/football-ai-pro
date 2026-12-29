@@ -819,7 +819,7 @@ def _enqueue_training_job(db: Session, league_key: str) -> TrainingJob:
 
 
 _RETRAIN_STATUS_CACHE_TTL_SECONDS = 15
-_retrain_status_cache: dict[str, Any] | None = None
+_retrain_status_cache: dict | None = None
 _retrain_status_cache_at = 0.0
 _retrain_status_cache_lock = threading.Lock()
 
