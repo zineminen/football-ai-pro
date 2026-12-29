@@ -244,11 +244,10 @@ def _fixture_identity_evidence(
     league_key: str, payload: dict[str, Any], record_source_name: str,
     canonical: str,
 ) -> dict[str, Any] | None:
-    """Require two independent sources for fixture identity, not duplicate feeds.
+    """Require two independent identity sources and two agreeing UTC kickoff sources.
 
-    At least one identity source must supply a timezone-aware kickoff. A second
-    source may corroborate the teams and local match date without a time; its
-    undocumented local-time string is never interpreted as UTC.
+    Date-only or timezone-unknown sources can corroborate fixture identity, but
+    they cannot satisfy the independent kickoff confirmation requirement.
     """
     parts = canonical.split(":", 2)
     target_date = _date_key(payload.get("match_date") or (parts[1] if len(parts) > 1 else None))
@@ -307,12 +306,14 @@ def _fixture_identity_evidence(
     if len(identity_sources) < 2 or len(kickoff_candidates) != 1:
         return None
     kickoff, kickoff_sources = next(iter(kickoff_candidates.items()))
+    if len(kickoff_sources) < 2:
+        return None
     return {
         "match_date": target_date,
         "identity_sources": identity_sources,
         "kickoff_sources": kickoff_sources,
         "kickoff": kickoff,
-        "kickoff_verification": "multi_source" if len(kickoff_sources) >= 2 else "single_source_with_independent_date_corroboration",
+        "kickoff_verification": "multi_source",
     }
 
 
@@ -325,6 +326,29 @@ def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
     promoted = 0
     skipped = 0
     with SessionLocal() as db:
+        # Retract crawler-created scheduled rows that were previously admitted
+        # with only one exact kickoff source. Keep them for audit, but block
+        # prediction until two independent sources agree on UTC kickoff.
+        prior_snapshots = db.scalars(
+            select(DataSnapshot).join(Match, DataSnapshot.match_id == Match.id).where(
+                Match.league_key == key,
+                Match.provider_match_id.like("crawler:%"),
+                DataSnapshot.source == "public_multi_source_crawler",
+            )
+        ).all()
+        for prior_snapshot in prior_snapshots:
+            prior_payload = prior_snapshot.payload or {}
+            if prior_payload.get("kickoff_verification") == "multi_source":
+                continue
+            prior_match = db.get(Match, prior_snapshot.match_id)
+            if prior_match and prior_match.status in {"scheduled", "not_started"}:
+                prior_match.status = "pending_verification"
+                prior_snapshot.source_status = "pending_verification"
+                prior_snapshot.notes = (
+                    "Pending: fixture identity may be corroborated, but two independent "
+                    "sources have not yet confirmed the same timezone-normalized kickoff."
+                )
+
         records = db.scalars(select(CrawlerRecord).where(
             CrawlerRecord.league_key == key,
             CrawlerRecord.status == "quarantined",
@@ -384,24 +408,38 @@ def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
                 match.kickoff_utc = kickoff
                 match.status = "scheduled"
                 match.is_adult_competition = True
-            if is_new:
-                db.add(DataSnapshot(
+            snapshot_payload = {
+                "canonical_match_key": canonical,
+                "corroborating_sources": sorted(evidence["identity_sources"]),
+                "kickoff_sources": sorted(evidence["kickoff_sources"]),
+                "kickoff_verification": "multi_source",
+                "source_observations": payload.get("_source_observations") or [],
+                "source_field_conflicts": payload.get("_field_conflicts") or [],
+                "competition": payload.get("competition"),
+                "competition_category": payload.get("competition_category"),
+                "kickoff_utc": kickoff.isoformat(),
+                "captured_at": now.isoformat(),
+            }
+            verification_snapshot = db.scalar(
+                select(DataSnapshot).where(
+                    DataSnapshot.match_id == match.id,
+                    DataSnapshot.source == "public_multi_source_crawler",
+                ).order_by(DataSnapshot.captured_at.desc()).limit(1)
+            )
+            if verification_snapshot is None:
+                verification_snapshot = DataSnapshot(
                     match_id=match.id, source="public_multi_source_crawler",
-                    source_status="cross_checked",
-                    payload={
-                        "canonical_match_key": canonical,
-                        "corroborating_sources": sorted(evidence["identity_sources"]),
-                        "kickoff_sources": sorted(evidence["kickoff_sources"]),
-                        "kickoff_verification": evidence["kickoff_verification"],
-                        "source_observations": payload.get("_source_observations") or [],
-                        "source_field_conflicts": payload.get("_field_conflicts") or [],
-                        "competition": payload.get("competition"),
-                        "competition_category": payload.get("competition_category"),
-                        "kickoff_utc": kickoff.isoformat(),
-                        "captured_at": now.isoformat(),
-                    },
-                    notes="Adult first-team fixture identity and local date corroborated by two independent sources; kickoff retained only from timezone-aware source observations.",
-                ))
+                    source_status="cross_checked", payload=snapshot_payload,
+                    notes="Two independent sources agree on the timezone-normalized kickoff for this adult first-team fixture.",
+                )
+                db.add(verification_snapshot)
+            else:
+                verification_snapshot.source_status = "cross_checked"
+                verification_snapshot.payload = snapshot_payload
+                verification_snapshot.captured_at = now
+                verification_snapshot.notes = (
+                    "Two independent sources agree on the timezone-normalized kickoff for this adult first-team fixture."
+                )
             promoted += 1
         db.commit()
     return {"fixtures_promoted": promoted, "fixtures_skipped_unverified": skipped}
