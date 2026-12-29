@@ -28,6 +28,7 @@ def test_partial_model_run_is_persisted_as_research_only(monkeypatch):
     )
     result = {
         "status": "partial",
+        "recommendation_eligible": False,
         "league_key": "EPL",
         "model_version": "fapro-softmax-1.3-kickoff-grouped",
         "draw_validation": {"status": "blocked", "reason": "Draw gate not passed."},
