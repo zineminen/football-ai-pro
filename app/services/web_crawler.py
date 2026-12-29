@@ -672,7 +672,7 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
         if current in (None, '', [], {}):
             merged[field] = value
         elif current != value and not already_seen:
-            if (field in {"home_team", "away_team"}
+            if (league_key and field in {"home_team", "away_team"}
                     and _identity_team(current, league_key) == _identity_team(value, league_key)):
                 continue
             conflicts.append({'field': field, 'existing_value': current,
