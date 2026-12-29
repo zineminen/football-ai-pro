@@ -70,7 +70,7 @@ COLLECTION_INTERVAL_SECONDS = 300
 
 async def _registered_collection_loop():
     # Keep Render startup and health checks responsive before the first collection cycle.
-    await asyncio.sleep(360)
+    await asyncio.sleep(30)
     logger.info("public crawler background loop started")
     while True:
         if not settings.fap_collection_token:
