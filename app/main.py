@@ -774,6 +774,15 @@ def model_status(db: Session = Depends(get_db)):
     }
 
 
+def _training_worker_state(db: Session) -> tuple[bool, datetime | None]:
+    heartbeat = db.query(WorkerHeartbeat).order_by(WorkerHeartbeat.last_seen_at.desc()).first()
+    last_seen = heartbeat.last_seen_at if heartbeat else None
+    if last_seen is not None and last_seen.tzinfo is None:
+        last_seen = last_seen.replace(tzinfo=timezone.utc)
+    online = bool(last_seen and (datetime.now(timezone.utc) - last_seen).total_seconds() <= 120)
+    return online, last_seen
+
+
 def _enqueue_training_job(db: Session, league_key: str) -> TrainingJob:
     active = db.query(TrainingJob).filter(
         TrainingJob.league_key == league_key,
@@ -794,11 +803,7 @@ def retrain_all_models_status(db: Session = Depends(get_db)):
     statuses = {key: get_league_model_status(db, key) for key in MODEL_LEAGUES}
     jobs = db.query(TrainingJob).order_by(TrainingJob.id.desc()).limit(30).all()
     active = [job for job in jobs if job.status in {"queued", "running"}]
-    heartbeat = db.query(WorkerHeartbeat).order_by(WorkerHeartbeat.last_seen_at.desc()).first()
-    last_seen = heartbeat.last_seen_at if heartbeat else None
-    if last_seen is not None and last_seen.tzinfo is None:
-        last_seen = last_seen.replace(tzinfo=timezone.utc)
-    worker_online = bool(last_seen and (datetime.now(timezone.utc) - last_seen).total_seconds() <= 120)
+    worker_online, last_seen = _training_worker_state(db)
     ready = [key for key, item in statuses.items() if item.get("model_ready") is True]
     quality_ready = [key for key, item in statuses.items()
                      if item.get("quality_status") == "validated_better_than_prevalence_baseline"]
@@ -847,11 +852,8 @@ def retrain_all_models(
     expected_token = settings.fap_collection_token or settings.sportradar_test_token
     if not expected_token or not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
         raise HTTPException(status_code=401, detail={"status": "unauthorized"})
-    heartbeat = db.query(WorkerHeartbeat).order_by(WorkerHeartbeat.last_seen_at.desc()).first()
-    last_seen = heartbeat.last_seen_at if heartbeat else None
-    if last_seen is not None and last_seen.tzinfo is None:
-        last_seen = last_seen.replace(tzinfo=timezone.utc)
-    if not last_seen or (datetime.now(timezone.utc) - last_seen).total_seconds() > 120:
+    worker_online, _ = _training_worker_state(db)
+    if not worker_online:
         raise HTTPException(status_code=503, detail={"status": "training_worker_offline"})
     queued = [_enqueue_training_job(db, key) for key in ("EPL", "EFL_CHAMPIONSHIP")]
     return {
