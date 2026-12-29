@@ -211,7 +211,8 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
         if league in odds_slugs:
             feeds.append({
                 "name": "Odds History Pinnacle", "provider": "oddshistory",
-                "refresh_interval_minutes": 5,
+                "refresh_interval_minutes": 10,
+                "published_refresh_interval_minutes": 10,
                 "data_categories": ["14_odds", "15_market_movement"],
                 "provided_fields": {
                     "14_odds": ["european_1x2_odds", "asian_handicap_odds", "opening_odds", "bookmaker"],
@@ -542,7 +543,9 @@ def _parse_oddshistory_html(payload: bytes, source_config: dict[str, Any],
                     "bookmaker": "Pinnacle", "market_type": "asian_handicap",
                     "handicap_line": line, "decimal_odds": {"home": home_price, "away": away_price},
                     "captured_at": captured_at, "source_marks_opening": idx == 0,
-                    "raw": {"market_cell": cells[2], "price_role": "opening" if idx == 0 else "current"},
+                    "raw": {"market_cell": cells[2], "price_role": "opening" if idx == 0 else "current",
+                            "source_page_refresh_interval_minutes": source_config.get("published_refresh_interval_minutes"),
+                            "freshness_basis": "published_page_refresh_cadence" if source_config.get("published_refresh_interval_minutes") else None},
                 })
 
         # The 1X2 cell likewise contains opening H/D/A followed by latest H/D/A.
@@ -555,7 +558,9 @@ def _parse_oddshistory_html(payload: bytes, source_config: dict[str, Any],
                     "handicap_line": None,
                     "decimal_odds": {"home": values[0], "draw": values[1], "away": values[2]},
                     "captured_at": captured_at, "source_marks_opening": idx == 0,
-                    "raw": {"market_cell": cells[4], "price_role": "opening" if idx == 0 else "current"},
+                    "raw": {"market_cell": cells[4], "price_role": "opening" if idx == 0 else "current",
+                            "source_page_refresh_interval_minutes": source_config.get("published_refresh_interval_minutes"),
+                            "freshness_basis": "published_page_refresh_cadence" if source_config.get("published_refresh_interval_minutes") else None},
                 })
         if not quotes:
             continue
