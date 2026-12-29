@@ -231,9 +231,31 @@ _FIXTURE_SOURCE_PRIORITY = (
 
 
 def _prioritize_fixture_identity_sources(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Run identity corroborators before large optional odds/stat feeds."""
-    priority = {name: index for index, name in enumerate(_FIXTURE_SOURCE_PRIORITY)}
-    return sorted(sources, key=lambda source: priority.get(str(source.get("name") or ""), len(priority)))
+    """Verify fixture identity first, then prioritize public website odds over API feeds."""
+    identity_priority = {name: index for index, name in enumerate(_FIXTURE_SOURCE_PRIORITY)}
+    odds_priority = {
+        "Odds History Pinnacle": 0,
+        "open-matchday-odds-1x2": 1,
+        "open-matchday-odds-markets": 2,
+        "open-matchday-odds-fixtures": 3,
+    }
+    api_providers = {"sportmonks", "sportradar", "api_football", "api-football"}
+    indexed = list(enumerate(sources))
+
+    def order(item):
+        original_index, source = item
+        name = str(source.get("name") or "")
+        provider = str(source.get("provider") or "").strip().lower()
+        if name in identity_priority:
+            return (0, identity_priority[name], original_index)
+        if provider in api_providers:
+            return (2, 0, original_index)
+        categories = set(source.get("data_categories") or [])
+        if "14_odds" in categories or "15_market_movement" in categories:
+            return (1, odds_priority.get(name, 50), original_index)
+        return (1, 100, original_index)
+
+    return [source for _, source in sorted(indexed, key=order)]
 
 
 def _parse_aware_utc(value: Any) -> datetime | None:
