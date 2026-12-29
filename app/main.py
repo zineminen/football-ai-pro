@@ -1441,7 +1441,8 @@ def match_market_comparison(match_id: int, db: Session = Depends(get_db)):
         OddsMarketSnapshot.canonical_match_key == match_key,
         OddsMarketSnapshot.market_type == "asian_handicap",
         OddsMarketSnapshot.is_pre_kickoff.is_(True),
-        OddsMarketSnapshot.snapshot_stage == "current",
+        OddsMarketSnapshot.snapshot_stage == "latest_pre_match",
+        OddsMarketSnapshot.quality_status == "accessible",
     ).order_by(OddsMarketSnapshot.captured_at.desc()).all()
     quotes = []
     seen = set()
