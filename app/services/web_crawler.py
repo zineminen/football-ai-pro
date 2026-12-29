@@ -29,6 +29,7 @@ from app.config import settings
 from app.database import Base, SessionLocal
 from app.leagues import LEAGUES
 from app.models import utcnow, Match, DataSnapshot, OddsMarketSnapshot
+from app.services.prediction_snapshot_builder import build_recent_baseline_snapshots
 
 router = APIRouter()
 
@@ -538,7 +539,9 @@ def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
                 )
             promoted += 1
         db.commit()
-    return {"fixtures_promoted": promoted, "fixtures_skipped_unverified": skipped}
+    baseline = build_recent_baseline_snapshots(key)
+    return {"fixtures_promoted": promoted, "fixtures_skipped_unverified": skipped,
+            **baseline}
 
 
 
