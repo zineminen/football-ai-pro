@@ -1231,7 +1231,7 @@ def _compact_derivation_payload(payload: dict[str, Any]) -> dict[str, Any]:
         for player in players if isinstance(player, dict)
     ] if isinstance(players, list) else []
     return {
-        "match_date": payload.get("match_date"),
+        "match_date": match_day.isoformat() if match_day else payload.get("match_date"),
         "kickoff_utc": payload.get("kickoff_utc"),
         "match_status": payload.get("match_status"),
         "result_label": payload.get("result_label"),
@@ -2273,6 +2273,15 @@ async def _collect_registered_sources_unlocked(
             ).all()
             for record in records_for_derivation:
                 payload = dict(record.payload or {})
+                canonical_parts = str(record.canonical_match_key or "").split(":")
+                if len(canonical_parts) >= 2:
+                    try:
+                        normalized_match_day = datetime.fromisoformat(canonical_parts[1]).date().isoformat()
+                        if payload.get("match_date") != normalized_match_day:
+                            payload.setdefault("source_match_date_raw", payload.get("match_date"))
+                            payload["match_date"] = normalized_match_day
+                    except ValueError:
+                        pass
                 payload.update(derive_pre_match_features(payload, league_payloads))
                 payload["canonical_match_key"] = record.canonical_match_key
                 pulled = record.pulled_at or datetime.now(timezone.utc)

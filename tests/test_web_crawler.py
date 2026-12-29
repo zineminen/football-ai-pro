@@ -1,4 +1,7 @@
-from app.services.web_crawler import CRAWLER_LEAGUES, FEATURE_DERIVATION_RECORD_STATUSES, _parse_fd_csv, validate_record
+from app.services.web_crawler import (
+    CRAWLER_LEAGUES, FEATURE_DERIVATION_RECORD_STATUSES,
+    _compact_derivation_payload, _parse_fd_csv, validate_record,
+)
 
 
 def test_crawler_scope_is_derived_from_enabled_existing_league_models():
@@ -1072,3 +1075,35 @@ def test_render_collection_scheduler_covers_all_eight_active_leagues():
         "EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A",
         "BUNDESLIGA", "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN",
     )
+
+
+def test_compact_derivation_history_drops_old_player_and_team_stats_but_keeps_result():
+    payload = {
+        "match_date": "2024-01-01",
+        "kickoff_utc": "2024-01-01T15:00:00+00:00",
+        "match_status": "finished",
+        "home_team": "A", "away_team": "B",
+        "result_label": {"home_score": 2, "away_score": 1},
+        "postmatch_team_stats": {"shots": {"home": 10, "away": 5}},
+        "postmatch_player_stats": [{"name": "Player", "minutes": 90}],
+    }
+    compact = _compact_derivation_payload(payload, "2025-01-01")
+    assert compact["match_date"] == "2024-01-01"
+    assert compact["result_label"] == {"home_score": 2, "away_score": 1}
+    assert compact["postmatch_team_stats"] == {}
+    assert compact["postmatch_player_stats"] == []
+
+
+def test_compact_derivation_history_keeps_recent_stats():
+    payload = {
+        "match_date": "2025-01-02",
+        "kickoff_utc": "2025-01-02T15:00:00+00:00",
+        "match_status": "finished",
+        "home_team": "A", "away_team": "B",
+        "result_label": {"home_score": 2, "away_score": 1},
+        "postmatch_team_stats": {"shots": {"home": 10, "away": 5}},
+        "postmatch_player_stats": [{"name": "Player", "minutes": 90}],
+    }
+    compact = _compact_derivation_payload(payload, "2025-01-01")
+    assert compact["postmatch_team_stats"]["shots"]["home"] == 10
+    assert compact["postmatch_player_stats"][0]["name"] == "Player"
