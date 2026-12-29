@@ -416,14 +416,13 @@ def test_only_public_efl_history_import_router_is_mounted(monkeypatch):
     )
 
 
-def test_background_crawler_does_not_overlap_scheduled_epl_and_championship_workflow():
+def test_background_crawler_serially_covers_all_active_leagues():
     import app.main as main
 
-    assert set(main.COLLECTION_LEAGUES) == {
-        "LALIGA", "SERIE_A", "BUNDESLIGA", "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN"
-    }
-    assert "EPL" not in main.COLLECTION_LEAGUES
-    assert "EFL_CHAMPIONSHIP" not in main.COLLECTION_LEAGUES
+    assert main.COLLECTION_LEAGUES == (
+        "EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A",
+        "BUNDESLIGA", "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN",
+    )
 
 
 def test_public_efl_import_persists_in_bounded_chunks(monkeypatch):
