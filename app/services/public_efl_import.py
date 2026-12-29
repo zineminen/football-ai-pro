@@ -7,7 +7,7 @@ from app.config import settings
 from app.database import SessionLocal
 from app.services.historical_dataset import validate_historical_batch
 from app.services.historical_repository import deduplicate_historical_match_records, persist_historical_import
-from app.services.resource_gate import HEAVY_OPERATION_LOCK
+from app.services.resource_gate import heavy_operation
 
 router = APIRouter()
 PERSIST_CHUNK_SIZE = 50
@@ -52,7 +52,7 @@ def deduplicate_history_records(
     expected = settings.fap_collection_token
     if not expected or not x_collection_token or not secrets.compare_digest(x_collection_token, expected):
         raise HTTPException(status_code=401, detail={"status": "unauthorized"})
-    with HEAVY_OPERATION_LOCK:
+    with heavy_operation("efl_dedupe"):
         with SessionLocal() as db:
             result = deduplicate_historical_match_records(db)
             db.commit()
@@ -91,7 +91,7 @@ def import_public_efl_history(
     # Share the same process-local memory gate as model training and full-league
     # crawling. Without this, 400-record imports can overlap a crawler/trainer on
     # the 512 MiB Render instance and trigger repeated OOM restarts.
-    with HEAVY_OPERATION_LOCK:
+    with heavy_operation("efl_import"):
         outcomes = validate_historical_batch(records)
         counts = Counter(item["status"] for item in outcomes)
         persistence = {
