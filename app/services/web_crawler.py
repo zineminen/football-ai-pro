@@ -200,7 +200,20 @@ def _store_odds_quotes(db, league_key: str, match_key: str, row: dict[str, Any],
         if quote.get("source_marks_opening") is True:
             snapshot.quality_status = "opening_observed" if quote_timestamp_present else "opening_ts_missing"
         elif not source_timestamp_present:
-            snapshot.quality_status = "timestamp_missing"
+            page_refresh_interval = raw_quote.get("source_page_refresh_interval_minutes")
+            page_freshness_basis = raw_quote.get("freshness_basis")
+            if (quote.get("source_marks_opening") is not True
+                    and page_freshness_basis == "published_page_refresh_cadence"
+                    and isinstance(page_refresh_interval, (int, float))
+                    and 0 < page_refresh_interval <= 10):
+                # The page documents an approximately 10-minute refresh cadence.
+                # Keep the missing per-quote timestamp explicit; accessibility is
+                # based only on the recent public-page observation, not an invented
+                # bookmaker timestamp.
+                snapshot.quality_status = "accessible"
+                raw_quote["quality_status_basis"] = "public_page_observed_within_published_refresh_cadence"
+            else:
+                snapshot.quality_status = "timestamp_missing"
         elif source_age_minutes is not None and source_age_minutes <= 30:
             snapshot.quality_status = "accessible"
         else:
