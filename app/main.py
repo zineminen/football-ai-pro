@@ -60,10 +60,11 @@ app.include_router(web_crawler_router)
 
 
 # Run the registered public-source crawler inside the existing API service.
-# The league allowlist is intentionally fixed to the eight enabled adult men's targets.
+# EPL and EFL Championship are collected by the scheduled GitHub workflow.
+# The in-service loop handles the other six targets to prevent duplicate concurrent runs.
 COLLECTION_LEAGUES = (
-    "EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A",
-    "BUNDESLIGA", "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN",
+    "LALIGA", "SERIE_A", "BUNDESLIGA", "LIGUE_1",
+    "J_LEAGUE", "A_LEAGUE_MEN",
 )
 COLLECTION_INTERVAL_SECONDS = 300
 
