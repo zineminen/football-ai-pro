@@ -2056,8 +2056,16 @@ async def _collect_registered_sources_unlocked(
                             odds_snapshot_cache.setdefault(cache_key, snapshot_id)
                         existing_odds.close()
 
+                    # Bound ORM identity-map growth on the 512 MiB Render instance.
+                    # Commit and detach every small row batch; keep only scalar IDs in indexes.
+                    def commit_source_batch(row_index: int) -> None:
+                        if row_index % 16 == 0:
+                            db.commit()
+                            db.expunge_all()
+                            gc.collect()
+
                     # Resolve bookmaker-only rows from the scalar identity index.
-                    for row in rows:
+                    for row_index, row in enumerate(rows, start=1):
                         # Resolve bookmaker-only rows against the earlier odds-fixture index.
                         external_match_id = row.get("openmatchday_match_id")
                         reference = None
@@ -2107,11 +2115,13 @@ async def _collect_registered_sources_unlocked(
                         row.setdefault("competition", key)
                         if not row.get("source_record_id"):
                             identity_rejected += 1
+                            commit_source_batch(row_index)
                             continue
                         record_id = str(row["source_record_id"])
                         match_key = canonical_match_key(key, row)
                         if not match_key:
                             identity_rejected += 1
+                            commit_source_batch(row_index)
                             continue
                         if not row.get("match_date"):
                             row["match_date"] = match_key.split(":", 2)[1]
@@ -2130,6 +2140,7 @@ async def _collect_registered_sources_unlocked(
                                 existing.payload, existing.source_name, now_utc,
                                 existing.status, "enriched")
                             odds_stored += _store_odds_quotes(db, key, match_key, row, name, now_utc, odds_snapshot_cache)
+                            commit_source_batch(row_index)
                             continue
                         row["_source_observations"] = [{
                             "source": name, "source_url": record_source_url, "source_record_id": record_id,
@@ -2168,9 +2179,11 @@ async def _collect_registered_sources_unlocked(
                             quality_score=score, reasons=reasons, payload=row,
                         )
                         db.add(new_record)
-                        existing_by_key.setdefault(match_key, new_record)
-                        odds_stored += _store_odds_quotes(db, key, match_key, row, name, now_utc)
+                        db.flush()
+                        existing_by_key[match_key] = new_record.id
+                        odds_stored += _store_odds_quotes(db, key, match_key, row, name, now_utc, odds_snapshot_cache)
                         inserted += 1
+                        commit_source_batch(row_index)
                     if dry_run:
                         db.rollback()
                     else:
