@@ -107,7 +107,7 @@ def test_league_model_trains_and_returns_probabilities_from_verified_history():
     assert prediction["model_quality"] == status["quality_status"]
     assert prediction["recommendation_eligible"] is False
     assert prediction["market_module_status"]["one_x_two"] == "blocked_draw_validation"
-    assert prediction["probabilities"] is None
+    assert prediction["probabilities"] is not None
     assert status["recommendation_eligible"] is False
     assert set(prediction["feature_values"]) in (
         {"intercept", "elo_difference", "recent_points_difference", "recent_goal_difference"},
