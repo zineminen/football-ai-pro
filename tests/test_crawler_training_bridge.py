@@ -94,3 +94,65 @@ def test_derived_pre_match_snapshot_rejects_same_day_or_future_inputs():
         payload, "derived_team_technical_trends", "07_team_technical_trends",
         datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc),
     ) == {}
+
+def test_pre_match_technical_trends_and_player_form_pass_training_quality_gate():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from app.services.league_model import _training_data_quality
+
+    snapshot_dates = {
+        "_derived_max_input_match_date": "2026-12-18",
+        "_derived_as_of_match_date": "2026-12-20",
+    }
+    record = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc),
+        raw_record={
+            "pre_match_team_technical_trends": {
+                **snapshot_dates,
+                "shots": {"home": 14, "away": 10},
+                "shots_on_target": {"home": 5, "away": 3},
+                "corners": {"home": 6, "away": 4},
+                "rolling_possession": {"home": 55, "away": 45},
+            },
+            "pre_match_player_form": {
+                **snapshot_dates,
+                "player_last10_appearances": {
+                    "home": [[{"minutes": 90, "xg": 0.2}]],
+                    "away": [[{"minutes": 85, "xg": 0.1}]],
+                },
+            },
+        },
+    )
+    eligible, feature_family_count = _training_data_quality(record)
+    assert eligible is True
+    assert feature_family_count >= 3
+
+
+def test_pre_match_technical_trends_same_day_data_does_not_pass_quality_gate():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from app.services.league_model import _training_data_quality
+
+    record = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc),
+        raw_record={
+            "pre_match_team_technical_trends": {
+                "_derived_max_input_match_date": "2026-12-21",
+                "_derived_as_of_match_date": "2026-12-21",
+                "shots": {"home": 14, "away": 10},
+                "shots_on_target": {"home": 5, "away": 3},
+                "corners": {"home": 6, "away": 4},
+                "rolling_possession": {"home": 55, "away": 45},
+            },
+            "pre_match_player_form": {
+                "_derived_max_input_match_date": "2026-12-18",
+                "_derived_as_of_match_date": "2026-12-20",
+                "player_last10_appearances": {
+                    "home": [[{"minutes": 90}]],
+                    "away": [[{"minutes": 85}]],
+                },
+            },
+        },
+    )
+    eligible, _ = _training_data_quality(record)
+    assert eligible is False
