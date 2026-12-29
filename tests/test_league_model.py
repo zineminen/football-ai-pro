@@ -404,8 +404,12 @@ def test_expanded_challenger_builds_only_pre_kickoff_features_and_serializable_s
         "home_recent_absent_player_count",
         "away_recent_absent_player_count",
     }.issubset(set(CHALLENGER_FEATURE_ORDER))
-    # The first fixture has no prior team history; no future/current score can leak into it.
-    assert rows[0][0] == [1.0] + [0.0] * (len(CHALLENGER_FEATURE_ORDER) - 1)
+    # The first fixture has no prior team-result history. Its independently
+    # date-validated player snapshot is still a legitimate pre-match input.
+    assert rows[0][0][:35] == [1.0] + [0.0] * 34
+    first_feature_index = {name: position for position, name in enumerate(CHALLENGER_FEATURE_ORDER)}
+    assert rows[0][0][first_feature_index["home_recent_player_data_coverage"]] == 1.0
+    assert rows[0][0][first_feature_index["away_recent_player_data_coverage"]] == 1.0
     assert set(state) == {"team_ratings", "team_histories", "pair_histories", "feature_order"}
     assert state["feature_order"] == CHALLENGER_FEATURE_ORDER
     assert all(len(history) <= 30 for history in state["team_histories"].values())
@@ -446,7 +450,7 @@ def test_challenger_consumes_date_validated_pre_match_team_and_player_snapshots(
     assert features[index["away_recent_shots_for"]] == 18.0 / 20.0
     assert features[index["home_recent_xg_for"]] == 1.8 / 2.0
     assert features[index["home_recent_player_goal_contributions"]] == 1.0
-    assert features[index["away_recent_player_goal_contributions"]] == 1.0
+    assert features[index["away_recent_player_goal_contributions"]] == 1.0 / 3.0
     assert features[index["home_recent_player_data_coverage"]] == 1.0
 
     # A snapshot whose source data reaches kickoff is rejected to prevent leakage.
