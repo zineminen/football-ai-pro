@@ -91,6 +91,11 @@ async def _registered_collection_loop():
                     sum(int(item.get("odds_snapshots_stored", 0) or 0)
                         for item in result.get("source_results", [])),
                 )
+                logger.info(
+                    "public crawler promotion league=%s promoted=%s skipped_unverified=%s",
+                    league_key, result.get("fixtures_promoted", 0),
+                    result.get("fixtures_skipped_unverified", 0),
+                )
             except Exception:
                 logger.exception("public crawler failed for league=%s", league_key)
         await asyncio.sleep(COLLECTION_INTERVAL_SECONDS)
