@@ -121,12 +121,4 @@ def import_public_efl_history(
             "quarantined": counts.get("quarantined", 0),
             "persistence": persistence,
             "reasons": dict(Counter(reason for item in outcomes for reason in item.get("reasons", []))),
-        }    return {
-        "status": "imported",
-        "league_key": "EFL_CHAMPIONSHIP",
-        "dataset_key": "efl_championship",
-        "accepted": counts.get("accepted", 0),
-        "quarantined": counts.get("quarantined", 0),
-        "persistence": persistence,
-        "reasons": dict(Counter(reason for item in outcomes for reason in item.get("reasons", []))),
-    }
+        }
