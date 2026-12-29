@@ -954,6 +954,11 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         current_quality = _training_data_quality(record)
         if current_quality[0]:
             enhanced_feature_event_keys.add(event_key)
+        else:
+            # Keep result/half-time labels and identifiers, but release bulky
+            # optional JSON for rows that cannot contribute enhanced features.
+            # Their draw-rate history is reconstructed from verified scores.
+            record.raw_record = {}
 
         # Result-verified matches must remain in the champion's chronological
         # history even when optional technical/player/odds snapshots are absent.
