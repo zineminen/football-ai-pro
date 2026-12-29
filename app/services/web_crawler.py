@@ -215,6 +215,16 @@ FIXTURE_IDENTITY_SOURCE_ALLOWLIST = {
     "ESPN", "openfootball", "open-matchday",
     "Odds History Pinnacle", "football-data.co.uk",
 }
+_FIXTURE_SOURCE_PRIORITY = (
+    "open-matchday", "openfootball", "ESPN",
+    "Odds History Pinnacle", "football-data.co.uk",
+)
+
+
+def _prioritize_fixture_identity_sources(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Run identity corroborators before large optional odds/stat feeds."""
+    priority = {name: index for index, name in enumerate(_FIXTURE_SOURCE_PRIORITY)}
+    return sorted(sources, key=lambda source: priority.get(str(source.get("name") or ""), len(priority)))
 
 
 def _parse_aware_utc(value: Any) -> datetime | None:
@@ -1349,6 +1359,11 @@ async def collect_registered_sources(
     if not sources:
         return {"status": "no_sources_registered", "league_key": key, "sources_attempted": 0,
                 "stored": 0, "note": "No verified multi-source feed is registered for this league; no single-site fallback is presented as multi-source."}
+    sources = _prioritize_fixture_identity_sources(sources)
+    identity_source_count = sum(
+        1 for source in sources if source.get("name") in FIXTURE_IDENTITY_SOURCE_ALLOWLIST
+    )
+    promotion_summary = None
 
     # Global one-time migration must run before any source can be skipped as fresh.
     # It consolidates duplicate observations across every enabled league, then adds
@@ -1415,7 +1430,11 @@ async def collect_registered_sources(
     total_seen = total_stored = 0
     async with httpx.AsyncClient(timeout=25, follow_redirects=False,
                                  headers={"User-Agent": "FootballAIPro-DataCollector/2.0"}) as client:
-        for source in sources:
+        for source_index, source in enumerate(sources):
+            # Once every configured identity source has been attempted (including
+            # fresh skips and source errors), promote before slower optional feeds.
+            if promotion_summary is None and source_index >= identity_source_count:
+                promotion_summary = promote_verified_upcoming_fixtures(key)
             if str(source.get("provider", "")).strip().lower() in {"sportradar", "api_football", "api-football"}:
                 source_results.append({"source": source.get("name", "blocked_provider"), "status": "blocked", "reason": "provider_explicitly_excluded"})
                 continue
@@ -1738,12 +1757,13 @@ async def collect_registered_sources(
                 bucket[result["acceptance_status"]] = bucket.get(result["acceptance_status"], 0) + 1
         db.commit()
 
-    promotion = promote_verified_upcoming_fixtures(key)
+    if promotion_summary is None:
+        promotion_summary = promote_verified_upcoming_fixtures(key)
     return {"status": "completed", "league_key": key, "sources_attempted": len(sources),
             "derived_records_updated": derived_records_updated,
             "block_quality_counts": block_quality_counts,
             "sources_parsed": sum(1 for x in source_results if x["status"] in {"parsed", "partial"}),
             "sources_skipped_fresh": sum(1 for x in source_results if x["status"] == "skipped_fresh"),
             "rows_seen": total_seen, "stored": total_stored, "training_imported": 0,
-            **promotion, "source_results": source_results,
+            **promotion_summary, "source_results": source_results,
             "note": "Cross-checked upcoming adult fixtures may be promoted to matches; all unverified records remain quarantined and no training data is modified."}
