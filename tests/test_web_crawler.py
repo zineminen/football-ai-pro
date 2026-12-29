@@ -959,3 +959,34 @@ def test_english_league_aliases_produce_the_same_cross_source_match_key():
         "fixture-1", "EPL",
     )
     assert not any(conflict.get("field") == "home_team" for conflict in merged.get("_field_conflicts", []))
+
+
+def test_openfootball_identity_only_feed_skips_finished_history_rows():
+    import json
+    from app.services.source_adapters import parse_source_payload
+
+    payload = json.dumps({
+        "name": "EFL Championship",
+        "matches": [
+            {
+                "date": "2026-12-28", "team1": "Manchester United FC",
+                "team2": "Sunderland", "score": {"ft": [2, 0]},
+            },
+            {
+                "date": "2026-12-30", "team1": "Man Utd",
+                "team2": "Sunderland", "score": {"ft": [None, None]},
+            },
+        ],
+    }).encode()
+    rows = parse_source_payload(
+        payload, "application/json", "json",
+        source_config={
+            "identity_only_date": True,
+            "competition_scope": "adult_men_first_team",
+        },
+        league_key="EPL",
+    )
+    assert len(rows) == 1
+    assert rows[0]["match_status"] == "scheduled"
+    assert rows[0]["identity_only_date"] is True
+    assert "kickoff_utc" not in rows[0]
