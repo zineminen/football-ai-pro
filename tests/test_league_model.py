@@ -853,7 +853,7 @@ def test_nonlinear_challenger_is_serializable_and_returns_valid_probabilities():
     assert abs(sum(probabilities) - 1.0) < 1e-8
 
 
-def test_result_verified_history_without_optional_stats_still_trains_draw_features():
+def test_result_verified_history_without_complete_technical_player_and_odds_data_is_excluded():
     db = make_db()
     add_history(db, count=120)
     for record in db.query(HistoricalMatchRecord).all():
@@ -862,19 +862,10 @@ def test_result_verified_history_without_optional_stats_still_trains_draw_featur
 
     result = train_league_model(db, "EPL")
 
-    assert result["status"] == "trained"
-    assert result["sample_count"] == 120
-    audit = result["metrics"]["draw_data_quality_audit"]
-    assert audit["draw_count"] > 0
-    assert audit["result_verified_matches"] == 120
-    assert audit["enhanced_feature_eligible_matches"] == 0
-    assert audit["enhanced_feature_coverage"] == 0.0
-    diagnostics = result["metrics"]["draw_feature_separation"]
-    assert diagnostics["feature_count"] == len(CHALLENGER_FEATURE_ORDER) - 1
-    challenger_rows, _, _ = build_challenger_rows(db.query(HistoricalMatchRecord).order_by(
-        HistoricalMatchRecord.kickoff_utc.asc(), HistoricalMatchRecord.id.asc()
-    ).all())
-    home_draw_index = CHALLENGER_FEATURE_ORDER.index("home_recent_draw_rate")
-    away_draw_index = CHALLENGER_FEATURE_ORDER.index("away_recent_draw_rate")
-    assert any(features[home_draw_index] > 0 for features, _ in challenger_rows)
-    assert any(features[away_draw_index] > 0 for features, _ in challenger_rows)
+    # Verified scores alone are not sufficient: all required evidence
+    # families must be present before a match enters training or validation.
+    assert result["status"] == "insufficient_verified_history"
+    assert result["verified_match_count"] == 0
+    assert result["training_quality_eligible_count"] == 0
+    assert result["excluded_incomplete_match_count"] == 120
+    assert result["model_created"] is False
