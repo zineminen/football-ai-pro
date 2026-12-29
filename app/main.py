@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import inspect, text, func
 from app.config import settings
 from app.database import Base, engine, get_db, SessionLocal
-from app.models import Match, DataSnapshot, ModelRun, SportradarSeasonCatalog, OddsMarketSnapshot, TrainingJob
+from app.models import Match, DataSnapshot, ModelRun, SportradarSeasonCatalog, OddsMarketSnapshot, TrainingJob, WorkerHeartbeat
 from app.models_history import HistoricalMatchRecord  # register history table before create_all
 from app.models_trained import LeagueModelArtifact  # register trained model artifacts
 from app.services.league_model import train_league_model, get_league_model_status
@@ -794,6 +794,11 @@ def retrain_all_models_status(db: Session = Depends(get_db)):
     statuses = {key: get_league_model_status(db, key) for key in MODEL_LEAGUES}
     jobs = db.query(TrainingJob).order_by(TrainingJob.id.desc()).limit(30).all()
     active = [job for job in jobs if job.status in {"queued", "running"}]
+    heartbeat = db.query(WorkerHeartbeat).order_by(WorkerHeartbeat.last_seen_at.desc()).first()
+    last_seen = heartbeat.last_seen_at if heartbeat else None
+    if last_seen is not None and last_seen.tzinfo is None:
+        last_seen = last_seen.replace(tzinfo=timezone.utc)
+    worker_online = bool(last_seen and (datetime.now(timezone.utc) - last_seen).total_seconds() <= 120)
     ready = [key for key, item in statuses.items() if item.get("model_ready") is True]
     quality_ready = [key for key, item in statuses.items()
                      if item.get("quality_status") == "validated_better_than_prevalence_baseline"]
@@ -808,7 +813,17 @@ def retrain_all_models_status(db: Session = Depends(get_db)):
         "target_model_version": "fapro-softmax-1.3-kickoff-grouped",
         "ready_leagues": ready,
         "quality_ready_leagues": quality_ready,
+        "multi_market_ready_leagues": sum(1 for item in statuses.values() if item.get("multi_market_ready") is True),
+        "market_quality_ready_leagues": sum(1 for item in statuses.values()
+            if isinstance(item.get("metrics"), dict) and all(
+                isinstance(item["metrics"].get(field), dict)
+                and item["metrics"][field].get("prevalence_baseline_brier_score") is not None
+                and item["metrics"][field].get("quality_status") == "validated_better_than_prevalence_baseline"
+                for field in ("goal_margin_validation", "home_goal_validation", "away_goal_validation", "total_goal_validation")
+            )),
         "total_leagues": len(MODEL_LEAGUES),
+        "worker_online": worker_online,
+        "worker_last_seen_at": last_seen.isoformat() if last_seen else None,
         "models": statuses,
         "training_jobs": [{
             "job_id": job.id, "league_key": job.league_key, "status": job.status,
@@ -832,6 +847,12 @@ def retrain_all_models(
     expected_token = settings.fap_collection_token or settings.sportradar_test_token
     if not expected_token or not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
         raise HTTPException(status_code=401, detail={"status": "unauthorized"})
+    heartbeat = db.query(WorkerHeartbeat).order_by(WorkerHeartbeat.last_seen_at.desc()).first()
+    last_seen = heartbeat.last_seen_at if heartbeat else None
+    if last_seen is not None and last_seen.tzinfo is None:
+        last_seen = last_seen.replace(tzinfo=timezone.utc)
+    if not last_seen or (datetime.now(timezone.utc) - last_seen).total_seconds() > 120:
+        raise HTTPException(status_code=503, detail={"status": "training_worker_offline"})
     queued = [_enqueue_training_job(db, key) for key in ("EPL", "EFL_CHAMPIONSHIP")]
     return {
         "status": "queued",
