@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any
+import math
+import numpy as np
 
 FEATURE_ORDER = [
     "intercept",
@@ -51,6 +53,54 @@ FEATURE_ORDER = [
 DRAW_TARGET_RECALL = 0.75
 DRAW_TARGET_F1 = 0.85
 
+
+
+
+DRAW_POSITIVE_CLASS_WEIGHT = 2.5
+
+
+def _fit_weighted_draw_head(
+    rows: list[tuple[list[float], int]],
+    positive_class_weight: float = DRAW_POSITIVE_CLASS_WEIGHT,
+    epochs: int = 350,
+) -> list[list[float]]:
+    """Fit a binary draw head with weighted cross-entropy, using train rows only."""
+    if not rows:
+        return []
+    features = np.asarray([item[0] for item in rows], dtype=np.float64)
+    labels = np.asarray([1 if item[1] == 1 else 0 for item in rows], dtype=np.int64)
+    weights = np.zeros((2, features.shape[1]), dtype=np.float64)
+    sample_weights = np.where(labels == 1, float(positive_class_weight), 1.0)
+    sample_scale = 1.0 / float(np.sum(sample_weights))
+    sample_indices = np.arange(len(labels))
+    for epoch in range(epochs):
+        logits = features @ weights.T
+        logits -= np.max(logits, axis=1, keepdims=True)
+        np.clip(logits, -60.0, 60.0, out=logits)
+        probabilities = np.exp(logits)
+        probabilities /= np.sum(probabilities, axis=1, keepdims=True)
+        probabilities[sample_indices, labels] -= 1.0
+        probabilities *= sample_weights[:, None]
+        gradients = (probabilities.T @ features) * sample_scale
+        gradients[:, 1:] += 0.002 * weights[:, 1:]
+        rate = 0.06 / (1.0 + epoch / 250.0)
+        weights -= rate * gradients
+    return weights.tolist()
+
+
+def _weighted_draw_probability(
+    weights: list[list[float]],
+    features: list[float],
+    positive_class_weight: float = DRAW_POSITIVE_CLASS_WEIGHT,
+) -> float:
+    """Undo the class-prior shift introduced by weighted binary cross-entropy."""
+    logits = [sum(float(w) * float(x) for w, x in zip(row, features)) for row in weights]
+    if len(logits) != 2:
+        raise ValueError("Expected a two-class draw head.")
+    logits[1] -= math.log(max(1e-9, float(positive_class_weight)))
+    peak = max(logits)
+    values = [math.exp(max(-40.0, min(40.0, value - peak))) for value in logits]
+    return values[1] / sum(values)
 
 
 def _utc(value: datetime | None) -> datetime | None:
@@ -296,8 +346,7 @@ def _select_nested_draw_threshold(
         return {"status": "insufficient_inner_calibration", "threshold": None}
 
     multiclass_weights = _fit(fit_rows)
-    binary_rows = [(features, 1 if label == 1 else 0) for features, label in fit_rows]
-    draw_weights = _fit_multiclass(binary_rows, 2)
+    draw_weights = _fit_weighted_draw_head(fit_rows)
     calibration = []
     argmax_correct = 0
     actual_draws = 0
@@ -306,10 +355,7 @@ def _select_nested_draw_threshold(
             sum(weight * value for weight, value in zip(class_weights, features))
             for class_weights in multiclass_weights
         ])
-        draw_probability = _softmax([
-            sum(weight * value for weight, value in zip(class_weights, features))
-            for class_weights in draw_weights
-        ])[1]
+        draw_probability = _weighted_draw_probability(draw_weights, features)
         probabilities = combine_draw_probability(base_probabilities, draw_probability)
         argmax_correct += int(max(range(3), key=lambda index: probabilities[index]) == label)
         actual_draws += int(label == 1)
@@ -440,10 +486,7 @@ def compare_challenger_walk_forward(
         champion_test, challenger_test = champion_rows[start:end], challenger_rows[start:end]
         champion_weights = _fit(champion_train)
         challenger_weights = _fit(challenger_train)
-        challenger_draw_train = [
-            (features, 1 if label == 1 else 0) for features, label in challenger_train
-        ]
-        challenger_draw_weights = _fit_multiclass(challenger_draw_train, 2)
+        challenger_draw_weights = _fit_weighted_draw_head(challenger_train)
         threshold_selection = _select_nested_draw_threshold(challenger_train, group_keys[:start])
         selected_draw_threshold = threshold_selection.get("threshold")
         rates = [
@@ -465,10 +508,7 @@ def compare_challenger_walk_forward(
                 sum(w * x for w, x in zip(class_weights, chall_features))
                 for class_weights in challenger_weights
             ])
-            challenger_draw_prob = _softmax([
-                sum(w * x for w, x in zip(class_weights, chall_features))
-                for class_weights in challenger_draw_weights
-            ])[1]
+            challenger_draw_prob = _weighted_draw_probability(challenger_draw_weights, chall_features)
             challenger_prob = combine_draw_probability(challenger_base_prob, challenger_draw_prob)
             for name, probs in (("champion", champion_prob), ("challenger", challenger_prob), ("prevalence", rates)):
                 if name in draw_probability_observations:
