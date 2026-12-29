@@ -55,17 +55,19 @@ def _score_pair(value: Any) -> tuple[int, int] | None:
 def _stats_family(stats: Any) -> bool:
     if not isinstance(stats, dict):
         return False
-    # Both sides must be represented; a single team's partial box score is not
-    # considered a complete technical-stat family.
-    home = stats.get("home") or stats.get("home_team") or {}
-    away = stats.get("away") or stats.get("away_team") or {}
-    if not isinstance(home, dict) or not isinstance(away, dict):
-        return False
-    def has_xg(row):
-        return _present(row.get("xg", row.get("expected_goals")))
-    def has_shots(row):
-        return _present(row.get("shots", row.get("total_shots")))
-    return has_xg(home) and has_xg(away) and has_shots(home) and has_shots(away)
+    # Public adapters normalize team statistics as metric -> {home, away}.
+    # Accept the alternate side -> metric shape as well, but require both sides.
+    for metric, aliases in (("xg", ("xg", "expected_goals")), ("shots", ("shots", "total_shots"))):
+        values = next((stats.get(name) for name in aliases if isinstance(stats.get(name), dict)), None)
+        if isinstance(values, dict) and _present(values.get("home")) and _present(values.get("away")):
+            continue
+        home = stats.get("home") or stats.get("home_team") or {}
+        away = stats.get("away") or stats.get("away_team") or {}
+        if not (isinstance(home, dict) and isinstance(away, dict)
+                and any(_present(home.get(name)) for name in aliases)
+                and any(_present(away.get(name)) for name in aliases)):
+            return False
+    return True
 
 
 def _verified_odds_family(payload: dict[str, Any], kickoff: datetime) -> bool:
