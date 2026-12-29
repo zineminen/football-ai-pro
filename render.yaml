@@ -26,22 +26,3 @@ services:
         fromDatabase:
           name: football-ai-pro-db
           property: connectionString
-  - type: worker
-    name: football-ai-pro-training-worker
-    runtime: docker
-    repo: https://github.com/zineminen/football-ai-pro
-    branch: feature/football-ai-pro-3.10
-    dockerfilePath: ./Dockerfile
-    dockerContext: .
-    region: ohio
-    dockerCommand: python -m app.worker
-    autoDeployTrigger: commit
-    envVars:
-      - key: APP_ENV
-        value: production
-      - key: DATABASE_URL
-        fromDatabase:
-          name: football-ai-pro-db
-          property: connectionString
-      - key: TRAINING_WORKER_POLL_SECONDS
-        value: "5"
