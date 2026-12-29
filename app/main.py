@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import inspect, text, func
 from app.config import settings
 from app.database import Base, engine, get_db, SessionLocal
-from app.models import Match, DataSnapshot, ModelRun, SportradarSeasonCatalog, OddsMarketSnapshot
+from app.models import Match, DataSnapshot, ModelRun, SportradarSeasonCatalog, OddsMarketSnapshot, TrainingJob
 from app.models_history import HistoricalMatchRecord  # register history table before create_all
 from app.models_trained import LeagueModelArtifact  # register trained model artifacts
 from app.services.league_model import train_league_model, get_league_model_status
@@ -66,6 +66,9 @@ COLLECTION_LEAGUES = (
     "LALIGA", "SERIE_A", "BUNDESLIGA", "LIGUE_1",
     "J_LEAGUE", "A_LEAGUE_MEN",
 )
+
+# Model status and retraining cover the eight active adult men's target leagues.
+MODEL_LEAGUES = ("EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A", "BUNDESLIGA", "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN")
 COLLECTION_INTERVAL_SECONDS = 300
 
 
@@ -758,7 +761,7 @@ def model_status_for_league(league_key: str, db: Session = Depends(get_db)):
 @app.get("/v1/models/status")
 def model_status(db: Session = Depends(get_db)):
     """Return readiness for each independently trained league model."""
-    statuses = {key: get_league_model_status(db, key) for key in COLLECTION_LEAGUES}
+    statuses = {key: get_league_model_status(db, key) for key in MODEL_LEAGUES}
     ready = sum(1 for item in statuses.values() if item.get("model_ready"))
     return {
         "status": "model_status",
@@ -771,169 +774,102 @@ def model_status(db: Session = Depends(get_db)):
     }
 
 
-_model_retrain_all_errors: list[dict[str, str]] = []
-
-
-def _run_all_models_synchronously() -> dict:
-    """Train all leagues in this request and hold a PostgreSQL advisory lock across commits."""
-    global _model_retrain_all_running
-    _model_retrain_all_errors.clear()
-    lock_key = 731104281
-    with engine.connect() as connection:
-        lock_acquired = False
-        try:
-            if connection.dialect.name == "postgresql":
-                lock_acquired = bool(connection.execute(
-                    text("SELECT pg_try_advisory_lock(:lock_key)"),
-                    {"lock_key": lock_key},
-                ).scalar())
-                if not lock_acquired:
-                    raise HTTPException(status_code=409, detail={"status": "training_already_running"})
-            with Session(bind=connection) as training_db:
-                for key in COLLECTION_LEAGUES:
-                    try:
-                        result = train_league_model(training_db, key)
-                        if result.get("status") != "trained":
-                            _model_retrain_all_errors.append({
-                                "league_key": key,
-                                "error": f"Training did not complete: {result.get('status', 'unknown_status')}",
-                            })
-                    except Exception as exc:
-                        training_db.rollback()
-                        _model_retrain_all_errors.append({
-                            "league_key": key,
-                            "error": f"{type(exc).__name__}: {exc}",
-                        })
-                        logger.exception("Multi-market retraining failed for league %s", key)
-                _model_retrain_all_running = False
-                return retrain_all_models_status(training_db)
-        finally:
-            if lock_acquired:
-                connection.execute(
-                    text("SELECT pg_advisory_unlock(:lock_key)"),
-                    {"lock_key": lock_key},
-                )
-                connection.commit()
+def _enqueue_training_job(db: Session, league_key: str) -> TrainingJob:
+    active = db.query(TrainingJob).filter(
+        TrainingJob.league_key == league_key,
+        TrainingJob.status.in_(["queued", "running"]),
+    ).order_by(TrainingJob.id.desc()).first()
+    if active:
+        return active
+    job = TrainingJob(league_key=league_key, status="queued", attempts=0, max_attempts=4)
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    return job
 
 
 @app.get("/v1/models/retrain-all")
 def retrain_all_models_status(db: Session = Depends(get_db)):
-    """Deployment readiness and durable per-league progress for provider-free retraining."""
-    statuses = {key: get_league_model_status(db, key) for key in LEAGUES}
-    ready = [
-        key for key, item in statuses.items()
-        if item.get("model_version") == "fapro-softmax-1.3-kickoff-grouped"
-        and item.get("multi_market_ready") is True
-    ]
-    quality_ready = [
-        key for key, item in statuses.items()
-        if item.get("multi_market_ready") is True
-        and item.get("quality_status") == "validated_better_than_prevalence_baseline"
-        and isinstance(item.get("metrics"), dict)
-        and item["metrics"].get("prevalence_baseline_brier_score") is not None
-    ]
-    market_quality_ready = [
-        key for key, item in statuses.items()
-        if isinstance(item.get("metrics"), dict)
-        and all(
-            isinstance(item["metrics"].get(field), dict)
-            and item["metrics"][field].get("prevalence_baseline_brier_score") is not None
-            and item["metrics"][field].get("quality_status") == "validated_better_than_prevalence_baseline"
-            for field in (
-                "goal_margin_validation", "home_goal_validation",
-                "away_goal_validation", "total_goal_validation",
-            )
-        )
-    ]
-    state = (
-        "running" if _model_retrain_all_running
-        else "completed" if len(ready) == len(LEAGUES) and len(quality_ready) == len(LEAGUES)
-        and len(market_quality_ready) == len(LEAGUES) and not _model_retrain_all_errors
-        else "partial" if ready
-        else "not_started"
+    """Durable status for independently trained adult-league models and queue jobs."""
+    statuses = {key: get_league_model_status(db, key) for key in MODEL_LEAGUES}
+    jobs = db.query(TrainingJob).order_by(TrainingJob.id.desc()).limit(30).all()
+    active = [job for job in jobs if job.status in {"queued", "running"}]
+    ready = [key for key, item in statuses.items() if item.get("model_ready") is True]
+    quality_ready = [key for key, item in statuses.items()
+                     if item.get("quality_status") == "validated_better_than_prevalence_baseline"]
+    state = "running" if any(job.status == "running" for job in active) else (
+        "queued" if active else "ready" if len(ready) == len(MODEL_LEAGUES) else "partial"
     )
     return {
         "deployment_ready": True,
-        "deployment_revision": "fapro-3.10-multimarket-r16",
+        "deployment_revision": "fapro-3.10-durable-worker-r17",
         "deployment_commit": os.getenv("RENDER_GIT_COMMIT"),
         "status": state,
         "target_model_version": "fapro-softmax-1.3-kickoff-grouped",
-        "multi_market_ready_leagues": len(ready),
-        "quality_ready_leagues": len(quality_ready),
-        "market_quality_ready_leagues": len(market_quality_ready),
-        "total_leagues": len(COLLECTION_LEAGUES),
         "ready_leagues": ready,
+        "quality_ready_leagues": quality_ready,
+        "total_leagues": len(MODEL_LEAGUES),
         "models": statuses,
+        "training_jobs": [{
+            "job_id": job.id, "league_key": job.league_key, "status": job.status,
+            "attempts": job.attempts, "max_attempts": job.max_attempts,
+            "created_at": job.created_at.isoformat() if job.created_at else None,
+            "started_at": job.started_at.isoformat() if job.started_at else None,
+            "finished_at": job.finished_at.isoformat() if job.finished_at else None,
+            "error": job.error, "result": job.result,
+        } for job in jobs],
+        "training_execution": "independent_render_worker",
         "provider_requests_made": 0,
-        "training_errors": list(_model_retrain_all_errors),
     }
 
 
-@app.post("/v1/models/retrain-all", status_code=200)
+@app.post("/v1/models/retrain-all", status_code=202)
 def retrain_all_models(
     x_collection_token: str | None = Header(default=None),
+    db: Session = Depends(get_db),
 ):
-    """Run authenticated provider-free training synchronously; return only after commits."""
-    global _model_retrain_all_running
+    """Queue each target league independently; one league never gates another."""
     expected_token = settings.fap_collection_token or settings.sportradar_test_token
     if not expected_token or not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
         raise HTTPException(status_code=401, detail={"status": "unauthorized"})
-    if _model_retrain_all_running:
-        raise HTTPException(status_code=409, detail={"status": "training_already_running"})
-    _model_retrain_all_running = True
-    try:
-        return _run_all_models_synchronously()
-    finally:
-        _model_retrain_all_running = False
-
-_model_retrain_all_running = False
+    queued = [_enqueue_training_job(db, key) for key in ("EPL", "EFL_CHAMPIONSHIP")]
+    return {
+        "status": "queued",
+        "execution": "independent_render_worker",
+        "jobs": [{"job_id": job.id, "league_key": job.league_key, "status": job.status} for job in queued],
+    }
 
 
-def _train_single_league_synchronously(key: str) -> dict:
-    """Train one league while holding a database-level lock for this operation."""
-    lock_key = 731104281
-    with engine.connect() as connection:
-        lock_acquired = False
-        try:
-            if connection.dialect.name == "postgresql":
-                lock_acquired = bool(connection.execute(
-                    text("SELECT pg_try_advisory_lock(:lock_key)"),
-                    {"lock_key": lock_key},
-                ).scalar())
-                if not lock_acquired:
-                    raise HTTPException(status_code=409, detail={"status": "training_already_running"})
-            with Session(bind=connection) as training_db:
-                result = train_league_model(training_db, key)
-                model_status = get_league_model_status(training_db, key)
-                return {
-                    "status": result.get("status"),
-                    "league_key": key,
-                    "training_result": result,
-                    "model": model_status,
-                    "deployment_commit": os.getenv("RENDER_GIT_COMMIT"),
-                }
-        finally:
-            if lock_acquired:
-                connection.execute(
-                    text("SELECT pg_advisory_unlock(:lock_key)"),
-                    {"lock_key": lock_key},
-                )
-                connection.commit()
+@app.get("/v1/models/training-jobs/{job_id}")
+def training_job_status(job_id: int, db: Session = Depends(get_db)):
+    job = db.get(TrainingJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail={"status": "job_not_found"})
+    return {
+        "job_id": job.id, "league_key": job.league_key, "status": job.status,
+        "attempts": job.attempts, "max_attempts": job.max_attempts,
+        "created_at": job.created_at.isoformat() if job.created_at else None,
+        "started_at": job.started_at.isoformat() if job.started_at else None,
+        "finished_at": job.finished_at.isoformat() if job.finished_at else None,
+        "error": job.error, "result": job.result,
+    }
 
 
-@app.post("/v1/models/retrain/{league_key}", status_code=200)
+@app.post("/v1/models/retrain/{league_key}", status_code=202)
 def retrain_one_league(
     league_key: str,
     x_collection_token: str | None = Header(default=None),
+    db: Session = Depends(get_db),
 ):
-    """Authenticated synchronous retraining for one league, safe to run as a short job."""
+    """Queue one isolated league model; HTTP returns immediately."""
     expected_token = settings.fap_collection_token or settings.sportradar_test_token
     if not expected_token or not x_collection_token or not secrets.compare_digest(x_collection_token, expected_token):
         raise HTTPException(status_code=401, detail={"status": "unauthorized"})
     key = league_key.upper()
-    if key not in LEAGUES:
-        raise HTTPException(status_code=400, detail={"status": "unsupported_league", "allowed_leagues": list(LEAGUES)})
-    return _train_single_league_synchronously(key)
+    if key not in MODEL_LEAGUES:
+        raise HTTPException(status_code=400, detail={"status": "unsupported_league", "allowed_leagues": list(MODEL_LEAGUES)})
+    job = _enqueue_training_job(db, key)
+    return {"status": job.status, "job_id": job.id, "league_key": key, "execution": "independent_render_worker"}
 
 
 @app.post("/v1/models/{league_key}/train")
