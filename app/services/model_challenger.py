@@ -75,6 +75,18 @@ FEATURE_ORDER = [
     "away_recent_player_defensive_actions",
     "home_recent_player_rating",
     "away_recent_player_rating",
+    "home_recent_xg_data_coverage",
+    "away_recent_xg_data_coverage",
+    "home_recent_odds_data_coverage",
+    "away_recent_odds_data_coverage",
+    "home_recent_player_data_coverage",
+    "away_recent_player_data_coverage",
+    "home_recent_confirmed_lineup_coverage",
+    "away_recent_confirmed_lineup_coverage",
+    "home_recent_starter_count",
+    "away_recent_starter_count",
+    "home_recent_absent_player_count",
+    "away_recent_absent_player_count",
 ]
 
 DRAW_TARGET_RECALL = 0.75
@@ -423,6 +435,18 @@ def _team_features(
         recent_metric(away_recent, "player_defensive_actions") / 30.0,
         recent_metric(home_recent, "player_rating") / 10.0,
         recent_metric(away_recent, "player_rating") / 10.0,
+        recent_metric(home_recent, "xg_data_available"),
+        recent_metric(away_recent, "xg_data_available"),
+        recent_metric(home_recent, "odds_data_available"),
+        recent_metric(away_recent, "odds_data_available"),
+        recent_metric(home_recent, "player_data_available"),
+        recent_metric(away_recent, "player_data_available"),
+        recent_metric(home_recent, "lineup_confirmed"),
+        recent_metric(away_recent, "lineup_confirmed"),
+        recent_metric(home_recent, "starter_count") / 11.0,
+        recent_metric(away_recent, "starter_count") / 11.0,
+        recent_metric(home_recent, "absent_player_count") / 8.0,
+        recent_metric(away_recent, "absent_player_count") / 8.0,
     ]
 
 
@@ -500,6 +524,24 @@ def build_challenger_rows(records: list[Any]) -> tuple[list[tuple[list[float], i
             shots_home, shots_away = pair_metric("shots")
             player_stats = raw_record.get("postmatch_player_stats", []) if isinstance(raw_record, dict) else []
             player_totals = {"home": {}, "away": {}}
+            player_counts = {"home": 0, "away": 0}
+            lineup = raw_record.get("pre_match_lineup", {}) if isinstance(raw_record, dict) else {}
+            lineup = lineup if isinstance(lineup, dict) else {}
+            def side_count(field, side):
+                values = lineup.get(field)
+                if isinstance(values, dict):
+                    selected = values.get(side, values.get("h" if side == "home" else "a", []))
+                    return len(selected) if isinstance(selected, list) else (1 if selected else 0)
+                if isinstance(values, list):
+                    selected = [
+                        item for item in values
+                        if isinstance(item, dict)
+                        and str(item.get("side") or item.get("team_side") or "").lower()
+                        in ({side, "h", "1"} if side == "home" else {side, "a", "2"})
+                    ]
+                    return len(selected)
+                return 0
+            confirmed_lineup = 1.0 if lineup.get("lineup_confirmed") is True else 0.0
             for player in player_stats if isinstance(player_stats, list) else []:
                 if not isinstance(player, dict):
                     continue
@@ -509,6 +551,7 @@ def build_challenger_rows(records: list[Any]) -> tuple[list[tuple[list[float], i
                 if side not in player_totals:
                     continue
                 bucket = player_totals[side]
+                player_counts[side] += 1
                 for field in ("xg", "goals", "assists", "key_passes", "tackles", "interceptions", "clearances", "blocks", "rating"):
                     try:
                         value = float(player.get(field))
@@ -554,6 +597,12 @@ def build_challenger_rows(records: list[Any]) -> tuple[list[tuple[list[float], i
                 "player_key_passes": player_value("home", ("key_passes",)),
                 "player_defensive_actions": player_value("home", ("tackles", "interceptions", "clearances", "blocks")),
                 "player_rating": player_value("home", ("rating",)),
+                "xg_data_available": 1.0 if xg_home is not None else 0.0,
+                "odds_data_available": 1.0 if odds_home is not None else 0.0,
+                "player_data_available": 1.0 if player_counts["home"] > 0 else 0.0,
+                "lineup_confirmed": confirmed_lineup,
+                "starter_count": side_count("starting_xi", "home"),
+                "absent_player_count": side_count("absent_players", "home") + side_count("injury_suspension_list", "home"),
             })
             histories.setdefault(away_id, []).append({
                 "kickoff": kickoff_text, "venue": "away", "points": away_points,
@@ -572,6 +621,12 @@ def build_challenger_rows(records: list[Any]) -> tuple[list[tuple[list[float], i
                 "player_key_passes": player_value("away", ("key_passes",)),
                 "player_defensive_actions": player_value("away", ("tackles", "interceptions", "clearances", "blocks")),
                 "player_rating": player_value("away", ("rating",)),
+                "xg_data_available": 1.0 if xg_away is not None else 0.0,
+                "odds_data_available": 1.0 if odds_away is not None else 0.0,
+                "player_data_available": 1.0 if player_counts["away"] > 0 else 0.0,
+                "lineup_confirmed": confirmed_lineup,
+                "starter_count": side_count("starting_xi", "away"),
+                "absent_player_count": side_count("absent_players", "away") + side_count("injury_suspension_list", "away"),
             })
             pair_key = f"{min(home_id, away_id)}|{max(home_id, away_id)}"
             pair_histories.setdefault(pair_key, []).append({
