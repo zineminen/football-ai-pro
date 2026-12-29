@@ -1419,10 +1419,10 @@ def predict_from_league_model(
             "home_handicap": home_handicap,
             "line_source": "model_scenario_not_market_odds",
             "validation_quality": handicap_quality_status,
-            "recommendation_eligible": handicap_quality_status == "validated_better_than_prevalence_baseline" and draw_validation["status"] == "passed",
+            "recommendation_eligible": handicap_quality_status == "validated_better_than_prevalence_baseline",
             "quality_warning": (
-                draw_validation["reason"] if draw_validation["status"] != "passed"
-                else None if handicap_quality_status == "validated_better_than_prevalence_baseline"
+                None if handicap_quality_status == "validated_better_than_prevalence_baseline"
+                else "该联赛让球模型尚未证明优于简单基准；概率仅供研究，不应作为可靠方向推荐。" if draw_validation["status"] != "passed"
                 else "该联赛让球模型尚未证明优于简单基准；概率仅供研究，不应作为可靠方向推荐。"
             ),
             "probabilities": {
