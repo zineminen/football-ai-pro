@@ -73,13 +73,13 @@ def _quality_snapshot(raw: dict[str, Any], field: str, kickoff: datetime | None)
 
 
 def _training_data_quality(record: Any) -> tuple[bool, int]:
-    """Require bilateral completed-match stats plus a second real evidence family."""
+    """Require verified pre-match technical features plus an independent evidence family."""
     raw = getattr(record, "raw_record", {}) or {}
     raw = raw if isinstance(raw, dict) else {}
     stats = raw.get("postmatch_team_stats")
     stats = stats if isinstance(stats, dict) else {}
     technical_fields = ("shots", "shots_on_target", "corners", "possession")
-    technical_complete = all(
+    postmatch_technical_complete = all(
         isinstance(stats.get(field), dict)
         and stats[field].get("home") is not None
         and stats[field].get("away") is not None
@@ -88,6 +88,20 @@ def _training_data_quality(record: Any) -> tuple[bool, int]:
     kickoff = getattr(record, "kickoff_utc", None)
     if kickoff is not None and kickoff.tzinfo is None:
         kickoff = kickoff.replace(tzinfo=timezone.utc)
+
+    # The model consumes this date-validated snapshot directly as current-match
+    # pre-match features. Do not require a same-match post-match stats package
+    # when the complete bilateral pre-match trend family is already available.
+    team_trends = _quality_snapshot(raw, "pre_match_team_technical_trends", kickoff)
+    trend_fields = ("shots", "shots_on_target", "corners", "rolling_possession")
+    prematch_technical_complete = all(
+        isinstance(team_trends.get(field), dict)
+        and team_trends[field].get("home") is not None
+        and team_trends[field].get("away") is not None
+        for field in trend_fields
+    )
+    technical_complete = postmatch_technical_complete or prematch_technical_complete
+
     player_form = _quality_snapshot(raw, "pre_match_player_form", kickoff)
     if not player_form:
         player_form = _quality_snapshot(raw, "derived_player_form", kickoff)
@@ -138,8 +152,18 @@ def _training_data_quality(record: Any) -> tuple[bool, int]:
         and lineup_time is not None and lineup_time.tzinfo is not None
         and kickoff is not None and lineup_time < kickoff
     )
-    secondary = any((player_form_complete, player_stats_complete, xg_complete, odds_complete, lineup_complete))
-    score = sum((technical_complete, player_form_complete, player_stats_complete, xg_complete, odds_complete, lineup_complete))
+    # xG is part of the technical family when it comes from the same pre-match
+    # trend snapshot; count it as a separate family only with the post-match
+    # lagged stats package. Odds and player data are independent families.
+    secondary = any((
+        player_form_complete, player_stats_complete, odds_complete,
+        lineup_complete, xg_complete and postmatch_technical_complete,
+    ))
+    score = sum((
+        technical_complete, prematch_technical_complete,
+        player_form_complete, player_stats_complete, xg_complete,
+        odds_complete, lineup_complete,
+    ))
     return bool(technical_complete and secondary), score
 
 
