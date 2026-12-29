@@ -104,51 +104,74 @@ def main():
             "duplicate_groups_merged": batch_deduplication.get("duplicate_groups_merged", 0),
             "duplicate_rows_removed": batch_deduplication.get("duplicate_rows_removed", 0),
         }))
-    train_started_at = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
-    training = None
-    for attempt in range(1, 21):
-        train_request = urllib.request.Request(
-            f"{API_BASE}/v1/models/retrain/EFL_CHAMPIONSHIP",
-            data=b"",
-            headers={"X-Collection-Token": TOKEN},
-            method="POST",
-        )
+    train_request = urllib.request.Request(
+        f"{API_BASE}/v1/models/retrain/EFL_CHAMPIONSHIP",
+        data=b"",
+        headers={"X-Collection-Token": TOKEN},
+        method="POST",
+    )
+    queued = None
+    for attempt in range(1, 7):
         try:
-            with urllib.request.urlopen(train_request, timeout=600) as response:
-                training = json.loads(response.read().decode("utf-8"))
-            if training.get("status") == "trained":
-                break
-            raise RuntimeError(f"Independent Championship model training failed: {training}")
+            with urllib.request.urlopen(train_request, timeout=60) as response:
+                queued = json.loads(response.read().decode("utf-8"))
+            break
         except HTTPError as exc:
-            if exc.code not in {409, 429, 502, 503, 504}:
+            if exc.code not in {429, 502, 503, 504} or attempt == 6:
+                detail = exc.read().decode("utf-8", errors="replace")[:2000]
+                raise RuntimeError(f"Training queue API HTTP {exc.code}: {detail}") from exc
+            time.sleep(min(30, 5 * attempt))
+        except (TimeoutError, URLError):
+            if attempt == 6:
                 raise
-            # A gateway response can arrive while the API is committing the
-            # artifact. Check durable state before ever submitting a second fit.
-            try:
-                with urllib.request.urlopen(f"{API_BASE}/v1/models/status/EFL_CHAMPIONSHIP", timeout=30) as response:
-                    state = json.loads(response.read().decode("utf-8"))
-                model = state
-                trained_at = model.get("trained_at")
-                if trained_at:
-                    parsed = __import__("datetime").datetime.fromisoformat(trained_at.replace("Z", "+00:00"))
-                    if parsed >= train_started_at and model.get("model_ready") is True:
-                        training = {"status": "trained", "verified_via": "durable_model_artifact"}
-                        break
-            except Exception:
-                pass
-            if exc.code == 409:
-                if attempt == 20:
-                    raise
-                delay = 30
-            else:
-                if attempt == 6:
-                    raise
-                delay = 300 if exc.code == 429 else 30
-            print(json.dumps({"training_attempt": attempt, "http_status": exc.code, "retry_in_seconds": delay}))
-            time.sleep(delay)
-    if not training or training.get("status") != "trained":
-        raise RuntimeError("EFL historical data imported, but independent model training did not complete.")
+            time.sleep(min(30, 5 * attempt))
+    job_id = int(queued.get("job_id", 0) or 0) if isinstance(queued, dict) else 0
+    if not job_id:
+        raise RuntimeError(f"EFL training queue did not return a durable job ID: {queued}")
 
+    training = None
+    for attempt in range(1, 241):
+        try:
+            with urllib.request.urlopen(
+                f"{API_BASE}/v1/models/training-jobs/{job_id}", timeout=30
+            ) as response:
+                job = json.loads(response.read().decode("utf-8"))
+        except (HTTPError, TimeoutError, URLError) as exc:
+            print(json.dumps({
+                "job_id": job_id, "poll_attempt": attempt,
+                "poll_error": str(exc), "retry_in_seconds": 15,
+            }), flush=True)
+            time.sleep(15)
+            continue
+        state = job.get("status")
+        print(json.dumps({
+            "job_id": job_id, "league_key": "EFL_CHAMPIONSHIP",
+            "status": state, "attempts": job.get("attempts"),
+        }), flush=True)
+        if state == "completed":
+            result = job.get("result") or {}
+            if result.get("status") != "trained":
+                raise RuntimeError(f"EFL durable job completed without a trained artifact: {result}")
+            training = {"status": "trained", "job_id": job_id, "training_result": result}
+            break
+        if state == "failed":
+            raise RuntimeError(
+                f"EFL durable training job {job_id} failed: {job.get('error') or job.get('result')}"
+            )
+        time.sleep(15)
+    if not training or training.get("status") != "trained":
+        raise RuntimeError(f"EFL durable training job {job_id} did not complete within 60 minutes.")
+
+    with urllib.request.urlopen(
+        f"{API_BASE}/v1/models/status/EFL_CHAMPIONSHIP", timeout=30
+    ) as response:
+        model_status = json.loads(response.read().decode("utf-8"))
+    if model_status.get("model_version") != "fapro-softmax-1.6-draw-data-audit":
+        raise RuntimeError(
+            "EFL model artifact is stale after queued training: "
+            f"{model_status.get('model_version')}"
+        )
+    training["model_status"] = model_status
     # Verify the reported walk-forward window is aligned to the actual
     # chronological 60% boundary of the cross-checked EFL match dates.
     training_metrics = (training.get("training_result") or {}).get("metrics") or training.get("metrics") or {}
