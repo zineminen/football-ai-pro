@@ -5,6 +5,10 @@ on:
       - feature/football-ai-pro-3.10
     paths:
       - "app/combined.py"
+      - "app/worker.py"
+      - "app/main.py"
+      - "app/services/league_model.py"
+      - "app/services/model_challenger.py"
       - "Dockerfile"
       - "render.yaml"
       - ".github/workflows/retrain-multimarket-models.yml"
@@ -19,29 +23,46 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 100
     steps:
-      - name: Verify the free API deployment and in-process worker heartbeat
+      - name: Verify exact free API deployment and in-process worker heartbeat
         shell: bash
         run: |
           set -euo pipefail
-          expected_commit="01bb0736e89ca4ccddd8a86cbf13b019d708ce7c"
+          expected_commit="$GITHUB_SHA"
           for attempt in {1..40}; do
             code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") and d.get("deployment_commit")==sys.argv[1] and d.get("worker_online") is True else 1)' "$expected_commit"; then
-              echo "Free in-process worker heartbeat verified."
-              exit 0
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") and d.get("deployment_commit")==sys.argv[1] and d.get("worker_online") is True and d.get("target_model_version")=="fapro-softmax-1.4-draw-recall-gated" else 1)' "$expected_commit"; then
+              echo "Exact deployment and free in-process worker heartbeat verified."
+              break
             fi
             sleep 15
           done
-          cat readiness.json || true
-          echo "Worker heartbeat not verified; existing jobs were not duplicated."
-          exit 1
-      - name: Wait for the existing EPL and EFL jobs independently
+          python -c 'import json,sys; d=json.load(open("readiness.json")); assert d.get("deployment_commit")==sys.argv[1] and d.get("worker_online") is True and d.get("target_model_version")=="fapro-softmax-1.4-draw-recall-gated", d' "$expected_commit"
+      - name: Wait for the current-version EPL and EFL jobs independently
         shell: bash
         run: |
           set -euo pipefail
           failures=0
           for league in EPL EFL_CHAMPIONSHIP; do
-            if [ "$league" = "EPL" ]; then job_id=1; else job_id=2; fi
+            job_id=""
+            for attempt in {1..40}; do
+              code=$(curl -sS -o queue.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+              if [ "$code" = "200" ]; then
+                job_id=$(python - "$league" <<'PY'
+          import json,sys
+          jobs=json.load(open("queue.json")).get("training_jobs",[])
+          matches=[j for j in jobs if j.get("league_key")==sys.argv[1]]
+          print(max(matches,key=lambda j:int(j.get("job_id",0))).get("job_id","") if matches else "")
+          PY
+          )
+                if [ -n "$job_id" ]; then break; fi
+              fi
+              sleep 15
+            done
+            if [ -z "$job_id" ]; then
+              echo "$league has no durable training job after worker startup."
+              failures=1
+              continue
+            fi
             finished=0
             for attempt in {1..240}; do
               code=$(curl -sS -o "job-$league.json" -w "%{http_code}" --connect-timeout 10 --max-time 20 "https://football-ai-pro-api.onrender.com/v1/models/training-jobs/$job_id" || true)
@@ -54,27 +75,35 @@ jobs:
               sleep 15
             done
             if [ "$finished" != "1" ]; then
-              echo "$league existing job $job_id did not complete."
+              echo "$league job $job_id did not complete."
               cat "job-$league.json" || true
               failures=1
-            else
-              code=$(curl -sS -o "model-$league.json" -w "%{http_code}" --connect-timeout 10 --max-time 20 "https://football-ai-pro-api.onrender.com/v1/models/status/$league" || true)
-              if [ "$code" = "200" ]; then
-                python - "$league" "model-$league.json" <<'PY'
+              continue
+            fi
+            code=$(curl -sS -o "model-$league.json" -w "%{http_code}" --connect-timeout 10 --max-time 20 "https://football-ai-pro-api.onrender.com/v1/models/status/$league" || true)
+            if [ "$code" != "200" ]; then
+              echo "$league model status endpoint returned HTTP $code."
+              failures=1
+              continue
+            fi
+            python - "$league" "model-$league.json" <<'PY'
           import json,sys
           d=json.load(open(sys.argv[2]))
+          draw=d.get("draw_validation",{})
           print(json.dumps({
             "league":sys.argv[1],
+            "model_version":d.get("model_version"),
             "model_ready":d.get("model_ready"),
             "quality_status":d.get("quality_status"),
+            "recommendation_eligible":d.get("recommendation_eligible"),
+            "draw_recall":draw.get("draw_recall"),
+            "draw_f1":draw.get("draw_f1"),
+            "draw_ece":draw.get("draw_ece"),
+            "draw_validation_status":draw.get("status"),
             "trained_at":d.get("trained_at"),
             "sample_count":d.get("sample_count"),
           },ensure_ascii=False))
+          assert d.get("model_version")=="fapro-softmax-1.4-draw-recall-gated", "stale model artifact"
           PY
-              else
-                echo "$league job completed but model status endpoint returned HTTP $code."
-                failures=1
-              fi
-            fi
           done
           exit "$failures"
