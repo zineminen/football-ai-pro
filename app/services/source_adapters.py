@@ -135,7 +135,10 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 feeds.append({
                     "name": "openfootball",
                     "provider": "openfootball",
-                    "refresh_interval_minutes": 360,
+                    "refresh_interval_minutes": 60,
+                    # OpenFootball publishes match dates and kickoff strings without a
+                    # documented timezone contract; use it for identity/date corroboration only.
+                    "identity_only_date": True,
                     "data_categories": ["01_match_basics", "05_result_labels"],
                     "provided_fields": {"01_match_basics": ["match_id", "competition_name", "kickoff_utc", "match_status"], "05_result_labels": ["full_time_score", "half_time_score"]},
                     "url": f"{_OPENFOOTBALL_BASE}/{json_file}",
@@ -1282,32 +1285,50 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
         if date_value:
             try:
                 date_text = str(date_value).strip()
-                if "T" in date_text:
-                    parsed_dt = datetime.fromisoformat(date_text.replace("Z", "+00:00"))
-                    if parsed_dt.tzinfo is None:
-                        parsed_dt = parsed_dt.replace(tzinfo=ZoneInfo(source_config.get("timezone", "UTC")))
-                elif time_value:
-                    parsed_dt = None
-                    for date_format in ("%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y"):
-                        try:
-                            parsed_dt = datetime.strptime(f"{date_text} {str(time_value).strip()}", f"{date_format} %H:%M")
-                            break
-                        except ValueError:
-                            continue
-                    if parsed_dt is None:
-                        raise ValueError("unsupported date/time")
-                    parsed_dt = parsed_dt.replace(tzinfo=ZoneInfo(source_config.get("timezone", "UTC")))
+                if source_config.get("identity_only_date") is True:
+                    normalized_date = None
+                    try:
+                        normalized_date = datetime.fromisoformat(date_text.replace("Z", "+00:00")).date().isoformat()
+                    except ValueError:
+                        for date_format in ("%d/%m/%Y", "%d/%m/%y", "%Y/%m/%d"):
+                            try:
+                                normalized_date = datetime.strptime(date_text, date_format).date().isoformat()
+                                break
+                            except ValueError:
+                                continue
+                    if normalized_date:
+                        row["match_date"] = normalized_date
+                        row["identity_only_date"] = True
+                        row["source_timezone_status"] = "unknown_not_used_for_kickoff"
+                        if time_value not in (None, ""):
+                            row["source_time_raw"] = str(time_value).strip()
                 else:
-                    parsed_dt = None
-                if parsed_dt is not None:
-                    row["kickoff_utc"] = parsed_dt.astimezone(timezone.utc).isoformat()
+                    if "T" in date_text:
+                        parsed_dt = datetime.fromisoformat(date_text.replace("Z", "+00:00"))
+                        if parsed_dt.tzinfo is None:
+                            parsed_dt = parsed_dt.replace(tzinfo=ZoneInfo(source_config.get("timezone", "UTC")))
+                    elif time_value:
+                        parsed_dt = None
+                        for date_format in ("%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y"):
+                            try:
+                                parsed_dt = datetime.strptime(f"{date_text} {str(time_value).strip()}", f"{date_format} %H:%M")
+                                break
+                            except ValueError:
+                                continue
+                        if parsed_dt is None:
+                            raise ValueError("unsupported date/time")
+                        parsed_dt = parsed_dt.replace(tzinfo=ZoneInfo(source_config.get("timezone", "UTC")))
+                    else:
+                        parsed_dt = None
+                    if parsed_dt is not None:
+                        row["kickoff_utc"] = parsed_dt.astimezone(timezone.utc).isoformat()
             except (ValueError, KeyError):
                 pass
         if league_key and source_config.get("competition_scope") == "adult_men_first_team":
             row["competition"] = LEAGUES[league_key]["name"]
             row["is_adult_competition"] = True
             row["competition_category"] = "adult_men_first_team"
-        if source_config.get("timezone"):
+        if source_config.get("timezone") and source_config.get("identity_only_date") is not True:
             row["timezone"] = source_config["timezone"]
         score = record.get("score") if isinstance(record.get("score"), dict) else {}
         ft = score.get("ft") if isinstance(score, dict) else None
