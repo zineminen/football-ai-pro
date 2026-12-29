@@ -383,7 +383,7 @@ def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
                         "corroborating_sources": sorted(evidence["identity_sources"]),
                         "kickoff_sources": sorted(evidence["kickoff_sources"]),
                         "kickoff_verification": evidence["kickoff_verification"],
-                        "source_observations": observations,
+                        "source_observations": payload.get("_source_observations") or [],
                         "source_field_conflicts": payload.get("_field_conflicts") or [],
                         "competition": payload.get("competition"),
                         "competition_category": payload.get("competition_category"),
