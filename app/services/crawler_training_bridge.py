@@ -97,6 +97,15 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
     promoted = skipped_quality = skipped_identity = 0
     now = datetime.now(timezone.utc)
     with SessionLocal() as db:
+        prior_history = db.scalars(
+            select(HistoricalMatchRecord).where(HistoricalMatchRecord.league_key == key)
+        ).all()
+        team_ids = {}
+        for history_row in prior_history:
+            if history_row.home_team and history_row.home_team_id:
+                team_ids.setdefault(_identity_team(history_row.home_team, key), history_row.home_team_id)
+            if history_row.away_team and history_row.away_team_id:
+                team_ids.setdefault(_identity_team(history_row.away_team, key), history_row.away_team_id)
         rows = db.scalars(
             select(CrawlerRecord).where(
                 CrawlerRecord.league_key == key,
@@ -113,7 +122,8 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
             if YOUTH_MARKERS.search(" ".join(str(payload.get(k) or "") for k in ("competition", "home_team", "away_team"))):
                 continue
             home, away = str(payload.get("home_team") or "").strip(), str(payload.get("away_team") or "").strip()
-            home_id, away_id = _identity_team(home, key), _identity_team(away, key)
+            home_key, away_key = _identity_team(home, key), _identity_team(away, key)
+            home_id, away_id = team_ids.get(home_key, home_key), team_ids.get(away_key, away_key)
             kickoff = _aware(payload.get("kickoff_utc"))
             label = payload.get("result_label") if isinstance(payload.get("result_label"), dict) else {}
             score = _score_pair(label)
@@ -157,8 +167,16 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
             provider_id = "crawler:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:56]
             existing = db.scalar(select(HistoricalMatchRecord).where(
                 HistoricalMatchRecord.league_key == key,
-                HistoricalMatchRecord.provider_match_id == provider_id,
-            ))
+                HistoricalMatchRecord.home_team_id == home_id,
+                HistoricalMatchRecord.away_team_id == away_id,
+                HistoricalMatchRecord.kickoff_utc >= kickoff.replace(tzinfo=None) - __import__("datetime").timedelta(minutes=5),
+                HistoricalMatchRecord.kickoff_utc <= kickoff.replace(tzinfo=None) + __import__("datetime").timedelta(minutes=5),
+            ).order_by(HistoricalMatchRecord.id.asc()))
+            if existing is None:
+                existing = db.scalar(select(HistoricalMatchRecord).where(
+                    HistoricalMatchRecord.league_key == key,
+                    HistoricalMatchRecord.provider_match_id == provider_id,
+                ))
             source_names = sorted(independent)
             raw = {
                 "canonical_match_key": canonical,
@@ -208,10 +226,27 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                 db.add(HistoricalMatchRecord(
                     league_key=key, provider_match_id=provider_id, **record_values
                 ))
+            elif (existing.home_score is not None and existing.away_score is not None
+                  and (int(existing.home_score), int(existing.away_score)) != score):
+                skipped_identity += 1
+                continue
             else:
-                # Enrichment is monotonic: merge new source evidence without
-                # overwriting an already accepted result or replacing richer data.
-                existing.raw_record = {**(existing.raw_record or {}), **raw}
+                # Enrichment is monotonic: merge source evidence and never replace
+                # an accepted final score or change an established team identity.
+                old_raw = dict(existing.raw_record or {})
+                merged_raw = {**old_raw, **raw}
+                for list_field in ("source_observations", "source_names", "source_urls"):
+                    merged_values = list(old_raw.get(list_field) or [])
+                    for value in raw.get(list_field) or []:
+                        if value not in merged_values:
+                            merged_values.append(value)
+                    merged_raw[list_field] = merged_values
+                for object_field in ("postmatch_team_stats", "feature_quality", "pre_match_lineup"):
+                    merged_raw[object_field] = {
+                        **(old_raw.get(object_field) or {}),
+                        **(raw.get(object_field) or {}),
+                    }
+                existing.raw_record = merged_raw
                 existing.evidence_status = "independently_cross_checked"
                 existing.validation_status = "accepted"
                 existing.quarantine_reasons = []
