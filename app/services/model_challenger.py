@@ -494,12 +494,19 @@ def _select_nested_draw_threshold(
             "platt_a": platt_a,
             "platt_b": platt_b,
             "calibration_method": "platt_scaling",
+            # The outer validation fold must use the exact model that generated
+            # these calibration scores. Re-fitting on all outer-train rows here
+            # would silently apply an inner-model calibrator to different weights.
+            "multiclass_weights": multiclass_weights,
+            "draw_weights": draw_weights,
         }
     best.pop("score", None)
     return {
         "status": "selected", **best,
         "platt_a": platt_a, "platt_b": platt_b,
         "calibration_method": "platt_scaling",
+        "multiclass_weights": multiclass_weights,
+        "draw_weights": draw_weights,
     }
 
 
@@ -561,9 +568,12 @@ def compare_challenger_walk_forward(
         champion_train, challenger_train = champion_rows[:start], challenger_rows[:start]
         champion_test, challenger_test = champion_rows[start:end], challenger_rows[start:end]
         champion_weights = _fit(champion_train)
-        challenger_weights = _fit(challenger_train)
-        challenger_draw_weights = _fit_weighted_draw_head(challenger_train)
         threshold_selection = _select_nested_draw_threshold(challenger_train, group_keys[:start])
+        # Use the same inner-fit weights that produced the held-out calibration
+        # probabilities. Do not refit on the full outer training window and then
+        # reuse calibration parameters fitted against a different score scale.
+        challenger_weights = threshold_selection.get("multiclass_weights") or _fit(challenger_train)
+        challenger_draw_weights = threshold_selection.get("draw_weights") or _fit_weighted_draw_head(challenger_train)
         selected_draw_threshold = threshold_selection.get("threshold")
         rates = [
             sum(1 for _, label in challenger_train if label == class_index) / len(challenger_train)
