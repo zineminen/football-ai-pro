@@ -872,29 +872,14 @@ def retrain_one_league(
     return {"status": job.status, "job_id": job.id, "league_key": key, "execution": "independent_render_worker"}
 
 
-@app.post("/v1/models/{league_key}/train")
+@app.post("/v1/models/{league_key}/train", status_code=202)
 def train_model(league_key: str, db: Session = Depends(get_db)):
-    """Train one league model from accepted, evidence-verified completed history."""
-    global _last_model_train_at
+    """Queue model training; no training computation runs in the Web request."""
     key = league_key.upper()
-    if key not in LEAGUES:
-        raise HTTPException(status_code=400, detail={"status": "unsupported_league", "allowed_leagues": list(LEAGUES)})
-    now = time.monotonic()
-    remaining = MODEL_TRAIN_COOLDOWN_SECONDS - (now - _last_model_train_at)
-    if remaining > 0:
-        raise HTTPException(status_code=429, detail={
-            "status": "cooldown", "retry_after_seconds": int(remaining) + 1,
-            "message": "Model training is rate-limited to one league every five minutes.",
-        })
-    _last_model_train_at = now
-    try:
-        result = train_league_model(db, key)
-    except Exception:
-        db.rollback()
-        raise
-    if result.get("status") == "insufficient_verified_history":
-        return result
-    return result
+    if key not in MODEL_LEAGUES:
+        raise HTTPException(status_code=400, detail={"status": "unsupported_league", "allowed_leagues": list(MODEL_LEAGUES)})
+    job = _enqueue_training_job(db, key)
+    return {"status": job.status, "job_id": job.id, "league_key": key, "execution": "independent_render_worker"}
 
 
 _RESULT_RECONCILE_COOLDOWN_SECONDS = 6 * 60 * 60
