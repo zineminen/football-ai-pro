@@ -12,6 +12,7 @@ on:
       - "app/services/historical_dataset.py"
       - "app/services/historical_repository.py"
       - "app/services/prediction_snapshot_builder.py"
+      - "app/services/espn_availability.py"
       - "app/services/web_crawler.py"
       - ".github/workflows/retrain-multimarket-models.yml"
   workflow_dispatch:
