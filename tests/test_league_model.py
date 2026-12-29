@@ -574,3 +574,22 @@ def test_head_to_head_draw_features_only_use_prior_matches():
     assert rows[1][0][h2h_index] == 1.0
     assert rows[2][0][h2h_index] == 1.0
     assert state["pair_histories"]["A|B"][-1]["is_draw"] == 0.0
+
+
+def test_weighted_draw_head_applies_class_weight_and_prior_correction():
+    from app.services.model_challenger import (
+        DRAW_POSITIVE_CLASS_WEIGHT,
+        _fit_weighted_draw_head,
+        _weighted_draw_probability,
+    )
+
+    rows = [
+        ([1.0, float(index % 7) / 7.0], 1 if index % 4 == 0 else (0 if index % 2 else 2))
+        for index in range(120)
+    ]
+    weights = _fit_weighted_draw_head(rows, epochs=40)
+    assert len(weights) == 2
+    assert all(len(row) == 2 for row in weights)
+    raw_weighted = _weighted_draw_probability(weights, [1.0, 0.35], 1.0)
+    corrected = _weighted_draw_probability(weights, [1.0, 0.35], DRAW_POSITIVE_CLASS_WEIGHT)
+    assert 0.0 < corrected < raw_weighted < 1.0
