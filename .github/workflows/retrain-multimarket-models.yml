@@ -27,10 +27,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          expected_commit="$GITHUB_SHA"
+          expected_commit=$(git ls-remote https://github.com/zineminen/football-ai-pro.git refs/heads/feature/football-ai-pro-3.10 | cut -f1)
+          test -n "$expected_commit"
           for attempt in {1..40}; do
             code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") and d.get("deployment_commit")==sys.argv[1] and d.get("worker_online") is True and d.get("target_model_version")=="fapro-softmax-1.5-weighted-draw-head" else 1)' "$expected_commit"; then
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") and d.get("deployment_commit")==sys.argv[1] and d.get("worker_online") is True and d.get("target_model_version")=="fapro-softmax-1.6-draw-data-audit" else 1)' "$expected_commit"; then
               echo "Exact deployment and free in-process worker heartbeat verified."
               break
             fi
