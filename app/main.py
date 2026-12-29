@@ -162,7 +162,7 @@ button:active{transform:scale(.985)}button:disabled{opacity:.55;cursor:wait}
 
 </style></head><body>
 <h1>Football AI Pro 3.10</h1><p>八个独立成年男子职业联赛 · 联赛数据与模型严格隔离</p>
-<section class="card"><h2>系统状态</h2><div id="status" class="status">新版页面已加载，正在连接后端…</div><small>采集仅使用独立公开网站的网络爬虫；Sportradar 与 API-Football 已从采集调度中排除。</small></section>
+<section class="card"><h2>系统状态</h2><div id="status" class="status">新版页面已加载，正在连接后端…</div><small>公开网站由爬虫采集；Sportradar 仅通过已配置授权 API 读取赛季目录与官方赛程，不抓取其网站；API-Football 不在本轮映射范围内。</small></section>
 <section class="card"><h2>直接运行已核验比赛</h2>
 <p><small>自动列出官方赛程已核验且赛前快照较新的比赛。列表通过仅代表基础数据门槛；运行时仍会检查联赛模型质量，未通过的比赛会被阻止，不会输出虚假概率。</small></p>
 <label>已核验比赛（运行时检查模型资格）</label><select id="readyMatch"><option value="">正在读取已核验比赛…</option></select>
@@ -412,7 +412,8 @@ def system_status(db: Session = Depends(get_db)):
         "database_configured": bool(settings.database_url),
         "data_collection": {
             "mode": "public_multi_source_crawler",
-            "excluded_providers": ["Sportradar", "API-Football"],
+            "crawler_excluded_providers": ["Sportradar website", "API-Football"],
+            "authorized_api_providers": ["Sportradar Soccer API"],
             "training_import_is_separate_from_crawler_quarantine": True,
         },
         "prediction_engine": {"ready": ready_model_count > 0, "ready_leagues": ready_model_count, "multi_market_ready_leagues": sum(1 for item in model_states.values() if item.get("multi_market_ready")), "total_leagues": len(COLLECTION_LEAGUES), "note": "Score and totals modules require the latest league-specific multi-market training artifact; half-time/full-time, corners and set pieces remain unavailable until verified training data exists."},
@@ -501,7 +502,6 @@ async def sportradar_coverage_check():
 
 @app.get("/v1/providers/sportradar/seasons-check")
 async def sportradar_seasons_check():
-    raise HTTPException(status_code=410, detail={"status": "provider_explicitly_excluded"})
     """Check season-feed access for the seven catalog-confirmed adult men's competitions."""
     global _last_sportradar_seasons_at
     if not settings.sportradar_api_key:
@@ -529,6 +529,7 @@ async def sportradar_seasons_check():
         "LIGUE_1": {"name": "Ligue 1", "competition_id": "sr:competition:34"},
         "J_LEAGUE": {"name": "J1 League", "competition_id": "sr:competition:196"},
         "A_LEAGUE_MEN": {"name": "A-League", "competition_id": "sr:competition:136"},
+        "EFL_CHAMPIONSHIP": {"name": "EFL Championship", "competition_id": "sr:competition:18"},
     }
 
     client = SportradarClient()
@@ -573,7 +574,6 @@ async def sportradar_seasons_check():
 
 @app.get("/v1/providers/sportradar/seasons-check/{league_key}")
 async def sportradar_single_league_seasons_check(league_key: str):
-    raise HTTPException(status_code=410, detail={"status": "provider_explicitly_excluded"})
     """Check season-feed access for exactly one configured adult men's league."""
     global _last_sportradar_single_season_at
     if not settings.sportradar_api_key:
@@ -639,7 +639,6 @@ async def sportradar_single_league_seasons_check(league_key: str):
 
 @app.get("/v1/providers/sportradar/schedules-check/{league_key}")
 async def sportradar_single_league_schedule_check(league_key: str):
-    raise HTTPException(status_code=410, detail={"status": "provider_explicitly_excluded"})
     """Check one known, date-current season schedule with a single bounded upstream request."""
     global _last_sportradar_schedule_at
     if not settings.sportradar_api_key:
@@ -655,6 +654,7 @@ async def sportradar_single_league_schedule_check(league_key: str):
         "LIGUE_1": {"name": "Ligue 1", "season_id": "sr:season:140780", "season_name": "Ligue 1 26/27", "competition_id": "sr:competition:34"},
         "J_LEAGUE": {"name": "J1 League", "season_id": "sr:season:142740", "season_name": "J1 League 26/27", "competition_id": "sr:competition:196"},
         "A_LEAGUE_MEN": {"name": "A-League", "season_id": "sr:season:144174", "season_name": "A-League 26/27", "competition_id": "sr:competition:136"},
+        "EFL_CHAMPIONSHIP": {"name": "EFL Championship", "season_id": "sr:season:118699", "season_name": "EFL Championship 26/27", "competition_id": "sr:competition:18"},
     }
     key = league_key.upper()
     target = targets.get(key)
@@ -698,7 +698,6 @@ async def sportradar_single_league_schedule_check(league_key: str):
 
 @app.get("/v1/providers/sportradar/upcoming-check/{league_key}")
 async def sportradar_upcoming_schedule_check(league_key: str):
-    raise HTTPException(status_code=410, detail={"status": "provider_explicitly_excluded"})
     """Fetch a full bounded season schedule and return future scheduled, deduplicated events."""
     global _last_sportradar_upcoming_at
     if not settings.sportradar_api_key:
@@ -1248,6 +1247,7 @@ async def sync_match_fixture(match_id: int, db: Session = Depends(get_db)):
         "LIGUE_1": "sr:season:140780",
         "J_LEAGUE": "sr:season:142740",
         "A_LEAGUE_MEN": "sr:season:144174",
+        "EFL_CHAMPIONSHIP": "sr:season:118699",
     }
     season_id = targets.get(match.league_key.upper())
     if not season_id:
