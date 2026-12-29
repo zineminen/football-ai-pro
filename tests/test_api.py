@@ -117,7 +117,7 @@ def test_sportradar_seasons_check_requires_server_side_key(monkeypatch):
     assert response.json()["detail"]["status"] == "not_configured"
 
 
-def test_sportradar_seasons_check_queries_all_seven_competitions(monkeypatch):
+def test_sportradar_seasons_check_queries_all_eight_competitions(monkeypatch):
     import app.main as main
 
     calls = []
@@ -139,9 +139,9 @@ def test_sportradar_seasons_check_queries_all_seven_competitions(monkeypatch):
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "seasons_checked"
-    assert body["requests_made"] == 7
-    assert body["accessible_leagues"] == 7
-    assert len(calls) == 7
+    assert body["requests_made"] == 8
+    assert body["accessible_leagues"] == 8
+    assert len(calls) == 8
     assert body["leagues"]["EPL"]["status"] == "accessible"
     assert "unit-test-only" not in response.text
 
@@ -391,9 +391,13 @@ def test_retrain_all_status_does_not_count_unvalidated_models_as_quality_ready(m
 
 def test_only_public_efl_history_import_router_is_mounted():
     public_path = "/v1/history/public-import/efl-championship"
-    routes = [route for route in app.routes if getattr(route, "path", None) == public_path]
-    post_routes = [route for route in routes if "POST" in (getattr(route, "methods", set()) or set())]
-    get_routes = [route for route in routes if "GET" in (getattr(route, "methods", set()) or set())]
+    health_path = public_path + "/health"
+    post_routes = [route for route in app.routes
+                   if getattr(route, "path", None) == public_path
+                   and "POST" in (getattr(route, "methods", set()) or set())]
+    get_routes = [route for route in app.routes
+                  if getattr(route, "path", None) == health_path
+                  and "GET" in (getattr(route, "methods", set()) or set())]
     import app.main as main
     assert len(post_routes) == 1
     assert len(get_routes) == 1
