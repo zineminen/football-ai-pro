@@ -132,18 +132,34 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                 skipped_identity += 1
                 continue
 
-            existing = db.scalar(select(HistoricalMatchRecord).where(
+            # Some public CSV feeds publish a date-only fixture clock with a
+            # documented timezone offset that differs from the canonical API.
+            # Corroborate by exact league-local match date + both team IDs, with a
+            # narrow UTC date envelope; reject ambiguous multiple candidates.
+            canonical_parts = str(crawler.canonical_match_key or "").split(":")
+            try:
+                match_day = datetime.fromisoformat(canonical_parts[1]).date()
+            except (IndexError, ValueError):
+                match_day = kickoff.date()
+            day_start = datetime.combine(match_day, datetime.min.time(), tzinfo=timezone.utc) - timedelta(days=1)
+            day_end = day_start + timedelta(days=3)
+            existing_candidates = db.scalars(select(HistoricalMatchRecord).where(
                 HistoricalMatchRecord.league_key == key,
                 HistoricalMatchRecord.home_team_id == home_id,
                 HistoricalMatchRecord.away_team_id == away_id,
-                HistoricalMatchRecord.kickoff_utc >= kickoff - timedelta(minutes=5),
-                HistoricalMatchRecord.kickoff_utc <= kickoff + timedelta(minutes=5),
+                HistoricalMatchRecord.kickoff_utc >= day_start,
+                HistoricalMatchRecord.kickoff_utc < day_end,
                 HistoricalMatchRecord.validation_status == "accepted",
-            ).order_by(HistoricalMatchRecord.id.asc()))
+            ).order_by(HistoricalMatchRecord.id.asc())).all()
+            matching_candidates = [
+                candidate for candidate in existing_candidates
+                if candidate.home_score is not None and candidate.away_score is not None
+                and (int(candidate.home_score), int(candidate.away_score)) == score
+            ]
+            existing = matching_candidates[0] if len(matching_candidates) == 1 else None
             existing_score = (
                 (int(existing.home_score), int(existing.away_score))
-                if existing is not None and existing.home_score is not None and existing.away_score is not None
-                else None
+                if existing is not None else None
             )
             corroborated_existing = bool(
                 existing_score == score
