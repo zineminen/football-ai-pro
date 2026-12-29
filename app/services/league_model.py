@@ -31,7 +31,7 @@ from app.services.model_challenger import (
 
 MIN_TRAINING_MATCHES = 100
 MIN_TEAMS = 8
-MODEL_VERSION = "fapro-softmax-1.5-weighted-draw-head"
+MODEL_VERSION = "fapro-softmax-1.6-draw-data-audit"
 FEATURE_COUNT = 4
 CLASS_NAMES = ["home_win", "draw", "away_win"]
 MARGIN_CLASS_NAMES = ["away_3plus", "away_2", "away_1", "level", "home_1", "home_2", "home_3plus"]
