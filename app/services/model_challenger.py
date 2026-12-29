@@ -65,6 +65,16 @@ FEATURE_ORDER = [
     "home_recent_market_win_probability",
     "away_recent_market_win_probability",
     "combined_recent_market_draw_probability",
+    "home_recent_player_xg",
+    "away_recent_player_xg",
+    "home_recent_player_goal_contributions",
+    "away_recent_player_goal_contributions",
+    "home_recent_player_key_passes",
+    "away_recent_player_key_passes",
+    "home_recent_player_defensive_actions",
+    "away_recent_player_defensive_actions",
+    "home_recent_player_rating",
+    "away_recent_player_rating",
 ]
 
 DRAW_TARGET_RECALL = 0.75
@@ -403,6 +413,16 @@ def _team_features(
         recent_metric(away_recent, "market_team_win_probability"),
         (recent_metric(home_recent, "market_draw_probability")
          + recent_metric(away_recent, "market_draw_probability")) / 2.0,
+        recent_metric(home_recent, "player_xg") / 4.0,
+        recent_metric(away_recent, "player_xg") / 4.0,
+        recent_metric(home_recent, "player_goal_contributions") / 3.0,
+        recent_metric(away_recent, "player_goal_contributions") / 3.0,
+        recent_metric(home_recent, "player_key_passes") / 10.0,
+        recent_metric(away_recent, "player_key_passes") / 10.0,
+        recent_metric(home_recent, "player_defensive_actions") / 30.0,
+        recent_metric(away_recent, "player_defensive_actions") / 30.0,
+        recent_metric(home_recent, "player_rating") / 10.0,
+        recent_metric(away_recent, "player_rating") / 10.0,
     ]
 
 
@@ -478,6 +498,24 @@ def build_challenger_rows(records: list[Any]) -> tuple[list[tuple[list[float], i
 
             xg_home, xg_away = pair_metric("xg")
             shots_home, shots_away = pair_metric("shots")
+            player_stats = raw_record.get("postmatch_player_stats", []) if isinstance(raw_record, dict) else []
+            player_totals = {"home": {}, "away": {}}
+            for player in player_stats if isinstance(player_stats, list) else []:
+                if not isinstance(player, dict):
+                    continue
+                side = str(player.get("side") or "").strip().lower()
+                if side not in player_totals:
+                    continue
+                bucket = player_totals[side]
+                for field in ("xg", "goals", "assists", "key_passes", "tackles", "interceptions", "clearances", "blocks", "rating"):
+                    try:
+                        value = float(player.get(field))
+                    except (TypeError, ValueError):
+                        continue
+                    if math.isfinite(value):
+                        bucket[field] = bucket.get(field, 0.0) + value
+            def player_value(side, fields):
+                return sum(player_totals[side].get(field, 0.0) for field in fields)
             sot_home, sot_away = pair_metric("shots_on_target")
             corners_home, corners_away = pair_metric("corners")
             possession_home, possession_away = pair_metric("possession")
@@ -509,6 +547,11 @@ def build_challenger_rows(records: list[Any]) -> tuple[list[tuple[list[float], i
                 "possession_for": number(possession_home),
                 "market_team_win_probability": number(odds_home),
                 "market_draw_probability": number(odds_draw),
+                "player_xg": player_value("home", ("xg",)),
+                "player_goal_contributions": player_value("home", ("goals", "assists")),
+                "player_key_passes": player_value("home", ("key_passes",)),
+                "player_defensive_actions": player_value("home", ("tackles", "interceptions", "clearances", "blocks")),
+                "player_rating": player_value("home", ("rating",)),
             })
             histories.setdefault(away_id, []).append({
                 "kickoff": kickoff_text, "venue": "away", "points": away_points,
@@ -522,6 +565,11 @@ def build_challenger_rows(records: list[Any]) -> tuple[list[tuple[list[float], i
                 "possession_for": number(possession_away),
                 "market_team_win_probability": number(odds_away),
                 "market_draw_probability": number(odds_draw),
+                "player_xg": player_value("away", ("xg",)),
+                "player_goal_contributions": player_value("away", ("goals", "assists")),
+                "player_key_passes": player_value("away", ("key_passes",)),
+                "player_defensive_actions": player_value("away", ("tackles", "interceptions", "clearances", "blocks")),
+                "player_rating": player_value("away", ("rating",)),
             })
             pair_key = f"{min(home_id, away_id)}|{max(home_id, away_id)}"
             pair_histories.setdefault(pair_key, []).append({
