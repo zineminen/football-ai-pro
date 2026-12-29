@@ -501,7 +501,25 @@ def test_draw_validation_gate_blocks_models_with_no_draw_top_picks():
 
 
 def test_draw_validation_gate_requires_precision_above_prevalence_and_minimum_recall():
+    good_stratum = {"matches": 100, "draws": 20, "draw_rate": 0.20}
     metrics = {
+        "draw_data_quality_audit": {
+            "model_feature_row_coverage": 1.0,
+            "verified_label_sources_only": True,
+            "label_accuracy_claim": None,
+            "synthetic_or_weak_labels_added": 0,
+            "time_strata": {
+                "last_3_months": good_stratum,
+                "last_6_months": good_stratum,
+                "last_12_months": good_stratum,
+            },
+            "strength_scenario_strata": {
+                "balanced_strength": good_stratum,
+                "home_favored": good_stratum,
+                "away_favored": good_stratum,
+            },
+        },
+        "draw_feature_separation": {"max_draw_signal_mi_advantage": 0.12},
         "expanded_feature_challenger": {
             "draw_decision_policy": {
                 "status": "nested_threshold_candidate",
@@ -639,3 +657,37 @@ def test_draw_feature_separation_diagnostics_are_training_window_only():
     assert result["status"] == "diagnostic_only"
     assert result["feature_count"] == len(CHALLENGER_FEATURE_ORDER) - 1
     assert result["top_draw_discriminators"][0]["feature"] == CHALLENGER_FEATURE_ORDER[1]
+
+
+def test_draw_validation_gate_blocks_missing_or_low_coverage_strata():
+    metrics = {
+        "draw_data_quality_audit": {
+            "model_feature_row_coverage": 0.80,
+            "verified_label_sources_only": True,
+            "synthetic_or_weak_labels_added": 0,
+            "time_strata": {},
+            "strength_scenario_strata": {},
+        },
+        "draw_feature_separation": {"max_draw_signal_mi_advantage": 0.15},
+        "expanded_feature_challenger": {
+            "draw_decision_policy": {
+                "status": "nested_threshold_candidate",
+                "production_threshold": 0.30,
+            },
+            "class_diagnostics": {
+                "challenger": {
+                    "actual_counts": {"home_win": 400, "draw": 300, "away_win": 300},
+                    "predicted_counts": {"home_win": 500, "draw": 250, "away_win": 250},
+                    "draw_top_picks": 250,
+                    "draw_recall": 0.80,
+                    "draw_precision": 0.90,
+                    "draw_f1": 0.85,
+                    "draw_ece": 0.02,
+                }
+            },
+        },
+    }
+    result = _draw_validation_gate(metrics, challenger_enabled=True)
+    assert result["status"] == "blocked"
+    assert result["data_quality"]["coverage_pass"] is False
+    assert result["data_quality"]["time_strata_pass"] is False
