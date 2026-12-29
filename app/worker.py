@@ -16,6 +16,7 @@ from app.models import TrainingJob, WorkerHeartbeat
 from app.models_history import HistoricalMatchRecord  # register all tables
 from app.models_trained import LeagueModelArtifact
 from app.services.league_model import MODEL_VERSION, train_league_model, get_league_model_status
+from app.services.resource_gate import HEAVY_OPERATION_LOCK
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 log = logging.getLogger("fapro.worker")
@@ -73,7 +74,8 @@ def _execute(job_id: int) -> None:
             return
         league = job.league_key
         try:
-            result = train_league_model(db, league)
+            with HEAVY_OPERATION_LOCK:
+                result = train_league_model(db, league)
             db.refresh(job)
             job.result = result if isinstance(result, dict) else {"result": str(result)}
             if result.get("status") == "trained":

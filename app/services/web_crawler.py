@@ -14,6 +14,7 @@ import ipaddress
 import socket
 import re
 import secrets
+import threading
 import unicodedata
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
@@ -27,6 +28,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.config import settings
 from app.database import Base, SessionLocal
+from app.services.resource_gate import HEAVY_OPERATION_LOCK
 from app.leagues import LEAGUES
 from app.models import utcnow, Match, DataSnapshot, OddsMarketSnapshot
 from app.services.prediction_snapshot_builder import build_recent_baseline_snapshots
@@ -1546,7 +1548,44 @@ async def collect_registered_sources_endpoint(
     return await asyncio.to_thread(run_collection)
 
 
+_collection_state_lock = threading.Lock()
+_collections_in_progress: set[str] = set()
+
+
 async def collect_registered_sources(
+    league_key: str,
+    dry_run: bool = Query(default=False),
+    x_collection_token: str | None = Header(default=None),
+):
+    """Serialize full-league collection with model training and deduplicate league refreshes."""
+    key = league_key.upper()
+    with _collection_state_lock:
+        if key in _collections_in_progress:
+            return {
+                "status": "already_running",
+                "league_key": key,
+                "sources_attempted": 0,
+                "stored": 0,
+                "note": "A collection for this league is already active or waiting for the training memory gate.",
+            }
+        _collections_in_progress.add(key)
+    acquired = False
+    try:
+        # Collection can parse many full-league pages and ORM records. Do not run
+        # it concurrently with the model trainer on the 512 MiB service.
+        await asyncio.to_thread(HEAVY_OPERATION_LOCK.acquire)
+        acquired = True
+        return await _collect_registered_sources_unlocked(
+            league_key, dry_run=dry_run, x_collection_token=x_collection_token
+        )
+    finally:
+        if acquired:
+            HEAVY_OPERATION_LOCK.release()
+        with _collection_state_lock:
+            _collections_in_progress.discard(key)
+
+
+async def _collect_registered_sources_unlocked(
     league_key: str,
     dry_run: bool = Query(default=False),
     x_collection_token: str | None = Header(default=None),
