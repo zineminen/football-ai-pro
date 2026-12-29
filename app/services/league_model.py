@@ -666,6 +666,7 @@ def _draw_data_quality_audit(
         "usable_model_rows": usable,
         "draw_count": sum(record.home_score == record.away_score for record in valid_records),
         "label_source_policy": "accepted records with official_confirmed, user_screenshot_confirmed or independently_cross_checked evidence only",
+        "verified_label_sources_only": True,
         "label_derivation": "deterministic full_time_home_score == full_time_away_score",
         "label_accuracy_claim": None,
         "label_accuracy_note": "100% source accuracy is not inferred from deterministic label derivation; independent score-source adjudication is required to claim it.",
@@ -1039,7 +1040,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
 
 
 def _draw_validation_gate(metrics: dict[str, Any], challenger_enabled: bool) -> dict[str, Any]:
-    """Require high draw recall, useful precision, F1 and calibrated probabilities."""
+    """Require draw recall/F1/calibration and verified, sufficiently covered data strata."""
     expanded = (metrics or {}).get("expanded_feature_challenger") or {}
     diagnostics = expanded.get("class_diagnostics") or {}
     selected_name = "challenger" if challenger_enabled else "champion"
@@ -1076,6 +1077,40 @@ def _draw_validation_gate(metrics: dict[str, Any], challenger_enabled: bool) -> 
     )
     draw_ece_value = selected.get("draw_ece")
     draw_ece = float(draw_ece_value) if draw_ece_value is not None else None
+
+    audit = (metrics or {}).get("draw_data_quality_audit") or {}
+    coverage = float(audit.get("model_feature_row_coverage") or 0.0)
+    time_strata = audit.get("time_strata") or {}
+    strength_strata = audit.get("strength_scenario_strata") or {}
+    time_strata_pass = (
+        set(time_strata) == {"last_3_months", "last_6_months", "last_12_months"}
+        and all(
+            int(item.get("matches", 0) or 0) > 0
+            and float(item.get("draw_rate") or 0.0) >= 0.05
+            for item in time_strata.values()
+        )
+    )
+    strength_strata_pass = (
+        set(strength_strata) == {"balanced_strength", "home_favored", "away_favored"}
+        and all(
+            int(item.get("matches", 0) or 0) > 0
+            and float(item.get("draw_rate") or 0.0) >= 0.05
+            for item in strength_strata.values()
+        )
+    )
+    verified_labels_pass = audit.get("verified_label_sources_only") is True
+    data_quality_pass = (
+        coverage >= 0.95
+        and time_strata_pass
+        and strength_strata_pass
+        and verified_labels_pass
+        and int(audit.get("synthetic_or_weak_labels_added", 0) or 0) == 0
+    )
+    feature_diagnostics = (metrics or {}).get("draw_feature_separation") or {}
+    mi_advantage_value = feature_diagnostics.get("max_draw_signal_mi_advantage")
+    mi_advantage = float(mi_advantage_value) if mi_advantage_value is not None else None
+    feature_signal_pass = mi_advantage is not None and mi_advantage >= 0.1
+
     passed = (
         draw_policy.get("status") == "nested_threshold_candidate"
         and draw_policy.get("production_threshold") is not None
@@ -1085,6 +1120,8 @@ def _draw_validation_gate(metrics: dict[str, Any], challenger_enabled: bool) -> 
         and draw_ece is not None and draw_ece < 0.03
         and draw_precision is not None
         and draw_precision > draw_prevalence
+        and data_quality_pass
+        and feature_signal_pass
     )
     return {
         "status": "passed" if passed else "blocked",
@@ -1095,18 +1132,40 @@ def _draw_validation_gate(metrics: dict[str, Any], challenger_enabled: bool) -> 
         "draw_f1": draw_f1,
         "draw_ece": draw_ece,
         "draw_prevalence": draw_prevalence,
+        "data_quality": {
+            "model_feature_row_coverage": coverage,
+            "coverage_target": 0.95,
+            "coverage_pass": coverage >= 0.95,
+            "verified_label_sources_only": verified_labels_pass,
+            "label_accuracy_claim": audit.get("label_accuracy_claim"),
+            "time_strata_pass": time_strata_pass,
+            "time_strata": time_strata,
+            "strength_strata_pass": strength_strata_pass,
+            "strength_scenario_strata": strength_strata,
+            "synthetic_or_weak_labels_added": audit.get("synthetic_or_weak_labels_added"),
+            "pass": data_quality_pass,
+        },
+        "feature_signal": {
+            "max_draw_signal_mi_advantage": mi_advantage,
+            "target_mutual_information_gap": 0.1,
+            "pass": feature_signal_pass,
+        },
         "targets": {
             "minimum_draw_top_picks": 10,
             "draw_recall": 0.75,
             "draw_f1": 0.85,
             "draw_ece_max_exclusive": 0.03,
             "draw_precision_above_prevalence": True,
+            "model_feature_row_coverage": 0.95,
+            "time_and_strength_strata_min_draw_rate": 0.05,
+            "draw_feature_mi_advantage": 0.1,
         },
         "decision_threshold": draw_policy.get("production_threshold"),
         "nested_threshold_status": draw_policy.get("status", "missing"),
         "reason": None if passed else (
-            "平局专项验证未同时达到目标：召回率≥75%、F1≥0.85、ECE<0.03、"
-            "至少10次平局首选且平局精确率高于样本平局基准占比。当前模型仅保留研究状态。"
+            "平局专项验证未同时达到全部门槛：召回率≥75%、F1≥0.85、ECE<0.03、"
+            "平局精确率高于基准占比、样本覆盖率≥95%、时间/强弱分层齐全且平局占比≥5%、"
+            "平局特征互信息优势≥0.1。未通过时保持研究状态，不输出正式推荐。"
         ),
     }
 
