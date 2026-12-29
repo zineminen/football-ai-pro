@@ -26,7 +26,18 @@ def build_recent_baseline_snapshots(league_key: str) -> dict:
             Match.status.in_(["scheduled", "not_started"]),
             Match.kickoff_utc > now,
         )).all()
-        history = db.scalars(select(HistoricalMatchRecord).where(
+        # Project only the columns needed for form; loading raw provider JSON
+        # for the full Championship archive needlessly bloats worker/API memory.
+        history = db.execute(select(
+            HistoricalMatchRecord.kickoff_utc,
+            HistoricalMatchRecord.home_team,
+            HistoricalMatchRecord.away_team,
+            HistoricalMatchRecord.home_score,
+            HistoricalMatchRecord.away_score,
+            HistoricalMatchRecord.source,
+            HistoricalMatchRecord.evidence_status,
+            HistoricalMatchRecord.provider_match_id,
+        ).where(
             HistoricalMatchRecord.league_key == league_key,
             HistoricalMatchRecord.validation_status == "accepted",
             HistoricalMatchRecord.evidence_status.in_(ACCEPTED_EVIDENCE),
@@ -59,16 +70,20 @@ def build_recent_baseline_snapshots(league_key: str) -> dict:
             def recent_for(team_key: str) -> list:
                 rows = []
                 for row in history:
-                    row_kickoff = row.kickoff_utc
+                    row_kickoff, home_name, away_name, home_score, away_score, source, evidence_status, provider_match_id = row
                     if row_kickoff is None:
                         continue
                     if row_kickoff.tzinfo is None:
                         row_kickoff = row_kickoff.replace(tzinfo=timezone.utc)
                     if row_kickoff >= kickoff:
                         continue
-                    h, a = _team_key(row.home_team), _team_key(row.away_team)
+                    h, a = _team_key(home_name), _team_key(away_name)
                     if h == team_key or a == team_key:
-                        rows.append((row, h == team_key))
+                        rows.append(({
+                            "kickoff_utc": row_kickoff, "home_score": home_score, "away_score": away_score,
+                            "source": source, "evidence_status": evidence_status,
+                            "provider_match_id": provider_match_id,
+                        }, h == team_key))
                         if len(rows) == 5:
                             break
                 return rows
@@ -81,15 +96,15 @@ def build_recent_baseline_snapshots(league_key: str) -> dict:
             def summarize(rows):
                 form, gf, ga, evidence = [], 0, 0, []
                 for row, is_home in rows:
-                    scored = row.home_score if is_home else row.away_score
-                    conceded = row.away_score if is_home else row.home_score
+                    scored = row["home_score"] if is_home else row["away_score"]
+                    conceded = row["away_score"] if is_home else row["home_score"]
                     gf += scored
                     ga += conceded
                     outcome = "W" if scored > conceded else "D" if scored == conceded else "L"
                     form.append({"result": outcome, "goals_for": scored, "goals_against": conceded,
-                                 "kickoff_utc": row.kickoff_utc.isoformat(), "source": row.source,
-                                 "evidence_status": row.evidence_status})
-                    evidence.append(row.provider_match_id)
+                                 "kickoff_utc": row["kickoff_utc"].isoformat(), "source": row["source"],
+                                 "evidence_status": row["evidence_status"]})
+                    evidence.append(row["provider_match_id"])
                 n = len(rows)
                 return {"matches": n, "form": form, "goals_for_avg": round(gf/n, 3),
                         "goals_against_avg": round(ga/n, 3), "record_ids": evidence}
