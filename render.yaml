@@ -33,7 +33,8 @@ services:
     branch: feature/football-ai-pro-3.10
     dockerfilePath: ./Dockerfile
     dockerContext: .
-    startCommand: python -m app.worker
+    region: ohio
+    dockerCommand: python -m app.worker
     autoDeployTrigger: commit
     envVars:
       - key: APP_ENV
