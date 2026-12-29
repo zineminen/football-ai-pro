@@ -755,11 +755,11 @@ def test_selected_nested_draw_threshold_applies_validated_draw_head_and_calibrat
 
 def test_nonlinear_challenger_is_serializable_and_returns_valid_probabilities():
     rows = []
-    for index in range( ninety :=  ninety if False else 90):
+    for index in range(90):
         features = [1.0, float(index % 7) / 7.0, float(index % 5) / 5.0]
         label = 1 if index % 4 == 0 else (0 if index % 3 == 0 else 2)
         rows.append((features, label))
-    model = _fit_nonlinear(rows, hidden_units=6, epochs=4, batch_size=32)
+    model = _fit_nonlinear(rows, epochs=4, batch_size=32)
     assert model["kind"] == "tanh_mlp_1x12_softmax"
     assert len(model["mean"]) == 3
     probabilities = _nonlinear_probabilities(model, rows[-1][0])
