@@ -210,7 +210,9 @@ def _store_odds_quotes(db, league_key: str, match_key: str, row: dict[str, Any],
 
 
 FIXTURE_IDENTITY_SOURCE_ALLOWLIST = {
-    "ESPN", "openfootball", "open-matchday", "open-matchday-odds-fixtures",
+    # open-matchday odds feeds share the same upstream provider/repository and
+    # therefore cannot count as independent fixture-identity corroboration.
+    "ESPN", "openfootball", "open-matchday",
     "Odds History Pinnacle", "football-data.co.uk",
 }
 
