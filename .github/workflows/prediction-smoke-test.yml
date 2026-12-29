@@ -1,0 +1,83 @@
+name: online-prediction-smoke-test
+on:
+  push:
+    branches:
+      - feature/football-ai-pro-3.10
+    paths:
+      - ".github/workflows/prediction-smoke-test.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: football-ai-pro-online-prediction-smoke
+  cancel-in-progress: false
+jobs:
+  online-prediction:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Wait for this revision to be live
+        shell: bash
+        env:
+          EXPECTED_COMMIT: ${{ github.sha }}
+        run: |
+          for attempt in {1..120}; do
+            code=$(curl -sS -o status.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+            if [ "$code" = "200" ] && python -c 'import json,os,sys; d=json.load(open("status.json")); sys.exit(0 if d.get("deployment_ready") and d.get("deployment_commit")==os.environ["EXPECTED_COMMIT"] else 1)'; then
+              echo "Production API is serving this exact commit."
+              exit 0
+            fi
+            sleep 15
+          done
+          cat status.json || true
+          echo "Production API did not reach the expected commit."
+          exit 1
+      - name: Fetch eligible model fixtures
+        id: fixtures
+        shell: bash
+        run: |
+          curl --fail --show-error --silent https://football-ai-pro-api.onrender.com/v1/matches/ready -o ready.json
+          python - <<'PY'
+          import json, os
+          matches=json.load(open("ready.json")).get("matches",[])
+          selected={}
+          for league in ("EPL","EFL_CHAMPIONSHIP"):
+              rows=[m for m in matches if m.get("league_key")==league]
+              if not rows:
+                  raise SystemExit(f"No eligible {league} match was returned.")
+              selected[league]=rows[0]
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+              f.write(f"epl_match={selected['EPL']['id']}\n")
+              f.write(f"efl_match={selected['EFL_CHAMPIONSHIP']['id']}\n")
+          print(json.dumps(selected,ensure_ascii=False,indent=2))
+          PY
+      - name: Execute real online predictions for both leagues
+        shell: bash
+        env:
+          EPL_MATCH: ${{ steps.fixtures.outputs.epl_match }}
+          EFL_MATCH: ${{ steps.fixtures.outputs.efl_match }}
+        run: |
+          failures=0
+          for league in EPL EFL_CHAMPIONSHIP; do
+            if [ "$league" = "EPL" ]; then match_id="$EPL_MATCH"; else match_id="$EFL_MATCH"; fi
+            code=$(curl -sS -o "prediction-$league.json" -w "%{http_code}" --connect-timeout 10 --max-time 60 \
+              -X POST -H "Content-Type: application/json" \
+              -d "{\"match_id\":$match_id}" \
+              https://football-ai-pro-api.onrender.com/v1/predictions || true)
+            echo "$league match_id=$match_id HTTP=$code"
+            cat "prediction-$league.json" || true
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("status")=="completed" and d.get("run_id") else 1)' "prediction-$league.json"; then
+              python - <<'PY' "$league" "prediction-$league.json"
+          import json,sys,os
+          league,path=sys.argv[1:]
+          d=json.load(open(path))
+          line=f"- {league}: match_id={d.get('match_id','n/a')}, run_id={d['run_id']}, status={d['status']}, model={d.get('model_version','n/a')}"
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f: f.write(line+"\n")
+          print(line)
+          PY
+            else
+              echo "$league prediction did not complete."
+              failures=1
+            fi
+          done
+          exit "$failures"
