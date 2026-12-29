@@ -11,6 +11,7 @@ on:
       - app/services/prediction_snapshot_builder.py
       - app/services/espn_availability.py
       - app/services/web_crawler.py
+      - app/services/crawler_training_bridge.py
       - app/services/source_adapters.py
       - app/services/data_catalog.py
       - tests/test_web_crawler.py
@@ -69,8 +70,15 @@ jobs:
           import json
           d=json.load(open("crawler-EPL.json"))
           assert d.get("league_key")=="EPL" and d.get("status")=="completed",d
-          assert d.get("training_imported",0)==0
-          print(json.dumps({"sources_attempted":d.get("sources_attempted"),"baseline":d.get("baseline_refresh"),"availability":d.get("availability_collection")},ensure_ascii=False))
+          assert "history_promoted" in d and "history_skipped_quality" in d and "history_skipped_identity" in d, d
+          print(json.dumps({
+            "sources_attempted":d.get("sources_attempted"),
+            "history_promoted":d.get("history_promoted"),
+            "history_skipped_quality":d.get("history_skipped_quality"),
+            "history_skipped_identity":d.get("history_skipped_identity"),
+            "baseline":d.get("baseline_refresh"),
+            "availability":d.get("availability_collection")
+          },ensure_ascii=False))
           PY
 
   crawl-efl:
@@ -117,8 +125,15 @@ jobs:
           import json
           d=json.load(open("crawler-EFL_CHAMPIONSHIP.json"))
           assert d.get("league_key")=="EFL_CHAMPIONSHIP" and d.get("status")=="completed",d
-          assert d.get("training_imported",0)==0
-          print(json.dumps({"sources_attempted":d.get("sources_attempted"),"baseline":d.get("baseline_refresh"),"availability":d.get("availability_collection")},ensure_ascii=False))
+          assert "history_promoted" in d and "history_skipped_quality" in d and "history_skipped_identity" in d, d
+          print(json.dumps({
+            "sources_attempted":d.get("sources_attempted"),
+            "history_promoted":d.get("history_promoted"),
+            "history_skipped_quality":d.get("history_skipped_quality"),
+            "history_skipped_identity":d.get("history_skipped_identity"),
+            "baseline":d.get("baseline_refresh"),
+            "availability":d.get("availability_collection")
+          },ensure_ascii=False))
           PY
 
   train-epl:
