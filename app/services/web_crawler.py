@@ -1955,6 +1955,10 @@ async def collect_registered_sources(
         availability_summary = await collect_espn_availability(key)
     except Exception as exc:
         availability_summary = {"status": "failed", "error": type(exc).__name__}
+    try:
+        baseline_refresh = build_recent_baseline_snapshots(key)
+    except Exception as exc:
+        baseline_refresh = {"status": "failed", "error": type(exc).__name__}
     return {"status": "completed", "league_key": key, "sources_attempted": len(sources),
             "derived_records_updated": derived_records_updated,
             "block_quality_counts": block_quality_counts,
@@ -1962,5 +1966,6 @@ async def collect_registered_sources(
             "sources_skipped_fresh": sum(1 for x in source_results if x["status"] == "skipped_fresh"),
             "rows_seen": total_seen, "stored": total_stored, "training_imported": 0,
             **promotion_summary, "availability_collection": availability_summary,
+            "baseline_refresh": baseline_refresh,
             "source_results": source_results,
             "note": "Cross-checked upcoming adult fixtures may be promoted to matches; all unverified records remain quarantined and no training data is modified."}
