@@ -1392,7 +1392,7 @@ async def collect_registered_sources(
                                 continue
                             raw_quote = quote.setdefault("raw", {})
                             source_ts = (quote.get("source_quote_timestamp") or raw_quote.get("source_quote_timestamp")
-                                         or raw_quote.get("source_opening_timestamp") or quote.get("captured_at"))
+                                         or raw_quote.get("source_opening_timestamp"))
                             if source_ts:
                                 quote["source_quote_timestamp"] = str(source_ts)
                                 if quote.get("source_marks_opening") is True:
@@ -1405,7 +1405,7 @@ async def collect_registered_sources(
                         for market_quote in row.get("_market_quotes") or []:
                             if not isinstance(market_quote, dict):
                                 continue
-                            source_ts = market_quote.get("source_quote_timestamp") or market_quote.get("captured_at")
+                            source_ts = market_quote.get("source_quote_timestamp")
                             if source_ts:
                                 market_quote["source_quote_timestamp"] = str(source_ts)
                             if row.get("odds_update_utc"):
