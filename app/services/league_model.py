@@ -1463,6 +1463,7 @@ def predict_from_league_model(
         "preferred_outcome": preferred_outcome,
         "decision_rule": "nested_chronological_draw_threshold" if draw_decision_threshold is not None else "three_way_probability_argmax_without_draw_recommendation_gate",
         "draw_decision_threshold": draw_decision_threshold,
+        "draw_head_applied": draw_head_applied,
         "model_source": one_x_two_model_source,
         "recommendation_eligible": draw_validation["status"] == "passed",
         "quality_warning": draw_validation["reason"] if draw_validation["status"] != "passed" else None,
