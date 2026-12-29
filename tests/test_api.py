@@ -35,6 +35,9 @@ def test_prediction_page_localizes_htft_and_draw_validation_and_shows_odds_compa
     assert "欧洲赔率去水概率 vs 模型胜平负概率" in response.text
     assert "赔率主胜" in response.text
     assert "模型平局" in response.text
+    assert "主胜差值" in response.text
+    assert "平局差值" in response.text
+    assert "客胜差值" in response.text
 
 
 def test_leagues_has_nine_isolated_adult_competitions():
