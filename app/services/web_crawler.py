@@ -1932,22 +1932,30 @@ async def _collect_registered_sources_unlocked(
                         if item.canonical_match_key:
                             existing_by_key.setdefault(item.canonical_match_key, item)
 
-                    # Cache existing odds snapshots once per source. The large multi-market
-                    # CSV can contain tens of thousands of quotes; per-quote SELECTs
-                    # made each refresh exceed the collection window.
-                    odds_snapshot_cache: dict[tuple, OddsMarketSnapshot] = {}
+                    # Index existing odds by scalar primary keys only. The previous
+                    # implementation materialized 22k+ ORM snapshots per league/source,
+                    # which exhausted the 512 MiB instance during each odds refresh.
+                    odds_snapshot_cache: dict[tuple, int | OddsMarketSnapshot] = {}
                     if any(row.get("_odds_quotes") for row in rows):
-                        existing_odds = db.scalars(select(OddsMarketSnapshot).where(
+                        existing_odds = db.execute(select(
+                            OddsMarketSnapshot.id,
+                            OddsMarketSnapshot.canonical_match_key,
+                            OddsMarketSnapshot.source_name,
+                            OddsMarketSnapshot.bookmaker,
+                            OddsMarketSnapshot.market_type,
+                            OddsMarketSnapshot.handicap_line,
+                            OddsMarketSnapshot.snapshot_stage,
+                        ).where(
                             OddsMarketSnapshot.league_key == key,
                             OddsMarketSnapshot.source_name == name,
-                        )).all()
-                        for snapshot in existing_odds:
+                        ).execution_options(stream_results=True, yield_per=256))
+                        for snapshot_id, canonical_key, snapshot_source, bookmaker, market_type, line, stage in existing_odds:
                             cache_key = (
-                                snapshot.canonical_match_key, snapshot.source_name,
-                                snapshot.bookmaker, str(snapshot.market_type),
-                                snapshot.handicap_line or "", snapshot.snapshot_stage,
+                                canonical_key, snapshot_source, bookmaker, str(market_type),
+                                line or "", stage,
                             )
-                            odds_snapshot_cache.setdefault(cache_key, snapshot)
+                            odds_snapshot_cache.setdefault(cache_key, snapshot_id)
+                        existing_odds.close()
 
                     # Resolve bookmaker-only rows from the same preloaded index.
                     external_ids = {str(row.get("openmatchday_match_id")) for row in rows
