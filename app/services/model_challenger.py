@@ -412,6 +412,7 @@ def compare_challenger_walk_forward(
     validation_matches = 0
     fold_wins = 0
     fold_details = []
+    draw_probability_observations = {"champion": [], "challenger": []}
     class_counts = {
         name: {
             "actual": [0, 0, 0],
@@ -421,7 +422,7 @@ def compare_challenger_walk_forward(
         }
         for name in ("champion", "challenger", "prevalence")
     }
-    draw_thresholds = (0.20, 0.22, 0.24, 0.26, 0.28, 0.30, 0.32, 0.34, 0.36, 0.38, 0.40)
+    draw_thresholds = tuple(round(0.15 + index * 0.01, 2) for index in range(36))
     threshold_counts = {
         name: {
             threshold: {"correct": 0, "actual_draws": 0, "draw_hits": 0, "draw_picks": 0}
@@ -470,6 +471,8 @@ def compare_challenger_walk_forward(
             ])[1]
             challenger_prob = combine_draw_probability(challenger_base_prob, challenger_draw_prob)
             for name, probs in (("champion", champion_prob), ("challenger", challenger_prob), ("prevalence", rates)):
+                if name in draw_probability_observations:
+                    draw_probability_observations[name].append((float(probs[1]), int(label == 1)))
                 fold_scores[name]["brier"] += sum(
                     (probs[i] - (1.0 if label == i else 0.0)) ** 2 for i in range(3)
                 )
@@ -569,8 +572,29 @@ def compare_challenger_walk_forward(
             "draw_recall": recall["draw"],
             "draw_precision": precision["draw"],
             "draw_top_picks": predicted[1],
+            "draw_f1": (
+                2 * (hits[1] / predicted[1]) * (hits[1] / actual[1]) /
+                ((hits[1] / predicted[1]) + (hits[1] / actual[1]))
+                if predicted[1] and actual[1] and (hits[1] / predicted[1]) + (hits[1] / actual[1]) else 0.0
+            ),
             "mean_probabilities_by_actual_class": mean_probabilities_by_actual,
         }
+    # Binary draw expected calibration error on untouched outer validation.
+    for model_name, observations in draw_probability_observations.items():
+        if observations:
+            ece = 0.0
+            for bin_index in range(10):
+                lower, upper = bin_index / 10.0, (bin_index + 1) / 10.0
+                bucket = [item for item in observations if lower <= item[0] < upper or (bin_index == 9 and item[0] == 1.0)]
+                if bucket:
+                    mean_probability = sum(item[0] for item in bucket) / len(bucket)
+                    observed_rate = sum(item[1] for item in bucket) / len(bucket)
+                    ece += len(bucket) / len(observations) * abs(mean_probability - observed_rate)
+            class_diagnostics[model_name]["draw_ece"] = ece
+            class_diagnostics[model_name]["draw_probability_validation_samples"] = len(observations)
+        else:
+            class_diagnostics[model_name]["draw_ece"] = None
+            class_diagnostics[model_name]["draw_probability_validation_samples"] = 0
     selected_thresholds = sorted(
         float(item["draw_decision_threshold"])
         for item in fold_details
@@ -601,6 +625,11 @@ def compare_challenger_walk_forward(
                 "accuracy": stats["correct"] / validation_matches,
                 "draw_recall": stats["draw_hits"] / stats["actual_draws"] if stats["actual_draws"] else None,
                 "draw_precision": stats["draw_hits"] / stats["draw_picks"] if stats["draw_picks"] else None,
+                "draw_f1": (
+                    2 * (stats["draw_hits"] / stats["draw_picks"]) * (stats["draw_hits"] / stats["actual_draws"]) /
+                    ((stats["draw_hits"] / stats["draw_picks"]) + (stats["draw_hits"] / stats["actual_draws"]))
+                    if stats["draw_picks"] and stats["actual_draws"] and stats["draw_hits"] else 0.0
+                ),
                 "draw_picks": stats["draw_picks"],
                 "actual_draws": stats["actual_draws"],
             }
