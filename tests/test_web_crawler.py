@@ -915,4 +915,46 @@ def test_open_matchday_fixture_feed_refreshes_frequently_for_kickoff_cross_check
     for league in ("EPL", "EFL_CHAMPIONSHIP"):
         fixture_source = next(item for item in registry[league] if item["name"] == "open-matchday")
         assert fixture_source["refresh_interval_minutes"] <= 5
-        assert fixture_source["timezone"]
+        assert fixture_source["timezone"] == "Etc/GMT-1"
+
+
+def test_open_matchday_fixed_utc_plus_one_kickoff_is_normalized_to_utc():
+    import json
+    from app.services.source_adapters import parse_source_payload
+
+    payload = b"gw,date,time,home,away\\n18,2026-12-30,20:30,Man Utd,Sunderland\\n"
+    rows = parse_source_payload(
+        payload, "text/csv", "csv",
+        source_config={
+            "timezone": "Etc/GMT-1",
+            "competition_scope": "adult_men_first_team",
+        },
+        league_key="EPL",
+    )
+    assert len(rows) == 1
+    assert rows[0]["kickoff_utc"] == "2026-12-30T19:30:00+00:00"
+
+
+def test_english_league_aliases_produce_the_same_cross_source_match_key():
+    from app.services.web_crawler import canonical_match_key, _identity_team, _merge_source_observation
+
+    assert _identity_team("Man Utd", "EPL") == _identity_team("Manchester United FC", "EPL")
+    assert _identity_team("Nott'm Forest", "EPL") == _identity_team("Nottingham Forest FC", "EPL")
+    assert _identity_team("Coventry", "EPL") == _identity_team("Coventry City", "EPL")
+    assert _identity_team("Spurs", "EPL") == _identity_team("Tottenham Hotspur", "EPL")
+
+    open_matchday = {
+        "home_team": "Man Utd", "away_team": "Sunderland",
+        "match_date": "2026-12-30",
+    }
+    openfootball = {
+        "home_team": "Manchester United FC", "away_team": "Sunderland",
+        "match_date": "2026-12-30",
+    }
+    assert canonical_match_key("EPL", open_matchday) == canonical_match_key("EPL", openfootball)
+
+    merged = _merge_source_observation(
+        openfootball, open_matchday, "open-matchday", "https://example.com/fixtures.csv",
+        "fixture-1", "EPL",
+    )
+    assert not any(conflict.get("field") == "home_team" for conflict in merged.get("_field_conflicts", []))
