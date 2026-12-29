@@ -504,6 +504,8 @@ def build_challenger_rows(records: list[Any]) -> tuple[list[tuple[list[float], i
                 if not isinstance(player, dict):
                     continue
                 side = str(player.get("side") or "").strip().lower()
+                side = {"h": "home", "home": "home", "1": "home",
+                        "a": "away", "away": "away", "2": "away"}.get(side)
                 if side not in player_totals:
                     continue
                 bucket = player_totals[side]
