@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import inspect, text, func
 from app.config import settings
 from app.database import Base, engine, get_db, SessionLocal
-from app.models import Match, DataSnapshot, ModelRun, SportradarSeasonCatalog
+from app.models import Match, DataSnapshot, ModelRun, SportradarSeasonCatalog, OddsMarketSnapshot
 from app.models_history import HistoricalMatchRecord  # register history table before create_all
 from app.models_trained import LeagueModelArtifact  # register trained model artifacts
 from app.services.league_model import train_league_model, get_league_model_status
@@ -29,7 +29,7 @@ from app.providers.sportradar_batch import router as sportradar_batch_router
 from app.services.odds_fusion_experiment import router as odds_fusion_experiment_router
 from app.services.result_reconciliation import extract_official_results
 from app.services.public_efl_import import router as public_efl_import_router
-from app.services.web_crawler import router as web_crawler_router, collect_registered_sources
+from app.services.web_crawler import router as web_crawler_router, collect_registered_sources, canonical_match_key
 
 logger = logging.getLogger(__name__)
 
@@ -1419,6 +1419,83 @@ def create_match(payload: MatchCreate, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(match)
     return match
+
+@app.get("/v1/matches/{match_id}/market-comparison")
+def match_market_comparison(match_id: int, db: Session = Depends(get_db)):
+    """Return only timestamp-verified, fresh pre-kickoff Asian handicap quotes."""
+    match = db.get(Match, match_id)
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found.")
+    if not match.kickoff_utc:
+        return {"status": "missing_fixture_time", "match_id": match_id, "quotes": [],
+                "plates": {"jingcai": {"status": "not_connected"},
+                           "beidan": {"status": "not_connected"},
+                           "bet365": {"status": "missing"}}}
+    match_key = canonical_match_key(match.league_key, {
+        "home_team": match.home_team, "away_team": match.away_team,
+        "kickoff_utc": match.kickoff_utc.isoformat(),
+    })
+    now = datetime.now(timezone.utc)
+    rows = db.query(OddsMarketSnapshot).filter(
+        OddsMarketSnapshot.league_key == match.league_key,
+        OddsMarketSnapshot.canonical_match_key == match_key,
+        OddsMarketSnapshot.market_type == "asian_handicap",
+        OddsMarketSnapshot.is_pre_kickoff.is_(True),
+        OddsMarketSnapshot.snapshot_stage == "current",
+    ).order_by(OddsMarketSnapshot.captured_at.desc()).all()
+    quotes = []
+    seen = set()
+    for row in rows:
+        raw = row.raw_payload if isinstance(row.raw_payload, dict) else {}
+        quote_stamp = raw.get("source_quote_timestamp")
+        if not quote_stamp:
+            continue
+        try:
+            quoted_at = datetime.fromisoformat(str(quote_stamp).replace("Z", "+00:00"))
+            if quoted_at.tzinfo is None:
+                quoted_at = quoted_at.replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        age_minutes = (now - quoted_at.astimezone(timezone.utc)).total_seconds() / 60
+        if age_minutes < -2 or age_minutes > 30:
+            continue
+        # Historical/static files and scrape-time-only observations are not live prices.
+        if row.source_name != "SportMonks odds and match detail":
+            continue
+        key = (row.bookmaker.casefold(), row.handicap_line or "")
+        if key in seen:
+            continue
+        seen.add(key)
+        quotes.append({
+            "source": row.source_name, "bookmaker": row.bookmaker,
+            "market_type": row.market_type, "handicap_line": row.handicap_line,
+            "home_odds": (row.decimal_odds or {}).get("home"),
+            "away_odds": (row.decimal_odds or {}).get("away"),
+            "snapshot_stage": row.snapshot_stage,
+            "source_quote_timestamp": quoted_at.astimezone(timezone.utc).isoformat(),
+            "captured_at": row.captured_at.isoformat() if row.captured_at else None,
+            "age_minutes": round(max(0, age_minutes), 1),
+            "quality_status": row.quality_status,
+        })
+    quotes.sort(key=lambda item: (item["bookmaker"].casefold(), float(item["handicap_line"] or 0)))
+    bet365 = [item for item in quotes if item["bookmaker"].casefold().replace(" ", "") == "bet365"]
+    return {
+        "status": "live" if quotes else "no_fresh_timestamped_quotes",
+        "match_id": match_id, "league_key": match.league_key,
+        "match": {"home_team": match.home_team, "away_team": match.away_team,
+                  "kickoff_utc": match.kickoff_utc.isoformat()},
+        "freshness_limit_minutes": 30,
+        "bookmaker_count": len({item["bookmaker"] for item in quotes}),
+        "quotes": quotes,
+        "plates": {
+            "jingcai": {"status": "not_connected", "detail": "竞彩官方赔率源尚未通过线上访问与比赛身份匹配验收。"},
+            "beidan": {"status": "not_connected", "detail": "北单官方赔率源尚未通过线上访问与比赛身份匹配验收。"},
+            "bet365": {"status": "live" if bet365 else "missing",
+                       "quotes": bet365},
+        },
+        "note": "Only SportMonks bookmaker quote timestamps within 30 minutes are returned. No scrape time is substituted for bookmaker quote time.",
+    }
+
 
 @app.post("/v1/predictions")
 def predict(payload: PredictionRequest, db: Session = Depends(get_db)):
