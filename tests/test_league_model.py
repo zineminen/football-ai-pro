@@ -593,3 +593,49 @@ def test_weighted_draw_head_applies_class_weight_and_prior_correction():
     raw_weighted = _weighted_draw_probability(weights, [1.0, 0.35], 1.0)
     corrected = _weighted_draw_probability(weights, [1.0, 0.35], DRAW_POSITIVE_CLASS_WEIGHT)
     assert 0.0 < corrected < raw_weighted < 1.0
+
+
+def test_draw_data_audit_reports_verified_label_coverage_and_natural_strata():
+    from datetime import datetime, timezone, timedelta
+    from types import SimpleNamespace
+    from app.services.league_model import _draw_data_quality_audit
+
+    now = datetime(2026, 12, 29, tzinfo=timezone.utc)
+    records = [
+        SimpleNamespace(
+            home_score=(1 if index % 5 == 0 else 2),
+            away_score=(1 if index % 5 == 0 else 0),
+            kickoff_utc=now - timedelta(days=index * 12),
+        )
+        for index in range(20)
+    ]
+    rows = []
+    for index, record in enumerate(records):
+        features = [0.0] * len(CHALLENGER_FEATURE_ORDER)
+        features[1] = 0.7 if index % 2 == 0 else 0.1
+        label = 1 if record.home_score == record.away_score else 0
+        rows.append((features, label))
+
+    audit = _draw_data_quality_audit(records, records, rows)
+    assert audit["score_label_coverage"] == 1.0
+    assert audit["model_feature_row_coverage"] == 1.0
+    assert audit["coverage_target_met"] is True
+    assert audit["label_accuracy_claim"] is None
+    assert audit["synthetic_or_weak_labels_added"] == 0
+    assert audit["time_strata"]["last_12_months"]["draw_rate"] >= 0.05
+    assert audit["strength_scenario_strata"]["home_favored"]["matches"] > 0
+    assert audit["strength_scenario_strata"]["balanced_strength"]["matches"] > 0
+
+
+def test_draw_feature_separation_diagnostics_are_training_window_only():
+    from app.services.league_model import _feature_separation_diagnostics
+
+    rows = []
+    for index in range(100):
+        features = [1.0] + [0.0] * (len(CHALLENGER_FEATURE_ORDER) - 1)
+        features[1] = 1.0 if index % 2 == 0 else 0.0
+        rows.append((features, 1 if index % 2 == 0 else 0))
+    result = _feature_separation_diagnostics(rows)
+    assert result["status"] == "diagnostic_only"
+    assert result["feature_count"] == len(CHALLENGER_FEATURE_ORDER) - 1
+    assert result["top_draw_discriminators"][0]["feature"] == CHALLENGER_FEATURE_ORDER[1]
