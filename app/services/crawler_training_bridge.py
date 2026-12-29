@@ -68,6 +68,40 @@ def _stats_family(stats: Any) -> bool:
     return True
 
 
+def _validated_pre_match_derived(payload: dict[str, Any], field: str, block_name: str, kickoff: datetime) -> dict[str, Any]:
+    """Return only derived snapshots whose maximum source date is before kickoff."""
+    value = payload.get(field)
+    blocks = payload.get("_block_payloads") if isinstance(payload.get("_block_payloads"), dict) else {}
+    if not isinstance(value, dict) or not value:
+        value = blocks.get(block_name, {}) if isinstance(blocks, dict) else {}
+    if not isinstance(value, dict) or not value:
+        return {}
+    max_date = value.get("_derived_max_input_match_date")
+    as_of = value.get("_derived_as_of_match_date")
+    try:
+        max_day = datetime.fromisoformat(str(max_date)).date()
+        as_of_day = datetime.fromisoformat(str(as_of)).date()
+    except (TypeError, ValueError):
+        return {}
+    if max_day >= kickoff.date() or as_of_day > kickoff.date():
+        return {}
+    return value
+
+
+def _has_player_form(value: dict[str, Any]) -> bool:
+    appearances = value.get("player_last10_appearances")
+    if not isinstance(appearances, dict):
+        return False
+    for side in ("home", "away"):
+        players = appearances.get(side)
+        if isinstance(players, list) and any(
+            isinstance(player_rows, list) and any(isinstance(item, dict) for item in player_rows)
+            for player_rows in players
+        ):
+            return True
+    return False
+
+
 def _verified_odds_family(payload: dict[str, Any], kickoff: datetime) -> bool:
     quotes = payload.get("_odds_quotes") or []
     for quote in quotes:
@@ -194,13 +228,24 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
 
             stats = payload.get("postmatch_team_stats")
             player_stats = payload.get("postmatch_player_stats")
+            pre_match_player_form = _validated_pre_match_derived(payload, "derived_player_form", "08_player_form", kickoff)
+            pre_match_team_trends = _validated_pre_match_derived(payload, "derived_team_technical_trends", "07_team_technical_trends", kickoff)
             feature_families = {
                 "team_stats_minimum_package": _stats_family(stats),
                 "xg_available": isinstance(stats, dict) and isinstance(stats.get("xg"), dict) and _present(stats["xg"].get("home")) and _present(stats["xg"].get("away")),
                 "verified_pre_match_odds": _verified_odds_family(payload, kickoff),
                 "player_match_stats": isinstance(player_stats, list) and len(player_stats) >= 10,
+                "pre_match_player_form": _has_player_form(pre_match_player_form),
             }
-            if sum(bool(feature_families[name]) for name in ("team_stats_minimum_package", "verified_pre_match_odds", "player_match_stats")) < 2 or not feature_families["team_stats_minimum_package"]:
+            # The bilateral technical package is mandatory. A second independent
+            # evidence family may be verified pre-match odds, xG, or player form.
+            if (
+                not feature_families["team_stats_minimum_package"]
+                or sum(bool(feature_families[name]) for name in (
+                    "xg_available", "verified_pre_match_odds",
+                    "player_match_stats", "pre_match_player_form",
+                )) < 1
+            ):
                 skipped_quality += 1
                 continue
 
@@ -233,6 +278,8 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                 "source_urls": sorted({str(item.get("source_url")) for item in observations if item.get("source_url")}),
                 "postmatch_team_stats": stats,
                 "postmatch_player_stats": player_stats,
+                "pre_match_player_form": pre_match_player_form,
+                "pre_match_team_technical_trends": pre_match_team_trends,
                 "event_timeline": payload.get("event_timeline") or payload.get("goal_events"),
                 "shot_map": payload.get("shot_map"),
                 "pre_match_odds_quotes": [
