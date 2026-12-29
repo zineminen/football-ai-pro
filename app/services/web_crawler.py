@@ -23,7 +23,7 @@ from urllib.parse import quote, urlparse
 
 import httpx
 from fastapi import APIRouter, Header, HTTPException, Query
-from sqlalchemy import DateTime, Integer, JSON, String, Text, Boolean, select, UniqueConstraint, func, text
+from sqlalchemy import DateTime, Integer, JSON, String, Text, Boolean, select, UniqueConstraint, func, text, update
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.config import settings
@@ -163,8 +163,10 @@ def _store_odds_quotes(db, league_key: str, match_key: str, row: dict[str, Any],
         quote_timestamp_present = quote_timestamp is not None
         source_timestamp_present = source_timestamp is not None
         captured = observed_at
-        source_age_minutes = (max(0.0, (observed_at - source_timestamp).total_seconds() / 60.0)
-                              if source_timestamp is not None else None)
+        source_age_minutes = (
+            max(0.0, (observed_at - source_timestamp).total_seconds() / 60.0)
+            if source_timestamp is not None else None
+        )
         stage = classify_snapshot_stage(
             kickoff, captured,
             source_marks_opening=quote.get("source_marks_opening") is True,
@@ -180,9 +182,10 @@ def _store_odds_quotes(db, league_key: str, match_key: str, row: dict[str, Any],
             continue
         line_key = str(line) if line is not None else ""
         cache_key = (match_key, source_name, bookmaker, str(market_type), line_key, stage)
-        if snapshot_cache is not None:
-            snapshot = snapshot_cache.get(cache_key)
-        else:
+        cached = snapshot_cache.get(cache_key) if snapshot_cache is not None else None
+        snapshot_id = cached if isinstance(cached, int) else None
+        snapshot = cached if cached is not None and snapshot_id is None else None
+        if snapshot_cache is None:
             snapshot = db.scalar(select(OddsMarketSnapshot).where(
                 OddsMarketSnapshot.league_key == league_key,
                 OddsMarketSnapshot.canonical_match_key == match_key,
@@ -192,7 +195,7 @@ def _store_odds_quotes(db, league_key: str, match_key: str, row: dict[str, Any],
                 OddsMarketSnapshot.handicap_line == line_key,
                 OddsMarketSnapshot.snapshot_stage == stage,
             ))
-        if snapshot is None:
+        if snapshot is None and snapshot_id is None:
             snapshot = OddsMarketSnapshot(
                 league_key=league_key, canonical_match_key=match_key,
                 source_name=source_name, bookmaker=bookmaker,
@@ -202,14 +205,9 @@ def _store_odds_quotes(db, league_key: str, match_key: str, row: dict[str, Any],
             db.add(snapshot)
             if snapshot_cache is not None:
                 snapshot_cache[cache_key] = snapshot
-        snapshot.captured_at = captured
-        snapshot.kickoff_utc = kickoff
-        snapshot.decimal_odds = normalized["decimal_odds"]
-        snapshot.no_vig_probabilities = normalized["no_vig_probabilities"]
-        snapshot.overround = normalized["overround"]
-        snapshot.is_pre_kickoff = captured < kickoff
+
         if quote.get("source_marks_opening") is True:
-            snapshot.quality_status = "opening_observed" if quote_timestamp_present else "opening_ts_missing"
+            quality_status = "opening_observed" if quote_timestamp_present else "opening_ts_missing"
         elif not source_timestamp_present:
             page_refresh_interval = raw_quote.get("source_page_refresh_interval_minutes")
             page_freshness_basis = raw_quote.get("freshness_basis")
@@ -217,20 +215,17 @@ def _store_odds_quotes(db, league_key: str, match_key: str, row: dict[str, Any],
                     and page_freshness_basis == "published_page_refresh_cadence"
                     and isinstance(page_refresh_interval, (int, float))
                     and 0 < page_refresh_interval <= 10):
-                # The page documents an approximately 10-minute refresh cadence.
-                # Keep the missing per-quote timestamp explicit; accessibility is
-                # based only on the recent public-page observation, not an invented
-                # bookmaker timestamp.
-                snapshot.quality_status = "accessible"
+                quality_status = "accessible"
                 raw_quote["quality_status_basis"] = "public_page_observed_within_published_refresh_cadence"
             else:
-                snapshot.quality_status = "timestamp_missing"
+                quality_status = "timestamp_missing"
         elif source_age_minutes is not None and source_age_minutes <= 30:
-            snapshot.quality_status = "accessible"
+            quality_status = "accessible"
         else:
-            snapshot.quality_status = "stale_source_timestamp"
-        snapshot.raw_payload = raw_quote
-        snapshot.raw_payload.update({
+            quality_status = "stale_source_timestamp"
+
+        raw_payload = raw_quote
+        raw_payload.update({
             "source_quote_timestamp": str(quote_timestamp_raw) if quote_timestamp_raw else None,
             "source_file_updated_at": str(raw_quote.get("source_file_updated_at")) if raw_quote.get("source_file_updated_at") else None,
             "crawler_captured_at": observed_at.isoformat(),
@@ -238,6 +233,27 @@ def _store_odds_quotes(db, league_key: str, match_key: str, row: dict[str, Any],
             "quote_timestamp_present": quote_timestamp_present,
             "source_age_minutes": round(source_age_minutes, 2) if source_age_minutes is not None else None,
         })
+        values = {
+            "captured_at": captured,
+            "kickoff_utc": kickoff,
+            "decimal_odds": normalized["decimal_odds"],
+            "no_vig_probabilities": normalized["no_vig_probabilities"],
+            "overround": normalized["overround"],
+            "is_pre_kickoff": captured < kickoff,
+            "quality_status": quality_status,
+            "raw_payload": raw_payload,
+        }
+        if snapshot_id is not None:
+            # Existing odds rows are indexed as scalar primary keys. Update them
+            # directly instead of loading tens of thousands of ORM objects.
+            db.execute(
+                update(OddsMarketSnapshot)
+                .where(OddsMarketSnapshot.id == snapshot_id)
+                .values(**values)
+            )
+        else:
+            for field, value in values.items():
+                setattr(snapshot, field, value)
         stored += 1
     return stored
 
