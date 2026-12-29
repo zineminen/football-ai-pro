@@ -772,7 +772,6 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
             "double_chance": "double_chance",
         }
         grouped: dict[tuple[str, str, str, str], dict[str, Any]] = {}
-        raw_market_rows: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
         for record in records:
             match_id = str(record.get("match_id") or "")
             bookmaker = str(record.get("bookmaker") or "")
@@ -794,11 +793,6 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
                     continue
                 if price > 1:
                     bucket[target][selection] = price
-            raw_market_rows.setdefault(key, []).append({
-                "bookmaker": bookmaker, "market": market, "scope": scope,
-                "line": line or None, "selection": selection,
-                "odds": record.get("odds"), "odds_open": record.get("odds_open"),
-            })
         match_groups: dict[str, dict[str, list[dict[str, Any]]]] = {}
         for (match_id, bookmaker, market_type, line), bucket in grouped.items():
             quotes = []
@@ -817,15 +811,13 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
                 })
             if not quotes:
                 continue
-            match_bucket = match_groups.setdefault(match_id, {"quotes": [], "market_quotes": []})
+            match_bucket = match_groups.setdefault(match_id, {"quotes": []})
             match_bucket["quotes"].extend(quotes)
-            match_bucket["market_quotes"].extend(raw_market_rows.get((match_id, bookmaker, market_type, line), []))
         for match_id, match_bucket in match_groups.items():
             output.append({
                 "source_record_id": f"{match_id}:markets",
                 "openmatchday_match_id": match_id, "match_id": match_id,
                 "_odds_quotes": match_bucket["quotes"],
-                "_market_quotes": match_bucket["market_quotes"],
                 "feature_scope": "prematch_market_observation",
             })
         return output
