@@ -696,3 +696,31 @@ def test_odds_feeds_from_same_upstream_do_not_count_as_independent_fixture_sourc
     assert "open-matchday-odds-fixtures" not in FIXTURE_IDENTITY_SOURCE_ALLOWLIST
     assert "ESPN" in FIXTURE_IDENTITY_SOURCE_ALLOWLIST
     assert "openfootball" in FIXTURE_IDENTITY_SOURCE_ALLOWLIST
+
+
+def test_legacy_day_first_dates_are_normalized_before_form_derivation():
+    from app.services.web_crawler import _date_key, derive_pre_match_features
+
+    assert _date_key("20/12/2025") == "2025-12-20"
+    assert _date_key("2025/12/20") == "2025-12-20"
+    assert _date_key("not-a-date") is None
+
+    derived = derive_pre_match_features(
+        {
+            "home_team": "Arsenal",
+            "away_team": "Chelsea",
+            "match_date": "2026-01-01",
+            "kickoff_utc": "2026-01-01T15:00:00+00:00",
+            "match_status": "scheduled",
+        },
+        [
+            {
+                "home_team": "Arsenal",
+                "away_team": "Chelsea",
+                "match_date": "20/12/2025",
+                "match_status": "finished",
+                "result_label": {"home_score": 2, "away_score": 1},
+            }
+        ],
+    )
+    assert derived["last5_results"]["home"] == ["W"]
