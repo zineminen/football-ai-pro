@@ -1833,6 +1833,7 @@ async def _collect_registered_sources_unlocked(
             now_utc = datetime.now(timezone.utc)
             season_year = now_utc.year if now_utc.month >= 7 else now_utc.year - 1
             url = str(source["url"]).replace("{today}", now_utc.strftime("%Y%m%d")).replace(
+                "{past_180_days}", (now_utc - timedelta(days=180)).strftime("%Y%m%d")).replace(
                 "{week_ahead}", (now_utc + timedelta(days=7)).strftime("%Y%m%d")).replace(
                 "{past_week_iso}", (now_utc - timedelta(days=7)).date().isoformat()).replace(
                 "{week_ahead_iso}", (now_utc + timedelta(days=7)).date().isoformat()).replace(

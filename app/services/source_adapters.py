@@ -176,6 +176,24 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "competition_scope": "adult_men_first_team",
                 "record_kind": "fixture_and_result",
             })
+            feeds.append({
+                "name": "ESPN historical results",
+                "provider": "espn",
+                "refresh_interval_minutes": 10080,
+                "identity_only_date": True,
+                "allow_finished_identity_only": True,
+                "data_categories": ["01_match_basics", "02_team_identity", "05_result_labels"],
+                "provided_fields": {
+                    "01_match_basics": ["match_id", "competition_name", "match_status"],
+                    "02_team_identity": ["home_team_name_en", "away_team_name_en"],
+                    "05_result_labels": ["full_time_score", "half_time_score"],
+                },
+                "url": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/scoreboard?dates={{past_180_days}}-{{today}}&limit=1000",
+                "format": "json",
+                "timezone": tz,
+                "competition_scope": "adult_men_first_team",
+                "record_kind": "fixture_and_result",
+            })
         if league == "J_LEAGUE":
             feeds.append({
                 "name": "openfootball-world-japan",
@@ -1392,7 +1410,9 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
             if not finished:
                 home_score, away_score = None, None
         row["match_status"] = "finished" if finished else "scheduled"
-        if source_config.get("identity_only_date") is True and row["match_status"] != "scheduled":
+        if (source_config.get("identity_only_date") is True
+                and row["match_status"] != "scheduled"
+                and source_config.get("allow_finished_identity_only") is not True):
             continue
         row["feature_scope"] = "historical_label_only" if source_config.get("historical_only") else "outcome_label_only"
         season_value = record.get(source_config.get("season_field", "")) or source_config.get("season_code")

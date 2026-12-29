@@ -289,10 +289,15 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                     values = observation.get("data_values") or {}
                     source_score = _score_pair(values.get("result_label")) if isinstance(values, dict) else None
                     if source_score is not None:
-                        independent[source] = source_score
+                        source_identity = str(
+                            observation.get("domain") or observation.get("provider") or source
+                        ).casefold()
+                        independent[source_identity] = (source, source_score)
+                independent_scores = [item[1] for item in independent.values()]
                 source_scores_agree = bool(
-                    independent and len(set(independent.values())) == 1
-                    and next(iter(independent.values())) == score
+                    len(independent_scores) >= 2
+                    and len(set(independent_scores)) == 1
+                    and independent_scores[0] == score
                 )
                 if not (corroborated_existing or (len(independent) >= 2 and source_scores_agree)):
                     skipped_identity += 1
@@ -343,7 +348,7 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                         HistoricalMatchRecord.league_key == key,
                         HistoricalMatchRecord.provider_match_id == provider_id,
                     ))
-                source_names = sorted(independent)
+                source_names = sorted({item[0] for item in independent.values()})
                 lineup_time = _aware(payload.get("lineup_published_at"))
                 verified_lineup = (
                     payload.get("lineup_confirmed") is True
