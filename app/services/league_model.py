@@ -1338,6 +1338,10 @@ def predict_from_league_model(
 
     return {
         "status": "completed" if draw_validation["status"] == "passed" else "partial",
+        "league_key": key,
+        "model_version": artifact_row.model_version,
+        "training_sample_count": artifact_row.sample_count,
+        "prediction_scope": "league_isolated_current_model_1x2_with_research_only_modules_as_available",
         "recommendation_eligible": draw_validation["status"] == "passed",
         "draw_validation": draw_validation,
         "one_x_two_prediction": one_x_two_prediction,
