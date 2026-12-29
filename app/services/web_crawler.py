@@ -55,7 +55,7 @@ LEAGUE_TIMEZONES = {
     "A_LEAGUE_MEN": "Australia/Sydney",
 }
 FOOTBALL_DATA_CODES = {
-    "EPL": "E0", "EFL_CHAMPIONSHIP": "E1", "LALIGA": "SP",
+    "EPL": "E0", "EFL_CHAMPIONSHIP": "E1", "LALIGA": "SP1",
     "SERIE_A": "I1", "BUNDESLIGA": "D1", "LIGUE_1": "F1",
     "PRIMEIRA_LIGA": "P1",
 }
