@@ -101,7 +101,9 @@ def test_league_model_trains_and_returns_probabilities_from_verified_history():
     assert walk_forward["improved_folds"] <= 4
     assert status["quality_status"] == walk_forward["quality_status"]
     prediction = predict_from_league_model(db, "EPL", "team-1", "team-2")
-    assert prediction["status"] == "partial"
+    assert prediction["status"] == "completed"
+    assert prediction["probabilities"] is not None
+    assert prediction["recommendation_eligible"] is False
     assert prediction["model_quality"] == status["quality_status"]
     assert prediction["recommendation_eligible"] is False
     assert prediction["market_module_status"]["one_x_two"] == "blocked_draw_validation"
@@ -273,7 +275,9 @@ def test_half_time_full_time_model_trains_only_when_verified_period_scores_exist
     status = get_league_model_status(db, "EPL")
     assert status["modules"]["half_time_full_time"] == "trained"
     prediction = predict_from_league_model(db, "EPL", "team-1", "team-2")
-    assert prediction["status"] == "partial"
+    assert prediction["status"] == "completed"
+    assert prediction["probabilities"] is not None
+    assert prediction["recommendation_eligible"] is False
     assert prediction["draw_validation"]["status"] == "blocked"
     assert prediction["recommendation_eligible"] is False
     assert prediction["one_x_two_prediction"]["status"] == "research_only"
