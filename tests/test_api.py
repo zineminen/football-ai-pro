@@ -403,3 +403,13 @@ def test_only_public_efl_history_import_router_is_mounted(monkeypatch):
         getattr(route, "path", "").startswith("/v1/history/import/")
         for route in app.routes
     )
+
+
+def test_background_crawler_does_not_overlap_scheduled_epl_and_championship_workflow():
+    import app.main as main
+
+    assert set(main.COLLECTION_LEAGUES) == {
+        "LALIGA", "SERIE_A", "BUNDESLIGA", "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN"
+    }
+    assert "EPL" not in main.COLLECTION_LEAGUES
+    assert "EFL_CHAMPIONSHIP" not in main.COLLECTION_LEAGUES
