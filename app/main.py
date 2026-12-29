@@ -371,24 +371,18 @@ def database_status(db: Session = Depends(get_db)):
 
 @app.get("/v1/system/status")
 def system_status(db: Session = Depends(get_db)):
-    sr = SportradarClient().status()
-    af = ApiFootballClient().status()
-    model_states = {key: get_league_model_status(db, key) for key in LEAGUES}
+    model_states = {key: get_league_model_status(db, key) for key in COLLECTION_LEAGUES}
     ready_model_count = sum(1 for item in model_states.values() if item.get("model_ready"))
     return {
         "version": "3.10.0",
         "environment": settings.app_env,
         "database_configured": bool(settings.database_url),
-        "providers": {
-            "sportradar": {"configured": sr.configured, "note": sr.note},
-            "api_football": {"configured": af.configured, "note": af.note},
+        "data_collection": {
+            "mode": "public_multi_source_crawler",
+            "excluded_providers": ["Sportradar", "API-Football"],
+            "training_import_is_separate_from_crawler_quarantine": True,
         },
-        "sportradar_connection_test": {
-            "endpoint": "/v1/providers/sportradar/test-connection",
-            "state": "not_tested",
-            "note": "A one-request live catalog check is available; it does not validate every league feed.",
-        },
-        "prediction_engine": {"ready": ready_model_count > 0, "ready_leagues": ready_model_count, "multi_market_ready_leagues": sum(1 for item in model_states.values() if item.get("multi_market_ready")), "total_leagues": len(LEAGUES), "note": "Score and totals modules require the latest league-specific multi-market training artifact; half-time/full-time, corners and set pieces remain unavailable until verified training data exists."},
+        "prediction_engine": {"ready": ready_model_count > 0, "ready_leagues": ready_model_count, "multi_market_ready_leagues": sum(1 for item in model_states.values() if item.get("multi_market_ready")), "total_leagues": len(COLLECTION_LEAGUES), "note": "Score and totals modules require the latest league-specific multi-market training artifact; half-time/full-time, corners and set pieces remain unavailable until verified training data exists."},
         "prediction_allowed": None,
         "prediction_permission": {
             "scope": "per_match",
