@@ -8,7 +8,7 @@ history inputs, never as same-match pre-match features.
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -97,15 +97,18 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
     promoted = skipped_quality = skipped_identity = 0
     now = datetime.now(timezone.utc)
     with SessionLocal() as db:
-        prior_history = db.scalars(
-            select(HistoricalMatchRecord).where(HistoricalMatchRecord.league_key == key)
+        prior_history = db.execute(
+            select(
+                HistoricalMatchRecord.home_team_id, HistoricalMatchRecord.home_team,
+                HistoricalMatchRecord.away_team_id, HistoricalMatchRecord.away_team,
+            ).where(HistoricalMatchRecord.league_key == key)
         ).all()
         team_ids = {}
-        for history_row in prior_history:
-            if history_row.home_team and history_row.home_team_id:
-                team_ids.setdefault(_identity_team(history_row.home_team, key), history_row.home_team_id)
-            if history_row.away_team and history_row.away_team_id:
-                team_ids.setdefault(_identity_team(history_row.away_team, key), history_row.away_team_id)
+        for home_team_id, home_team, away_team_id, away_team in prior_history:
+            if home_team and home_team_id:
+                team_ids.setdefault(_identity_team(home_team, key), home_team_id)
+            if away_team and away_team_id:
+                team_ids.setdefault(_identity_team(away_team, key), away_team_id)
         rows = db.scalars(
             select(CrawlerRecord).where(
                 CrawlerRecord.league_key == key,
@@ -169,8 +172,8 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                 HistoricalMatchRecord.league_key == key,
                 HistoricalMatchRecord.home_team_id == home_id,
                 HistoricalMatchRecord.away_team_id == away_id,
-                HistoricalMatchRecord.kickoff_utc >= kickoff.replace(tzinfo=None) - __import__("datetime").timedelta(minutes=5),
-                HistoricalMatchRecord.kickoff_utc <= kickoff.replace(tzinfo=None) + __import__("datetime").timedelta(minutes=5),
+                HistoricalMatchRecord.kickoff_utc >= kickoff - timedelta(minutes=5),
+                HistoricalMatchRecord.kickoff_utc <= kickoff + timedelta(minutes=5),
             ).order_by(HistoricalMatchRecord.id.asc()))
             if existing is None:
                 existing = db.scalar(select(HistoricalMatchRecord).where(
