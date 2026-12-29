@@ -73,7 +73,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             "refresh_interval_minutes": 15,
             "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/results_2627.csv",
             "format": "csv",
-            "timezone": tz,
+            "timezone": "Etc/GMT-1",
             "competition_scope": "adult_men_first_team",
         }]
         # Supplement the same match identity with goal events and player box scores.
