@@ -212,6 +212,19 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                     HistoricalMatchRecord.provider_match_id == provider_id,
                 ))
             source_names = sorted(independent)
+            lineup_time = _aware(payload.get("lineup_published_at"))
+            verified_lineup = (
+                payload.get("lineup_confirmed") is True
+                and lineup_time is not None
+                and lineup_time < kickoff
+            )
+            pre_match_lineup = {
+                field: payload.get(field) for field in (
+                    "lineup_confirmed", "lineup_published_at", "formation",
+                    "starting_xi", "substitutes", "absent_players",
+                    "injury_suspension_list", "expected_starting_xi",
+                ) if _present(payload.get(field))
+            } if verified_lineup else {}
             raw = {
                 "canonical_match_key": canonical,
                 "crawler_record_id": crawler.id,
@@ -226,13 +239,7 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                     quote for quote in (payload.get("_odds_quotes") or [])
                     if isinstance(quote, dict) and _verified_odds_family({"_odds_quotes": [quote]}, kickoff)
                 ],
-                "pre_match_lineup": {
-                    field: payload.get(field) for field in (
-                        "lineup_confirmed", "lineup_published_at", "formation",
-                        "starting_xi", "substitutes", "absent_players",
-                        "injury_suspension_list", "expected_starting_xi",
-                    ) if _present(payload.get(field))
-                },
+                "pre_match_lineup": pre_match_lineup,
                 "feature_quality": feature_families,
                 "feature_timing_policy": "postmatch_stats_are_lagged_until_a_later_fixture; never same_match_pre_match_inputs",
             }
