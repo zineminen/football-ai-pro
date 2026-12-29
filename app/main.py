@@ -70,8 +70,9 @@ COLLECTION_INTERVAL_SECONDS = 300
 
 
 async def _registered_collection_loop():
-    # Keep Render startup and health checks responsive before the first collection cycle.
-    await asyncio.sleep(30)
+    # Let the serialized EPL/Championship GitHub collection finish before
+    # the six remaining league collectors begin, avoiding overlapping load.
+    await asyncio.sleep(600)
     logger.info("public crawler background loop started")
     while True:
         if not settings.fap_collection_token:
