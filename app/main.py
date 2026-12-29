@@ -465,7 +465,7 @@ async def test_sportradar_connection():
 
 @app.get("/v1/providers/sportradar/coverage-check")
 async def sportradar_coverage_check():
-    """One-request catalog lookup for the seven requested adult competitions."""
+    """One-request catalog lookup for the configured target adult men's competitions."""
     global _last_sportradar_coverage_at
     if not settings.sportradar_api_key:
         raise HTTPException(status_code=503, detail={
@@ -500,7 +500,7 @@ async def sportradar_coverage_check():
 
 @app.get("/v1/providers/sportradar/seasons-check")
 async def sportradar_seasons_check():
-    """Check season-feed access for the seven catalog-confirmed adult men's competitions."""
+    """Check season-feed access for the configured target adult men's competitions."""
     global _last_sportradar_seasons_at
     if not settings.sportradar_api_key:
         raise HTTPException(status_code=503, detail={
@@ -527,7 +527,6 @@ async def sportradar_seasons_check():
         "LIGUE_1": {"name": "Ligue 1", "competition_id": "sr:competition:34"},
         "J_LEAGUE": {"name": "J1 League", "competition_id": "sr:competition:196"},
         "A_LEAGUE_MEN": {"name": "A-League", "competition_id": "sr:competition:136"},
-        "EFL_CHAMPIONSHIP": {"name": "EFL Championship", "competition_id": "sr:competition:18"},
         "EFL_CHAMPIONSHIP": {"name": "EFL Championship", "competition_id": "sr:competition:18"},
     }
 
