@@ -9,6 +9,8 @@ from app.services.historical_dataset import validate_historical_batch
 from app.services.historical_repository import deduplicate_historical_match_records, persist_historical_import
 
 router = APIRouter()
+PERSIST_CHUNK_SIZE = 50
+
 
 def is_allowed_efl_source_urls(urls: dict) -> bool:
     primary = str(urls.get("primary") or "")
@@ -29,7 +31,6 @@ def is_allowed_efl_source_urls(urls: dict) -> bool:
     )
 
 
-
 @router.get("/v1/history/public-import/efl-championship/health")
 def public_efl_history_health():
     return {
@@ -40,6 +41,7 @@ def public_efl_history_health():
         "identity_merge_version": "canonical-match-upsert-1",
         "accepted_secondary_sources": ["openfootball", "matchdaynightly"],
     }
+
 
 @router.post("/v1/history/dedupe")
 def deduplicate_history_records(
@@ -83,16 +85,38 @@ def import_public_efl_history(
             or not is_allowed_efl_source_urls(urls)
         ):
             raise HTTPException(status_code=400, detail={"status": "source_or_cross_check_gate_failed"})
+
+    # Validate the submitted batch once (preserving batch-wide duplicate/conflict
+    # detection), then persist in small independent transactions. This prevents
+    # the free 512 MiB API instance from materializing hundreds of ORM rows and
+    # their JSON evidence snapshots in one transaction.
     outcomes = validate_historical_batch(records)
     counts = Counter(item["status"] for item in outcomes)
-    with SessionLocal() as db:
-        persisted = persist_historical_import(db, outcomes)
+    persistence = {
+        "inserted": 0,
+        "already_present": 0,
+        "deduplication": {
+            "duplicate_groups_merged": 0,
+            "duplicate_rows_removed": 0,
+            "conflict_groups_quarantined": 0,
+        },
+    }
+    for start in range(0, len(outcomes), PERSIST_CHUNK_SIZE):
+        chunk = outcomes[start:start + PERSIST_CHUNK_SIZE]
+        with SessionLocal() as db:
+            persisted = persist_historical_import(db, chunk)
+        persistence["inserted"] += int(persisted.get("inserted", 0) or 0)
+        persistence["already_present"] += int(persisted.get("already_present", 0) or 0)
+        dedupe = persisted.get("deduplication") or {}
+        for key in persistence["deduplication"]:
+            persistence["deduplication"][key] += int(dedupe.get(key, 0) or 0)
+
     return {
         "status": "imported",
         "league_key": "EFL_CHAMPIONSHIP",
         "dataset_key": "efl_championship",
         "accepted": counts.get("accepted", 0),
         "quarantined": counts.get("quarantined", 0),
-        "persistence": persisted,
+        "persistence": persistence,
         "reasons": dict(Counter(reason for item in outcomes for reason in item.get("reasons", []))),
     }
