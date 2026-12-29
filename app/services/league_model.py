@@ -120,10 +120,19 @@ def _training_data_quality(record: Any) -> tuple[bool, int]:
             odds_complete = True
             break
     lineup = raw.get("pre_match_lineup")
+    lineup_time = None
+    if isinstance(lineup, dict):
+        try:
+            lineup_time = datetime.fromisoformat(
+                str(lineup.get("lineup_published_at")).replace("Z", "+00:00")
+            )
+        except (TypeError, ValueError):
+            pass
     lineup_complete = bool(
         isinstance(lineup, dict) and lineup.get("lineup_confirmed") is True
         and isinstance(lineup.get("starting_xi"), (dict, list))
-        and _quality_snapshot(raw, "pre_match_player_form", kickoff) is not None
+        and lineup_time is not None and lineup_time.tzinfo is not None
+        and kickoff is not None and lineup_time < kickoff
     )
     secondary = any((player_form_complete, player_stats_complete, xg_complete, odds_complete, lineup_complete))
     score = sum((technical_complete, player_form_complete, player_stats_complete, xg_complete, odds_complete, lineup_complete))
