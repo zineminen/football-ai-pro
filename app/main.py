@@ -133,42 +133,48 @@ PREDICTION_PAGE = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Football AI Pro 3.10</title>
 <style>
-body{margin:0;padding:24px;max-width:900px;margin-inline:auto;background:#0b1220;color:#e8eef9;font-family:system-ui}
-.card{background:#131e31;border:1px solid #2a3a55;border-radius:14px;padding:18px;margin:14px 0}
-label{display:block;margin:12px 0 6px}input,select,button{box-sizing:border-box;width:100%;padding:12px;border-radius:9px;border:1px solid #435675;background:#0c1729;color:#eef4ff;font:inherit}
-button{background:#2563eb;border:0;font-weight:700;margin-top:16px}.status{padding:10px;background:#0c1729;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:600px){.grid{grid-template-columns:1fr}}.report h3{margin:4px 0 12px;color:#86efac}.report h4{margin:18px 0 8px}.report-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.metric{background:#0c1729;border:1px solid #344762;border-radius:9px;padding:10px}.metric b,.metric strong{display:block}.metric strong{font-size:20px;margin-top:5px}.notice{color:#fbbf24}.report pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}@media(max-width:600px){.report-grid{grid-template-columns:1fr 1fr}}
-small{color:#aebbd0}
-body{max-width:1040px;padding:clamp(14px,3vw,30px);background:radial-gradient(ellipse at 12% 0%,#142743 0%,#0b1220 45%);letter-spacing:.01em}
-h1{font-size:clamp(25px,5vw,36px);letter-spacing:-.04em;margin:8px 0}
-.card{background:linear-gradient(145deg,rgba(22,35,56,.96),rgba(15,25,42,.98));border:1px solid rgba(120,153,194,.2);border-radius:18px;padding:clamp(16px,3vw,24px);box-shadow:0 14px 34px rgba(0,0,0,.18)}
-input,select{background:#0b1728;border-color:#334963;min-height:46px}
-button{min-height:46px;border-radius:11px;cursor:pointer;transition:transform .15s ease,filter .15s ease}
-button:active{transform:scale(.985)}button:disabled{opacity:.55;cursor:wait}
-.odds-converter{border-color:rgba(90,155,255,.38);background:linear-gradient(145deg,#16263d,#111d30)}
-.section-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
-.eyebrow{font-size:10px;letter-spacing:.16em;color:#82b7ff;font-weight:800}
-.section-head h2{margin:5px 0}.muted,.fine-print{color:#9eafc5;font-size:13px;line-height:1.6}
-.live-dot{font-size:11px;border:1px solid #3c886f;color:#81e3b6;border-radius:99px;padding:5px 9px;white-space:nowrap}
-.market-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:18px}
-.market-panel{background:rgba(5,14,26,.42);border:1px solid #30445f;border-radius:13px;padding:13px;min-width:0}
-.market-panel label{font-size:13px;font-weight:700;margin:3px 0 8px}
-.market-panel small{display:block;font-size:11px;line-height:1.5;margin:7px 0 12px;color:#92a5bf}
-.triple-input{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}.triple-input input{min-width:0;padding:8px;font-size:13px}
-.market-actions{display:grid;grid-template-columns:1fr 120px;gap:10px;margin-top:14px}
-.market-actions .secondary{background:#26374e;border:1px solid #435a78}
-.market-result{margin-top:14px;background:#0a1627;border:1px solid #2b405d;border-radius:13px;padding:14px;min-height:56px}
-.empty-state{color:#8fa2bb;font-size:13px}
-.market-summary{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
-.market-chip{border:1px solid #39516f;border-radius:10px;padding:9px 12px;background:#13243a;flex:1;min-width:110px}
-.market-chip b,.market-chip strong{display:block}.market-chip strong{font-size:21px;margin-top:4px}
-.alert-a{color:#ffc66e}.alert-s{color:#ff7777}.alert-ok{color:#8de2b3}
-.market-table{width:100%;border-collapse:collapse;font-size:13px}.market-table td{padding:9px 6px;border-top:1px solid #293d57}.market-table td:last-child{text-align:right;font-variant-numeric:tabular-nums}
-.fine-print{font-size:11px;margin:12px 0 0}
-@media(max-width:700px){.market-grid{grid-template-columns:1fr}.section-head{align-items:center}.market-actions{grid-template-columns:1fr 100px}}
-
+:root{color-scheme:light;--ink:#1d2944;--muted:#77849b;--line:#e5eaf4;--violet:#6756e8;--cyan:#29b9d1;--mint:#1aa77a;--shadow:0 16px 42px rgba(40,55,95,.08)}
+*{box-sizing:border-box}html{scroll-behavior:smooth;background:#f4f7fc}
+body{margin:0 auto;padding:clamp(14px,3vw,40px);max-width:1160px;background:radial-gradient(ellipse at 8% 0%,rgba(103,86,232,.13),transparent 34%),radial-gradient(ellipse at 96% 12%,rgba(41,185,209,.12),transparent 30%),#f4f7fc;color:var(--ink);font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;line-height:1.55}
+.hero{position:relative;overflow:hidden;padding:clamp(24px,4vw,42px);margin:0 0 24px;border-radius:27px;color:#fff;background:linear-gradient(118deg,#5142d5,#7056e9 48%,#279fce);box-shadow:0 20px 45px rgba(81,67,216,.2)}
+.hero:after{content:"";position:absolute;width:290px;height:290px;border:1px solid #ffffff30;border-radius:50%;right:-65px;top:-135px;box-shadow:0 0 0 28px #ffffff0d,0 0 0 58px #ffffff09}
+.hero-brand{position:relative;z-index:1;display:flex;align-items:center;gap:13px}.hero-mark{display:grid;place-items:center;width:46px;height:46px;border-radius:15px;background:#ffffff24;border:1px solid #ffffff40;font-size:23px}
+.hero h1{font-size:clamp(27px,5vw,40px);line-height:1.08;letter-spacing:-.045em;margin:0;font-weight:850}.hero p{position:relative;z-index:1;margin:16px 0 0;color:#ffffffdc;font-size:14px}
+.hero-tag{display:inline-flex;align-items:center;gap:7px;margin-top:18px;padding:7px 11px;border:1px solid #ffffff48;border-radius:999px;background:#ffffff20;font-size:11px;font-weight:800;letter-spacing:.06em}.hero-tag:before{content:"";width:7px;height:7px;border-radius:50%;background:#8ff4d0;box-shadow:0 0 0 4px #8ff4d025}
+.card{position:relative;margin:18px 0;padding:clamp(18px,3vw,27px);border:1px solid var(--line);border-radius:21px;background:#ffffffed;box-shadow:var(--shadow);transition:box-shadow .2s,border-color .2s}.card:hover{box-shadow:0 22px 52px #27375f1c;border-color:#d9e0f1}
+.card h2{margin:0 0 8px;font-size:clamp(18px,2.5vw,22px);font-weight:800;letter-spacing:-.025em;color:#202c49}.card h2:before{content:"";display:inline-block;width:7px;height:19px;margin:0 10px -3px 0;border-radius:8px;background:linear-gradient(180deg,var(--violet),var(--cyan))}
+.card p{color:var(--muted)}small,.muted,.fine-print{color:var(--muted);font-size:12px;line-height:1.65}
+label{display:block;margin:14px 0 7px;color:#43516c;font-size:13px;font-weight:750}
+input,select{width:100%;min-height:47px;padding:11px 13px;border:1px solid #dce3f0;border-radius:12px;background:#fbfcff;color:#26334e;font:inherit;outline:none;transition:border-color .18s,box-shadow .18s}
+input:focus,select:focus{border-color:#8a7df2;box-shadow:0 0 0 4px #6857ed1f}
+button{width:100%;min-height:47px;margin-top:14px;padding:11px 16px;border:0;border-radius:12px;background:linear-gradient(105deg,#6252e8,#398fe8);color:white;font:inherit;font-weight:800;cursor:pointer;box-shadow:0 8px 18px #5b5be12e;transition:transform .16s,filter .16s}
+button:hover{filter:brightness(1.04);box-shadow:0 11px 22px #5b5be13b;transform:translateY(-1px)}button:active{transform:scale(.99)}button:disabled{opacity:.55;cursor:wait;transform:none}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.grid button{margin-top:12px}
+#readyRefresh,.market-actions .secondary{background:#eef1ff;color:#5549c8;border:1px solid #dcdfff;box-shadow:none}
+.status{padding:14px 16px;border:1px solid #e4eaf5;border-radius:14px;background:#f7f9fe;color:#3d4a65;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.65}
+#readyResult,#enrichmentResult,#result{margin-top:13px}
+.odds-converter{border:1px solid #dce7ff;background:linear-gradient(145deg,#fff,#f7f9ff)}.odds-converter h2:before{background:linear-gradient(180deg,#ec67a1,#8a65f2)}
+.section-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px}.eyebrow{font-size:10px;letter-spacing:.16em;color:#7164e8;font-weight:900}.section-head h2{margin:5px 0}
+.live-dot{font-size:11px;font-weight:750;border:1px solid #bcebdc;color:#168c69;border-radius:99px;padding:6px 10px;background:#edfbf6;white-space:nowrap}
+.market-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:18px}.market-panel{background:#f7f9ff;border:1px solid #e3e9f5;border-radius:15px;padding:14px;min-width:0}
+.market-panel label{font-size:12px;color:#43516c;margin:3px 0 8px}.market-panel small{display:block;font-size:11px;line-height:1.55;margin:7px 0 12px}
+.triple-input{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.triple-input input{min-width:0;padding:8px;font-size:12px}
+.market-actions{display:grid;grid-template-columns:minmax(0,1fr) 180px;gap:10px;margin-top:12px;align-items:center}.market-actions .fine-print{margin:0}
+.market-result{margin-top:14px;background:#f7f9ff;border:1px solid #e3e9f5;border-radius:15px;padding:15px;min-height:56px}.empty-state{color:#8793a9;font-size:13px}
+.market-summary{display:flex;flex-wrap:wrap;gap:9px;margin-bottom:12px}.market-chip{border:1px solid #e2e8f5;border-radius:12px;padding:10px 13px;background:white;flex:1;min-width:110px}
+.market-chip b,.market-chip strong{display:block}.market-chip b{font-size:11px;color:#77839a}.market-chip strong{font-size:19px;margin-top:4px;color:#25324e}
+.alert-a{color:#d18b19!important}.alert-s{color:#d94d71!important}.alert-ok{color:#15966e!important}
+.market-table{width:100%;border-collapse:collapse;font-size:12px;color:#4c5972}.market-table td{padding:10px 7px;border-top:1px solid #e8edf6}.market-table td:last-child{text-align:right;font-variant-numeric:tabular-nums;font-weight:700;color:#26334e}
+.fine-print{font-size:11px;margin:12px 0 0}.report h3{margin:4px 0 12px;color:#15966e}.report h4{margin:22px 0 10px;color:#33415e;font-size:15px}
+.report-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}.metric{background:linear-gradient(145deg,#f8faff,#f2f5ff);border:1px solid #e3e9f5;border-radius:13px;padding:12px;min-width:0}
+.metric b,.metric strong{display:block}.metric b{font-size:12px;color:#697792}.metric strong{font-size:clamp(17px,2.5vw,21px);margin-top:5px;color:#26345a;font-variant-numeric:tabular-nums}
+.notice{color:#c17b15}.report pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;color:#56627a;background:#f3f6fc;padding:12px;border-radius:10px}
+details{margin-top:12px;color:#52617d;font-size:12px}summary{cursor:pointer;font-weight:750;padding:5px 0}
+@media(max-width:760px){.market-grid{grid-template-columns:1fr}.section-head{align-items:center}.market-actions{grid-template-columns:1fr}.report-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){body{padding:14px}.hero{border-radius:21px;padding:24px 20px}.card{border-radius:18px;padding:17px}.grid{grid-template-columns:1fr;gap:2px}.market-actions{grid-template-columns:1fr}.report-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.market-table{font-size:11px}.market-table td{padding:8px 4px}}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{scroll-behavior:auto!important;transition:none!important}}
 </style></head><body>
-<h1>Football AI Pro 3.10</h1><p>八个独立成年男子职业联赛 · 联赛数据与模型严格隔离</p>
+<header class="hero"><div class="hero-brand"><div class="hero-mark">⚽</div><h1>Football AI Pro <span style="font-weight:500;opacity:.78">3.10</span></h1></div><p>独立联赛模型 · 实时数据核验 · 赛前预测与盘口对照</p><span class="hero-tag">8 LEAGUES · ISOLATED MODELS</span></header>
 <section class="card"><h2>系统状态</h2><div id="status" class="status">新版页面已加载，正在连接后端…</div><small>公开网站由爬虫采集；Sportradar 仅通过已配置授权 API 读取赛季目录与官方赛程，不抓取其网站；API-Football 不在本轮映射范围内。</small></section>
 <section class="card"><h2>直接运行已核验比赛</h2>
 <p><small>自动列出官方赛程已核验且赛前快照较新的比赛。列表通过仅代表基础数据门槛；运行时仍会检查联赛模型质量，未通过的比赛会被阻止，不会输出虚假概率。</small></p>
