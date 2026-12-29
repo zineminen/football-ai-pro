@@ -86,7 +86,40 @@ class CrawlerSourceState(Base):
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
-def _source_refresh_due(db, league_key: str, source: dict[str, Any], now: datetime) -> tuple[bool, str]:
+def _source_gap_flags(db, league_key: str, sources: list[dict[str, Any]]) -> dict[str, bool]:
+    """Scan once per league instead of deserializing every payload per source."""
+    flags = {str(source.get("name")): False for source in sources}
+    statement = select(CrawlerRecord.payload).where(
+        CrawlerRecord.league_key == league_key,
+        CrawlerRecord.canonical_match_key.is_not(None),
+        CrawlerRecord.status == "quarantined",
+    ).execution_options(stream_results=True, yield_per=8)
+    result = db.execute(statement)
+    try:
+        for row in result:
+            payload = row[0] or {}
+            if payload.get("historical_only") is True:
+                continue
+            match_status = str(payload.get("match_status", "")).lower()
+            for source in sources:
+                name = str(source.get("name"))
+                if flags.get(name):
+                    continue
+                if source.get("pre_match_only") and match_status in {"finished", "closed", "ended"}:
+                    continue
+                required = source.get("required_fields") or []
+                if (required and any(payload.get(field) in (None, "", [], {}) for field in required)) or source_category_gaps(payload, source):
+                    flags[name] = True
+    finally:
+        result.close()
+    gc.collect()
+    return flags
+
+
+def _source_refresh_due(
+    db, league_key: str, source: dict[str, Any], now: datetime,
+    has_gaps: bool | None = None,
+) -> tuple[bool, str]:
     interval = max(0, int(source.get("refresh_interval_minutes", 60)))
     state = db.scalar(select(CrawlerSourceState).where(
         CrawlerSourceState.league_key == league_key,
@@ -98,26 +131,8 @@ def _source_refresh_due(db, league_key: str, source: dict[str, Any], now: dateti
     if last.tzinfo is None:
         last = last.replace(tzinfo=timezone.utc)
     elapsed_minutes = (now - last.astimezone(timezone.utc)).total_seconds() / 60
-    # Source refresh checks only need a few scalar fields from each JSON row.
-    # Stream them rather than materializing every full payload (which also
-    # contains duplicated audit blocks and source observations) for every feed.
-    payloads = db.scalars(
-        select(CrawlerRecord.payload).where(
-            CrawlerRecord.league_key == league_key,
-            CrawlerRecord.canonical_match_key.is_not(None),
-            CrawlerRecord.status == "quarantined",
-        ).execution_options(stream_results=True, yield_per=128)
-    )
-    has_gaps = False
-    required = source.get("required_fields") or []
-    for payload in payloads:
-        if payload.get("historical_only") is True:
-            continue
-        if source.get("pre_match_only") and str(payload.get("match_status", "")).lower() in {"finished", "closed", "ended"}:
-            continue
-        if (required and any(payload.get(field) in (None, "", [], {}) for field in required)) or source_category_gaps(payload, source):
-            has_gaps = True
-            break
+    if has_gaps is None:
+        has_gaps = _source_gap_flags(db, league_key, [source]).get(source["name"], False)
     if has_gaps:
         missing_retry = max(interval, int(source.get("missing_retry_interval_minutes", interval)))
         if elapsed_minutes >= missing_retry:
@@ -126,8 +141,6 @@ def _source_refresh_due(db, league_key: str, source: dict[str, Any], now: dateti
     if elapsed_minutes >= interval:
         return True, "refresh_interval_elapsed"
     return False, "fresh_and_complete"
-
-
 
 
 
@@ -1770,6 +1783,13 @@ async def _collect_registered_sources_unlocked(
 
     source_results = []
     total_seen = total_stored = 0
+    logger.info("crawler source-gap scan start league=%s batch=8", key)
+    with SessionLocal() as db:
+        source_gap_flags = _source_gap_flags(db, key, sources)
+    logger.info(
+        "crawler source-gap scan complete league=%s incomplete_sources=%s",
+        key, sum(1 for value in source_gap_flags.values() if value),
+    )
     async with httpx.AsyncClient(timeout=25, follow_redirects=False,
                                  headers={"User-Agent": "FootballAIPro-DataCollector/2.0"}) as client:
         for source_index, source in enumerate(sources):
@@ -1793,7 +1813,10 @@ async def _collect_registered_sources_unlocked(
                       "rows_seen": 0, "stored": 0}
             try:
                 with SessionLocal() as db:
-                    due, due_reason = _source_refresh_due(db, key, source, now_utc)
+                    due, due_reason = _source_refresh_due(
+                        db, key, source, now_utc,
+                        has_gaps=source_gap_flags.get(name, False),
+                    )
             except Exception as exc:
                 result.update({
                     "status": "source_state_check_failed",
