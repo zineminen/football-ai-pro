@@ -767,10 +767,30 @@ def test_openfootball_identity_date_is_quarantined_without_inventing_kickoff():
     assert "missing_match_date" not in reasons
 
 
-def test_fixture_promotion_accepts_independent_date_only_corroboration_but_not_duplicate_or_conflicting_sources():
+def test_fixture_promotion_requires_two_agreeing_kickoff_sources_and_rejects_conflicts():
     from app.services.web_crawler import _fixture_identity_evidence
 
     kickoff = "2026-12-29T19:00:00+00:00"
+    base_observations = [
+        {
+            "source": "open-matchday",
+            "field_values": {
+                "home_team": "Wrexham", "away_team": "Blackburn Rovers",
+                "match_date": "2026-12-29", "kickoff_utc": kickoff,
+                "match_status": "scheduled", "is_adult_competition": True,
+            },
+        },
+        {
+            "source": "openfootball",
+            "field_values": {
+                "home_team": "Wrexham AFC", "away_team": "Blackburn Rovers FC",
+                "match_date": "2026-12-29", "match_status": "scheduled",
+                "is_adult_competition": True, "identity_only_date": True,
+                "source_time_raw": "18:00",
+                "source_timezone_status": "unknown_not_used_for_kickoff",
+            },
+        },
+    ]
     payload = {
         "home_team": "Wrexham",
         "away_team": "Blackburn Rovers",
@@ -778,47 +798,45 @@ def test_fixture_promotion_accepts_independent_date_only_corroboration_but_not_d
         "kickoff_utc": kickoff,
         "match_status": "scheduled",
         "is_adult_competition": True,
-        "_source_observations": [
-            {
-                "source": "open-matchday",
-                "field_values": {
-                    "home_team": "Wrexham", "away_team": "Blackburn Rovers",
-                    "match_date": "2026-12-29", "kickoff_utc": kickoff,
-                    "match_status": "scheduled", "is_adult_competition": True,
-                },
-            },
-            {
-                "source": "openfootball",
-                "field_values": {
-                    "home_team": "Wrexham AFC", "away_team": "Blackburn Rovers FC",
-                    "match_date": "2026-12-29", "match_status": "scheduled",
-                    "is_adult_competition": True, "identity_only_date": True,
-                    "source_time_raw": "18:00",
-                    "source_timezone_status": "unknown_not_used_for_kickoff",
-                },
-            },
-        ],
+        "_source_observations": base_observations,
     }
-    evidence = _fixture_identity_evidence(
+    # A date-only corroborator does not make a single-source kickoff safe.
+    assert _fixture_identity_evidence(
         "EPL", payload, "open-matchday", "EPL:2026-12-29:wrexham:blackburnrovers"
+    ) is None
+
+    confirmed = dict(payload)
+    confirmed["_source_observations"] = [
+        *base_observations,
+        {
+            "source": "ESPN",
+            "field_values": {
+                "home_team": "Wrexham", "away_team": "Blackburn Rovers",
+                "match_date": "2026-12-29", "kickoff_utc": kickoff,
+                "match_status": "scheduled", "is_adult_competition": True,
+            },
+        },
+    ]
+    evidence = _fixture_identity_evidence(
+        "EPL", confirmed, "open-matchday", "EPL:2026-12-29:wrexham:blackburnrovers"
     )
     assert evidence is not None
-    assert evidence["identity_sources"] == {"open-matchday", "openfootball"}
-    assert evidence["kickoff_sources"] == {"open-matchday"}
-    assert evidence["kickoff_verification"] == "single_source_with_independent_date_corroboration"
+    assert evidence["identity_sources"] == {"open-matchday", "openfootball", "ESPN"}
+    assert evidence["kickoff_sources"] == {"open-matchday", "ESPN"}
+    assert evidence["kickoff_verification"] == "multi_source"
 
     duplicate_only = dict(payload)
     duplicate_only["_source_observations"] = [
-        payload["_source_observations"][0],
-        {**payload["_source_observations"][0], "source_record_id": "duplicate-feed"},
+        base_observations[0],
+        {**base_observations[0], "source_record_id": "duplicate-feed"},
     ]
     assert _fixture_identity_evidence(
         "EPL", duplicate_only, "open-matchday", "EPL:2026-12-29:wrexham:blackburnrovers"
     ) is None
 
-    conflicting = dict(payload)
+    conflicting = dict(confirmed)
     conflicting["_source_observations"] = [
-        *payload["_source_observations"],
+        *base_observations,
         {
             "source": "ESPN",
             "field_values": {
@@ -851,3 +869,13 @@ def test_fixture_identity_sources_are_collected_before_large_optional_feeds():
     assert [item["name"] for item in ordered[4:]] == [
         "open-matchday-odds-markets", "Understat shot locations",
     ]
+
+
+def test_open_matchday_fixture_feed_refreshes_frequently_for_kickoff_cross_checks():
+    from app.services.source_adapters import load_source_registry
+
+    registry = load_source_registry()
+    for league in ("EPL", "EFL_CHAMPIONSHIP"):
+        fixture_source = next(item for item in registry[league] if item["name"] == "open-matchday")
+        assert fixture_source["refresh_interval_minutes"] <= 5
+        assert fixture_source["timezone"]
