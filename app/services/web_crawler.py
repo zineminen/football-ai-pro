@@ -251,8 +251,8 @@ def _fixture_identity_evidence(
     """
     parts = canonical.split(":", 2)
     target_date = _date_key(payload.get("match_date") or (parts[1] if len(parts) > 1 else None))
-    home = _identity_team(payload.get("home_team"))
-    away = _identity_team(payload.get("away_team"))
+    home = _identity_team(payload.get("home_team"), league_key)
+    away = _identity_team(payload.get("away_team"), league_key)
     if not target_date or not home or not away:
         return None
 
@@ -277,8 +277,8 @@ def _fixture_identity_evidence(
             }
         if values.get("is_adult_competition") is not True or values.get("historical_only") is True:
             continue
-        if (_identity_team(values.get("home_team")) != home
-                or _identity_team(values.get("away_team")) != away):
+        if (_identity_team(values.get("home_team"), league_key) != home
+                or _identity_team(values.get("away_team"), league_key) != away):
             continue
         if str(values.get("match_status") or "").lower() not in {"scheduled", "not_started"}:
             continue
@@ -538,10 +538,34 @@ def _safe_url(url: str) -> bool:
     except (OSError, ValueError):
         return False
 
-def _identity_team(value: Any) -> str:
+_ENGLISH_LEAGUE_TEAM_ALIASES = {
+    "manutd": "manchesterunited", "manchesterutd": "manchesterunited",
+    "mancity": "manchestercity",
+    "nottmforest": "nottinghamforest", "nottforest": "nottinghamforest",
+    "coventry": "coventrycity", "spurs": "tottenhamhotspur",
+    "tottenham": "tottenhamhotspur", "brighton": "brightonhovealbion",
+    "newcastle": "newcastleunited", "westham": "westhamunited",
+    "wolves": "wolverhamptonwanderers", "ipswich": "ipswichtown",
+    "leeds": "leedsunited", "qpr": "queensparkrangers",
+    "westbrom": "westbromwichalbion", "sheffutd": "sheffieldunited",
+    "sheffwed": "sheffieldwednesday", "sheffieldutd": "sheffieldunited",
+    "sheffieldwed": "sheffieldwednesday", "norwich": "norwichcity",
+    "hull": "hullcity", "stoke": "stokecity", "derby": "derbycounty",
+    "blackburn": "blackburnrovers", "preston": "prestonnorthend",
+    "charlton": "charltonathletic", "oxford": "oxfordunited",
+    "swansea": "swanseacity", "cardiff": "cardiffcity",
+    "luton": "lutontown", "plymouth": "plymouthargyle",
+    "birmingham": "birminghamcity",
+}
+
+
+def _identity_team(value: Any, league_key: str | None = None) -> str:
     text = unicodedata.normalize('NFKD', str(value or '')).encode('ascii', 'ignore').decode('ascii')
     text = re.sub(r'\b(fc|cf|afc|sc|club)\b', ' ', text, flags=re.I)
-    return re.sub(r'[^a-z0-9]+', '', text.casefold())
+    normalized = re.sub(r'[^a-z0-9]+', '', text.casefold())
+    if (league_key or "").upper() in {"EPL", "EFL_CHAMPIONSHIP"}:
+        return _ENGLISH_LEAGUE_TEAM_ALIASES.get(normalized, normalized)
+    return normalized
 
 
 def _league_local_match_date(league_key: str, kickoff: datetime) -> str:
@@ -551,7 +575,7 @@ def _league_local_match_date(league_key: str, kickoff: datetime) -> str:
 
 def canonical_match_key(league_key: str, row: dict[str, Any]) -> str | None:
     """Stable identity shared across sources; excludes provider-specific IDs."""
-    home, away = _identity_team(row.get('home_team')), _identity_team(row.get('away_team'))
+    home, away = _identity_team(row.get('home_team'), league_key), _identity_team(row.get('away_team'), league_key)
     kickoff, match_date = row.get('kickoff_utc'), row.get('match_date')
     if match_date:
         match_date = _date_key(match_date)
@@ -569,7 +593,8 @@ def canonical_match_key(league_key: str, row: dict[str, Any]) -> str | None:
 
 
 def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any], source_name: str,
-                              source_url: str, source_record_id: str) -> dict[str, Any]:
+                              source_url: str, source_record_id: str,
+                              league_key: str | None = None) -> dict[str, Any]:
     """Fill missing values only; preserve disagreements with source attribution."""
     merged = dict(existing)
     observations = list(merged.get('_source_observations') or [])
@@ -647,6 +672,9 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
         if current in (None, '', [], {}):
             merged[field] = value
         elif current != value and not already_seen:
+            if (field in {"home_team", "away_team"}
+                    and _identity_team(current, league_key) == _identity_team(value, league_key)):
+                continue
             conflicts.append({'field': field, 'existing_value': current,
                               'incoming_value': value, 'incoming_source': source_name,
                               'incoming_source_url': source_url, 'observed_at': observed_at})
@@ -1461,7 +1489,7 @@ async def collect_registered_sources(
                         duplicate_payload = legacy.payload
                         prior.payload = _merge_source_observation(
                             prior.payload or {}, duplicate_payload, legacy.source_name,
-                            legacy.source_url, legacy.source_record_id)
+                            legacy.source_url, legacy.source_record_id, legacy_league)
                         prior_observations = list(prior.payload.get("_source_observations") or [])
                         for observation in duplicate_payload.get("_source_observations") or []:
                             if observation not in prior_observations:
@@ -1729,7 +1757,7 @@ async def collect_registered_sources(
                         ).order_by(CrawlerRecord.id.asc()).limit(1))
                         if existing:
                             existing.payload = _merge_source_observation(
-                                existing.payload or {}, row, name, record_source_url, record_id)
+                                existing.payload or {}, row, name, record_source_url, record_id, key)
                             existing.payload["_block_payloads"] = build_block_payloads(
                                 existing.payload, existing.source_name, now_utc,
                                 "pending_review", "enriched")
