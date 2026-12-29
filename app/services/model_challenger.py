@@ -76,6 +76,76 @@ DRAW_TARGET_F1 = 0.85
 DRAW_POSITIVE_CLASS_WEIGHT = 2.5
 
 
+def _fit_nonlinear(
+    rows: list[tuple[list[float], int]],
+    hidden_units: int = 12,
+    epochs: int = 32,
+    batch_size: int = 512,
+) -> dict[str, Any]:
+    """Fit a compact one-hidden-layer tanh network; all preprocessing is fold-local."""
+    if not rows:
+        return {}
+    features = np.asarray([item[0] for item in rows], dtype=np.float64)
+    labels = np.asarray([item[1] for item in rows], dtype=np.int64)
+    mean = np.mean(features, axis=0)
+    scale = np.std(features, axis=0)
+    scale[scale < 1e-6] = 1.0
+    x = np.clip((features - mean) / scale, -6.0, 6.0)
+    rng = np.random.default_rng(20261229)
+    input_count = x.shape[1]
+    w1 = rng.normal(0.0, math.sqrt(2.0 / input_count), (input_count, hidden_units))
+    b1 = np.zeros(hidden_units, dtype=np.float64)
+    w2 = rng.normal(0.0, math.sqrt(2.0 / hidden_units), (hidden_units, 3))
+    b2 = np.zeros(3, dtype=np.float64)
+    targets = np.eye(3, dtype=np.float64)[labels]
+    for epoch in range(epochs):
+        order = rng.permutation(len(labels))
+        rate = 0.025 / (1.0 + epoch / 45.0)
+        for start in range(0, len(order), batch_size):
+            indices = order[start:start + batch_size]
+            xb, yb = x[indices], targets[indices]
+            hidden = np.tanh(xb @ w1 + b1)
+            logits = hidden @ w2 + b2
+            logits -= np.max(logits, axis=1, keepdims=True)
+            probs = np.exp(np.clip(logits, -40.0, 40.0))
+            probs /= np.sum(probs, axis=1, keepdims=True)
+            error = (probs - yb) / max(1, len(indices))
+            grad_w2 = hidden.T @ error + 0.001 * w2
+            grad_b2 = np.sum(error, axis=0)
+            hidden_error = (error @ w2.T) * (1.0 - hidden * hidden)
+            grad_w1 = xb.T @ hidden_error + 0.001 * w1
+            grad_b1 = np.sum(hidden_error, axis=0)
+            w2 -= rate * grad_w2
+            b2 -= rate * grad_b2
+            w1 -= rate * grad_w1
+            b1 -= rate * grad_b1
+    return {
+        "kind": "tanh_mlp_1x12_softmax",
+        "mean": mean.tolist(), "scale": scale.tolist(),
+        "w1": w1.tolist(), "b1": b1.tolist(),
+        "w2": w2.tolist(), "b2": b2.tolist(),
+    }
+
+
+def _nonlinear_probabilities(model: dict[str, Any], features: list[float]) -> list[float]:
+    if not model or model.get("kind") != "tanh_mlp_1x12_softmax":
+        raise ValueError("Invalid nonlinear challenger artifact.")
+    x = np.asarray(features, dtype=np.float64)
+    mean = np.asarray(model["mean"], dtype=np.float64)
+    scale = np.asarray(model["scale"], dtype=np.float64)
+    w1 = np.asarray(model["w1"], dtype=np.float64)
+    b1 = np.asarray(model["b1"], dtype=np.float64)
+    w2 = np.asarray(model["w2"], dtype=np.float64)
+    b2 = np.asarray(model["b2"], dtype=np.float64)
+    normalized = np.clip((x - mean) / scale, -6.0, 6.0)
+    hidden = np.tanh(normalized @ w1 + b1)
+    logits = hidden @ w2 + b2
+    logits -= np.max(logits)
+    values = np.exp(np.clip(logits, -40.0, 40.0))
+    values /= np.sum(values)
+    return values.tolist()
+
+
 def _fit_weighted_draw_head(
     rows: list[tuple[list[float], int]],
     positive_class_weight: float = DRAW_POSITIVE_CLASS_WEIGHT,
@@ -517,15 +587,12 @@ def _select_nested_draw_threshold(
     if len(fit_rows) < 40 or len(calibration_rows) < 20:
         return {"status": "insufficient_inner_calibration", "threshold": None}
 
-    multiclass_weights = _fit(fit_rows)
+    multiclass_model = _fit_nonlinear(fit_rows)
     draw_weights = _fit_weighted_draw_head(fit_rows)
     raw_calibration = []
     actual_draws = 0
     for features, label in calibration_rows:
-        base_probabilities = _softmax([
-            sum(weight * value for weight, value in zip(class_weights, features))
-            for class_weights in multiclass_weights
-        ])
+        base_probabilities = _nonlinear_probabilities(multiclass_model, features)
         draw_probability = _weighted_draw_probability(draw_weights, features)
         probabilities = combine_draw_probability(base_probabilities, draw_probability)
         actual_draws += int(label == 1)
@@ -610,7 +677,7 @@ def _select_nested_draw_threshold(
             # The outer validation fold must use the exact model that generated
             # these calibration scores. Re-fitting on all outer-train rows here
             # would silently apply an inner-model calibrator to different weights.
-            "multiclass_weights": multiclass_weights,
+            "multiclass_model": multiclass_model,
             "draw_weights": draw_weights,
         }
     best.pop("score", None)
@@ -685,7 +752,7 @@ def compare_challenger_walk_forward(
         # Use the same inner-fit weights that produced the held-out calibration
         # probabilities. Do not refit on the full outer training window and then
         # reuse calibration parameters fitted against a different score scale.
-        challenger_weights = threshold_selection.get("multiclass_weights") or _fit(challenger_train)
+        challenger_model = threshold_selection.get("multiclass_model") or _fit_nonlinear(challenger_train)
         challenger_draw_weights = threshold_selection.get("draw_weights") or _fit_weighted_draw_head(challenger_train)
         selected_draw_threshold = threshold_selection.get("threshold")
         rates = [
@@ -703,10 +770,7 @@ def compare_challenger_walk_forward(
                 sum(w * x for w, x in zip(class_weights, champ_features))
                 for class_weights in champion_weights
             ])
-            challenger_base_prob = _softmax([
-                sum(w * x for w, x in zip(class_weights, chall_features))
-                for class_weights in challenger_weights
-            ])
+            challenger_base_prob = _nonlinear_probabilities(challenger_model, chall_features)
             challenger_draw_prob = _weighted_draw_probability(challenger_draw_weights, chall_features)
             challenger_prob = _validated_challenger_probabilities(
                 challenger_base_prob, challenger_draw_prob, threshold_selection
