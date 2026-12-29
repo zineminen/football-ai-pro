@@ -795,7 +795,8 @@ def test_fixture_promotion_requires_two_agreeing_kickoff_sources_and_rejects_con
         "home_team": "Wrexham",
         "away_team": "Blackburn Rovers",
         "match_date": "2026-12-29",
-        "kickoff_utc": kickoff,
+        # Legacy base payload still carries a stale one-hour-offset kickoff.
+        "kickoff_utc": "2026-12-29T20:00:00+00:00",
         "match_status": "scheduled",
         "is_adult_competition": True,
         "_source_observations": base_observations,
@@ -807,6 +808,7 @@ def test_fixture_promotion_requires_two_agreeing_kickoff_sources_and_rejects_con
 
     confirmed = dict(payload)
     confirmed["_source_observations"] = [
+        {"source": "open-matchday", "field_values": {}},  # legacy observation without field values
         *base_observations,
         {
             "source": "ESPN",
