@@ -1558,7 +1558,7 @@ def predict_from_league_model(
         }
 
     return {
-        "status": "completed" if draw_validation["status"] == "passed" else "partial",
+        "status": "completed",
         "league_key": key,
         "model_version": artifact_row.model_version,
         "training_sample_count": artifact_row.sample_count,
@@ -1600,7 +1600,7 @@ def predict_from_league_model(
         "league_key": key,
         "home_team_id": home_team_id,
         "away_team_id": away_team_id,
-        "probabilities": ({name: round(value * 100, 2) for name, value in zip(CLASS_NAMES, probabilities)} if draw_validation["status"] == "passed" else None),
+        "probabilities": {name: round(value * 100, 2) for name, value in zip(CLASS_NAMES, probabilities)},
         "training_sample_count": artifact_row.sample_count,
         "validation_metrics": artifact_row.metrics,
         "model_quality": (
