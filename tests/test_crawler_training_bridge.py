@@ -156,3 +156,35 @@ def test_pre_match_technical_trends_same_day_data_does_not_pass_quality_gate():
     )
     eligible, _ = _training_data_quality(record)
     assert eligible is False
+
+
+def test_distinct_upstream_publishers_count_even_when_host_domain_is_shared():
+    from app.services.crawler_training_bridge import _independent_result_sources
+
+    observations = [
+        {"source": "open-matchday-results", "provider": "open-matchday",
+         "domain": "raw.githubusercontent.com",
+         "data_values": {"result_label": {"home_score": 3, "away_score": 2}}},
+        {"source": "openfootball", "provider": "openfootball",
+         "domain": "raw.githubusercontent.com",
+         "data_values": {"result_label": {"home_score": 3, "away_score": 2}}},
+    ]
+    agrees, sources = _independent_result_sources(observations, (3, 2))
+    assert agrees is True
+    assert sources == ["open-matchday-results", "openfootball"]
+
+
+def test_source_aliases_from_one_publisher_do_not_count_as_independent():
+    from app.services.crawler_training_bridge import _independent_result_sources
+
+    observations = [
+        {"source": "open-matchday-results", "provider": "open-matchday",
+         "domain": "raw.githubusercontent.com",
+         "data_values": {"result_label": {"home_score": 3, "away_score": 2}}},
+        {"source": "open-matchday", "provider": "open-matchday",
+         "domain": "raw.githubusercontent.com",
+         "data_values": {"result_label": {"home_score": 3, "away_score": 2}}},
+    ]
+    agrees, sources = _independent_result_sources(observations, (3, 2))
+    assert agrees is False
+    assert sources == ["open-matchday-results"]

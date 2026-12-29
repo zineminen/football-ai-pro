@@ -40,6 +40,31 @@ def _aware(value: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
+def _independent_result_sources(
+    observations: list[dict[str, Any]], expected_score: tuple[int, int],
+) -> tuple[bool, list[str]]:
+    """Count distinct upstream publishers, not aliases sharing one publisher."""
+    publishers: dict[str, tuple[str, tuple[int, int]]] = {}
+    for observation in observations:
+        if not isinstance(observation, dict):
+            continue
+        source = str(observation.get("source") or "")
+        values = observation.get("data_values") or {}
+        score = _score_pair(values.get("result_label")) if isinstance(values, dict) else None
+        if not source or score is None:
+            continue
+        # Provider identifies the upstream publisher/repository. Domain is only
+        # a fallback: multiple independent repositories may share raw.githubusercontent.com.
+        publisher = str(
+            observation.get("provider") or observation.get("domain") or source
+        ).strip().casefold()
+        publishers.setdefault(publisher, (source, score))
+    scores = [value[1] for value in publishers.values()]
+    names = sorted({value[0] for value in publishers.values()})
+    agrees = bool(len(scores) >= 2 and len(set(scores)) == 1 and scores[0] == expected_score)
+    return agrees, names
+
+
 def _score_pair(value: Any) -> tuple[int, int] | None:
     if not isinstance(value, dict):
         return None
@@ -283,23 +308,8 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                     item for item in (payload.get("_source_observations") or [])
                     if isinstance(item, dict) and item.get("source")
                 ]
-                independent = {}
-                for observation in observations:
-                    source = str(observation.get("source"))
-                    values = observation.get("data_values") or {}
-                    source_score = _score_pair(values.get("result_label")) if isinstance(values, dict) else None
-                    if source_score is not None:
-                        source_identity = str(
-                            observation.get("domain") or observation.get("provider") or source
-                        ).casefold()
-                        independent[source_identity] = (source, source_score)
-                independent_scores = [item[1] for item in independent.values()]
-                source_scores_agree = bool(
-                    len(independent_scores) >= 2
-                    and len(set(independent_scores)) == 1
-                    and independent_scores[0] == score
-                )
-                if not (corroborated_existing or (len(independent) >= 2 and source_scores_agree)):
+                source_scores_agree, source_names = _independent_result_sources(observations, score)
+                if not (corroborated_existing or source_scores_agree):
                     skipped_identity += 1
                     continue
                 conflicts = payload.get("_field_conflicts") or []
@@ -348,7 +358,7 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                         HistoricalMatchRecord.league_key == key,
                         HistoricalMatchRecord.provider_match_id == provider_id,
                     ))
-                source_names = sorted({item[0] for item in independent.values()})
+                source_names = sorted(set(source_names))
                 lineup_time = _aware(payload.get("lineup_published_at"))
                 verified_lineup = (
                     payload.get("lineup_confirmed") is True
