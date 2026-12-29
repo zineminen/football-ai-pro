@@ -530,7 +530,8 @@ def _parse_oddshistory_html(payload: bytes, source_config: dict[str, Any],
         captured_at = now.isoformat()
         quotes: list[dict[str, Any]] = []
 
-        # Each market cell presents opening values -> latest observed values.        ah_parts = re.split(r"→|->", str(cells[2]))
+        # Each market cell presents opening values -> latest observed values.
+        ah_parts = re.split(r"→|->", str(cells[2]))
         ah_values = []
         for part in ah_parts[:2]:
             found = re.search(r"([+-]?\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)", part)
