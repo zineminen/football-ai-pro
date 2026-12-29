@@ -14,7 +14,7 @@ from app.database import Base, engine, SessionLocal
 from app.models import TrainingJob, WorkerHeartbeat
 from app.models_history import HistoricalMatchRecord  # register all tables
 from app.models_trained import LeagueModelArtifact
-from app.services.league_model import train_league_model, get_league_model_status
+from app.services.league_model import MODEL_VERSION, train_league_model, get_league_model_status
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 log = logging.getLogger("fapro.worker")
@@ -120,10 +120,38 @@ def _recover_interrupted_jobs() -> None:
         db.commit()
 
 
+
+def _enqueue_stale_target_models() -> None:
+    """Queue only stale EPL/EFL artifacts after a model-version deployment."""
+    target_leagues = ("EPL", "EFL_CHAMPIONSHIP")
+    with SessionLocal() as db:
+        for league in target_leagues:
+            artifact = db.scalar(select(LeagueModelArtifact).where(
+                LeagueModelArtifact.league_key == league
+            ))
+            if artifact and artifact.status == "ready" and artifact.model_version == MODEL_VERSION:
+                continue
+            active = db.scalar(select(TrainingJob).where(
+                TrainingJob.league_key == league,
+                TrainingJob.status.in_(["queued", "running"]),
+            ).order_by(TrainingJob.id.desc()).limit(1))
+            if active:
+                continue
+            db.add(TrainingJob(
+                league_key=league, status="queued", attempts=0, max_attempts=4
+            ))
+            log.info(
+                "auto-queued stale model training league=%s target_version=%s",
+                league, MODEL_VERSION,
+            )
+        db.commit()
+
+
 def main() -> None:
     Base.metadata.create_all(bind=engine)
     _recover_interrupted_jobs()
-    log.info("independent training worker started id=%s", WORKER_ID)
+    _enqueue_stale_target_models()
+    log.info("in-process training worker started id=%s", WORKER_ID)
     last_recovery = time.monotonic()
     while True:
         _touch_heartbeat()
