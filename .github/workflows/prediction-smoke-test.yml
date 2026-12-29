@@ -5,6 +5,9 @@ on:
       - feature/football-ai-pro-3.10
     paths:
       - ".github/workflows/prediction-smoke-test.yml"
+      - "app/main.py"
+      - "app/services/prediction.py"
+      - "app/services/league_model.py"
   workflow_dispatch:
 permissions:
   contents: read
@@ -64,7 +67,7 @@ jobs:
               https://football-ai-pro-api.onrender.com/v1/predictions || true)
             echo "$league match_id=$match_id HTTP=$code"
             cat "prediction-$league.json" || true
-            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("status")=="completed" and d.get("run_id") else 1)' "prediction-$league.json"; then
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("status") in {"completed","partial"} and d.get("run_id") and all(k in (d.get("one_x_two_prediction") or {}).get("probabilities",{}) for k in ("home_win","draw","away_win")) else 1)' "prediction-$league.json"; then
               python - <<'PY' "$league" "prediction-$league.json"
           import json,sys,os
           league,path=sys.argv[1:]
