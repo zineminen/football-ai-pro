@@ -23,12 +23,15 @@ from app.services.model_challenger import (
     compare_challenger_walk_forward,
     challenger_features_for_prediction,
     combine_draw_probability,
+    _fit_weighted_draw_head,
+    _weighted_draw_probability,
+    DRAW_POSITIVE_CLASS_WEIGHT,
     FEATURE_ORDER as CHALLENGER_FEATURE_ORDER,
 )
 
 MIN_TRAINING_MATCHES = 100
 MIN_TEAMS = 8
-MODEL_VERSION = "fapro-softmax-1.4-draw-recall-gated"
+MODEL_VERSION = "fapro-softmax-1.5-weighted-draw-head"
 FEATURE_COUNT = 4
 CLASS_NAMES = ["home_win", "draw", "away_win"]
 MARGIN_CLASS_NAMES = ["away_3plus", "away_2", "away_1", "level", "home_1", "home_2", "home_3plus"]
@@ -705,12 +708,9 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     ]
     challenger_validation = compare_challenger_walk_forward(rows, challenger_rows, time_group_keys)
     challenger_weights = _fit(challenger_rows) if challenger_rows and len(challenger_rows) == len(rows) else []
-    challenger_draw_rows = [
-        (features, 1 if label == 1 else 0) for features, label in challenger_rows
-    ]
     challenger_draw_weights = (
-        _fit_multiclass(challenger_draw_rows, 2)
-        if challenger_draw_rows and len(challenger_draw_rows) == len(rows) else []
+        _fit_weighted_draw_head(challenger_rows)
+        if challenger_rows and len(challenger_rows) == len(rows) else []
     )
     split = _chronological_split_index(time_group_keys, 0.8)
     if split <= 0 or split >= len(rows):
@@ -872,6 +872,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             "feature_order": CHALLENGER_FEATURE_ORDER,
             "weights": challenger_weights,
             "draw_weights": challenger_draw_weights,
+            "draw_positive_class_weight": DRAW_POSITIVE_CLASS_WEIGHT,
             "draw_decision_threshold": (challenger_validation.get("draw_decision_policy") or {}).get("production_threshold"),
             "team_state": challenger_team_state,
             "production_enabled": bool(challenger_validation.get("production_enabled")),
@@ -1158,10 +1159,11 @@ def predict_from_league_model(
     if challenger_enabled:
         draw_weights = challenger_artifact.get("draw_weights", [])
         if len(draw_weights) == 2 and all(len(row) == len(one_x_two_features) for row in draw_weights):
-            draw_probability = _softmax([
-                sum(float(w) * x for w, x in zip(class_weights, one_x_two_features))
-                for class_weights in draw_weights
-            ])[1]
+            draw_probability = _weighted_draw_probability(
+                draw_weights,
+                one_x_two_features,
+                float(challenger_artifact.get("draw_positive_class_weight", DRAW_POSITIVE_CLASS_WEIGHT)),
+            )
             probabilities = combine_draw_probability(probabilities, draw_probability)
             one_x_two_model_source = "expanded_feature_challenger_draw_hybrid"
     draw_decision_threshold = challenger_artifact.get("draw_decision_threshold")
