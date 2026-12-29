@@ -1921,16 +1921,36 @@ async def _collect_registered_sources_unlocked(
                 odds_stored = 0
                 identity_rejected = 0
                 with SessionLocal() as db:
-                    # Preload this league's quarantine identities once. Per-row SELECTs
-                    # across thousands of source records made schedule collection slow.
-                    existing_records = list(db.scalars(select(CrawlerRecord).where(
+                    # Keep the identity index scalar-only; full JSON payloads are
+                    # loaded lazily only for fixtures that this source actually enriches.
+                    external_ids = {
+                        str(row.get("openmatchday_match_id")) for row in rows
+                        if row.get("openmatchday_match_id")
+                        and not (row.get("home_team") and row.get("away_team"))
+                    }
+                    existing_by_key: dict[str, int | CrawlerRecord] = {}
+                    openmatchday_reference_map: dict[str, int] = {}
+                    identity_rows = db.execute(select(
+                        CrawlerRecord.id,
+                        CrawlerRecord.canonical_match_key,
+                        CrawlerRecord.payload["openmatchday_match_id"].as_string(),
+                    ).where(
                         CrawlerRecord.league_key == key,
                         CrawlerRecord.canonical_match_key.is_not(None),
-                    ).order_by(CrawlerRecord.id.asc())).all())
-                    existing_by_key: dict[str, CrawlerRecord] = {}
-                    for item in existing_records:
-                        if item.canonical_match_key:
-                            existing_by_key.setdefault(item.canonical_match_key, item)
+                    ).order_by(CrawlerRecord.id.asc()).execution_options(
+                        stream_results=True, yield_per=256
+                    ))
+                    for record_id, canonical_key, external_id in identity_rows:
+                        if canonical_key:
+                            existing_by_key.setdefault(canonical_key, record_id)
+                        if external_id and external_id in external_ids:
+                            openmatchday_reference_map.setdefault(external_id, record_id)
+                    identity_rows.close()
+
+                    def load_existing(reference_id):
+                        if isinstance(reference_id, CrawlerRecord):
+                            return reference_id
+                        return db.get(CrawlerRecord, reference_id) if reference_id is not None else None
 
                     # Index existing odds by scalar primary keys only. The previous
                     # implementation materialized 22k+ ORM snapshots per league/source,
@@ -1957,21 +1977,13 @@ async def _collect_registered_sources_unlocked(
                             odds_snapshot_cache.setdefault(cache_key, snapshot_id)
                         existing_odds.close()
 
-                    # Resolve bookmaker-only rows from the same preloaded index.
-                    external_ids = {str(row.get("openmatchday_match_id")) for row in rows
-                                    if row.get("openmatchday_match_id") and not (row.get("home_team") and row.get("away_team"))}
-                    openmatchday_reference_map = {}
-                    if external_ids:
-                        for item in existing_records:
-                            external_id = str((item.payload or {}).get("openmatchday_match_id") or "")
-                            if external_id in external_ids:
-                                openmatchday_reference_map.setdefault(external_id, item)
+                    # Resolve bookmaker-only rows from the scalar identity index.
                     for row in rows:
                         # Resolve bookmaker-only rows against the earlier odds-fixture index.
                         external_match_id = row.get("openmatchday_match_id")
                         reference = None
                         if external_match_id and not (row.get("home_team") and row.get("away_team")):
-                            reference = openmatchday_reference_map.get(str(external_match_id))
+                            reference = load_existing(openmatchday_reference_map.get(str(external_match_id)))
                             if reference is not None:
                                 ref_payload = reference.payload or {}
                                 for field_name in ("home_team", "away_team", "match_date", "kickoff_utc", "match_status"):
@@ -2024,7 +2036,8 @@ async def _collect_registered_sources_unlocked(
                             continue
                         if not row.get("match_date"):
                             row["match_date"] = match_key.split(":", 2)[1]
-                        existing = reference if reference is not None and reference.canonical_match_key == match_key else existing_by_key.get(match_key)
+                        existing_ref = reference if reference is not None and reference.canonical_match_key == match_key else existing_by_key.get(match_key)
+                        existing = load_existing(existing_ref)
                         if existing:
                             existing.payload = _merge_source_observation(
                                 existing.payload or {}, row, name, record_source_url, record_id, key)
