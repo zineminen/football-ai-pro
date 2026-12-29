@@ -142,6 +142,27 @@ def _recover_interrupted_jobs() -> None:
                 job.status = "failed"
                 job.error = "Worker heartbeat became stale after the recovery-only retry was exhausted."
                 job.finished_at = datetime.now(timezone.utc)
+        # Rescue a recent lease already marked failed by the prior recovery policy.
+        # Restrict this to the exact stale-worker error and a short window so older
+        # unrelated failed jobs are not reopened.
+        recent_cutoff = datetime.now(timezone.utc) - timedelta(minutes=10)
+        recently_stale_failed = db.scalars(select(TrainingJob).where(
+            TrainingJob.status == "failed",
+            TrainingJob.error == "Worker heartbeat became stale and maximum attempts were exhausted.",
+            TrainingJob.started_at >= recent_cutoff,
+        )).all()
+        for failed_job in recently_stale_failed:
+            if (
+                isinstance(failed_job.result, dict)
+                and failed_job.result.get("recovery_retry_extension_used") is True
+            ):
+                continue
+            failed_job.max_attempts += 1
+            failed_job.result = {"recovery_retry_extension_used": True}
+            failed_job.status = "queued"
+            failed_job.finished_at = None
+            failed_job.lease_owner = None
+            failed_job.error = "Recent stale worker lease recovered; one bounded retry was granted."
         db.commit()
 
 
