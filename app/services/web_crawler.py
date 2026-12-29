@@ -1209,9 +1209,34 @@ def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict
     return output
 
 
-def _compact_derivation_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Keep only fields used by derive_pre_match_features; drop bulky audit/market blobs."""
-    stats = payload.get("postmatch_team_stats")
+def _compact_derivation_payload(
+    payload: dict[str, Any], stats_cutoff_date: str | None = None,
+) -> dict[str, Any]:
+    """Keep outcomes for all history, detailed stats only in the relevant recent window."""
+    match_day = None
+    raw_match_date = str(payload.get("match_date") or "")[:10]
+    for date_format in ("%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y"):
+        try:
+            match_day = datetime.strptime(raw_match_date, date_format).date()
+            break
+        except ValueError:
+            continue
+    if match_day is None and payload.get("kickoff_utc"):
+        try:
+            match_day = datetime.fromisoformat(
+                str(payload.get("kickoff_utc")).replace("Z", "+00:00")
+            ).date()
+        except ValueError:
+            pass
+    retain_match_stats = True
+    if stats_cutoff_date:
+        try:
+            retain_match_stats = bool(
+                match_day and match_day >= datetime.fromisoformat(stats_cutoff_date).date()
+            )
+        except ValueError:
+            retain_match_stats = False
+    stats = payload.get("postmatch_team_stats") if retain_match_stats else {}
     stats = stats if isinstance(stats, dict) else {}
     stat_fields = (
         "shots", "shots_on_target", "fouls", "corners", "possession",
@@ -1220,7 +1245,7 @@ def _compact_derivation_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "cross_completion_rate", "offsides", "yellow_cards", "red_cards",
         "xgot", "xa", "big_chances", "box_shots", "box_touches",
     )
-    players = payload.get("postmatch_player_stats")
+    players = payload.get("postmatch_player_stats") if retain_match_stats else []
     player_fields = (
         "team", "player_id", "name", "starter", "minutes", "goals",
         "assists", "shots", "yellow", "red", "rating", "passes",
@@ -1812,6 +1837,7 @@ async def _collect_registered_sources_unlocked(
     # Re-derive only fixtures actually inserted or enriched in this collection pass.
     # The full league history remains a read-only feature input, not a repeated target set.
     touched_record_ids: set[int] = set()
+    touched_match_dates: set[str] = set()
     logger.info("crawler source-gap scan start league=%s batch=8", key)
     with SessionLocal() as db:
         source_gap_flags = _source_gap_flags(db, key, sources)
@@ -2129,6 +2155,7 @@ async def _collect_registered_sources_unlocked(
                             continue
                         if not row.get("match_date"):
                             row["match_date"] = match_key.split(":", 2)[1]
+                        touched_match_dates.add(match_key.split(":", 2)[1])
                         existing_ref = reference if reference is not None and reference.canonical_match_key == match_key else existing_by_key.get(match_key)
                         existing = load_existing(existing_ref)
                         if existing:
@@ -2234,6 +2261,12 @@ async def _collect_registered_sources_unlocked(
     )
     record_ids = []
     league_payloads = []
+    stats_cutoff_date = None
+    if touched_match_dates:
+        earliest_target = min(datetime.fromisoformat(value).date() for value in touched_match_dates)
+        # Retain one year of detailed stats, enough for recent form, player workload,
+        # and technical trends; all older final scores remain for standings.
+        stats_cutoff_date = (earliest_target - timedelta(days=365)).isoformat()
     # Materialize the compact history index only when this pass actually changed
     # match records. Do not re-run an O(matches x history) derivation for every
     # historical row on every five-minute collector cycle.
@@ -2251,7 +2284,7 @@ async def _collect_registered_sources_unlocked(
                 .execution_options(stream_results=True, yield_per=128)
             )
             league_payloads = [
-                _compact_derivation_payload(raw_payload or {})
+                _compact_derivation_payload(raw_payload or {}, stats_cutoff_date)
                 for (raw_payload,) in compact_rows
             ]
             compact_rows.close()
