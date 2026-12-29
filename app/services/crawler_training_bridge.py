@@ -108,6 +108,9 @@ def _has_material_identity_conflict(
     league_key: str,
     corroborated_existing: bool,
 ) -> bool:
+    # Import lazily to avoid the crawler/bridge module cycle.
+    from app.services.web_crawler import _identity_team
+
     observations_by_source = {
         str(item.get("source")): item
         for item in observations if isinstance(item, dict) and item.get("source")
