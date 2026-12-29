@@ -11,7 +11,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.database import Base, engine, SessionLocal
-from app.models import TrainingJob
+from app.models import TrainingJob, WorkerHeartbeat
 from app.models_history import HistoricalMatchRecord  # register all tables
 from app.models_trained import LeagueModelArtifact
 from app.services.league_model import train_league_model, get_league_model_status
@@ -20,6 +20,23 @@ logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 log = logging.getLogger("fapro.worker")
 WORKER_ID = f"{socket.gethostname()}:{os.getpid()}"
 POLL_SECONDS = int(os.getenv("TRAINING_WORKER_POLL_SECONDS", "5"))
+HEARTBEAT_SECONDS = 30
+_last_heartbeat = 0.0
+
+
+def _touch_heartbeat() -> None:
+    global _last_heartbeat
+    now_mono = time.monotonic()
+    if now_mono - _last_heartbeat < HEARTBEAT_SECONDS:
+        return
+    with SessionLocal() as db:
+        row = db.get(WorkerHeartbeat, WORKER_ID)
+        if row is None:
+            row = WorkerHeartbeat(worker_id=WORKER_ID)
+            db.add(row)
+        row.last_seen_at = datetime.now(timezone.utc)
+        db.commit()
+    _last_heartbeat = now_mono
 
 
 def _claim_job() -> int | None:
@@ -103,6 +120,7 @@ def main() -> None:
     _recover_interrupted_jobs()
     log.info("independent training worker started id=%s", WORKER_ID)
     while True:
+        _touch_heartbeat()
         job_id = _claim_job()
         if job_id is None:
             time.sleep(POLL_SECONDS)
