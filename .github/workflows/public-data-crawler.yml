@@ -135,3 +135,60 @@ jobs:
             echo "::error::One or more target leagues did not complete registered-source collection."
             exit 1
           fi
+
+  train-models:
+    name: Train isolated league models
+    runs-on: ubuntu-latest
+    needs: crawl
+    if: always() && github.ref == 'refs/heads/feature/football-ai-pro-3.10'
+    timeout-minutes: 30
+    steps:
+      - name: Wait for current Render deployment
+        env:
+          EXPECTED_COMMIT: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in {1..32}; do
+            code=$(curl --silent --show-error -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("deployment_commit") == sys.argv[1] else 1)' "$EXPECTED_COMMIT"; then
+              echo "Training target deployment confirmed: $EXPECTED_COMMIT"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::Exact training commit is not deployed."
+          cat readiness.json || true
+          exit 1
+
+      - name: Retrain all eight enabled adult men's league models
+        env:
+          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$COLLECTION_TOKEN" ]; then
+            echo "::error::Missing FAP_COLLECTION_TOKEN."
+            exit 1
+          fi
+          code=$(curl --silent --show-error -o training.json -w "%{http_code}" \
+            --connect-timeout 15 --max-time 1500 \
+            --request POST \
+            --header "X-Collection-Token: $COLLECTION_TOKEN" \
+            --header "Accept: application/json" \
+            https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+          echo "League model retraining HTTP $code"
+          cat training.json
+          if [ "$code" != "200" ]; then
+            echo "::error::League model retraining request failed."
+            exit 1
+          fi
+          python - <<'PY'
+          import json
+          d=json.load(open("training.json", encoding="utf-8"))
+          if d.get("total_leagues") != 8:
+              raise SystemExit("Training scope is not exactly eight enabled leagues.")
+          if d.get("status") not in ("completed", "partial"):
+              raise SystemExit(f"Unexpected training status: {d.get('status')}")
+          print("Training report:", d.get("status"), "ready:", d.get("multi_market_ready_leagues"), "/", d.get("total_leagues"))
+          PY
