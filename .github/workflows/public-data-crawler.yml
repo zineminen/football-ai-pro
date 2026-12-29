@@ -18,7 +18,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: football-ai-pro-public-crawler
+  group: football-ai-pro-public-crawler-v2
   cancel-in-progress: false
 jobs:
   crawl:
@@ -44,23 +44,34 @@ jobs:
             | python -c 'import json,sys; print(json.load(sys.stdin)["commit"]["sha"])')
           echo "expected_commit=$expected_commit" >> "$GITHUB_OUTPUT"
 
-      - name: Wait for exact Render deployment
+      - name: Wait for current branch commit to be deployed
         env:
-          EXPECTED_COMMIT: ${{ steps.production.outputs.expected_commit }}
+          INITIAL_COMMIT: ${{ steps.production.outputs.expected_commit }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
+          expected_commit="$INITIAL_COMMIT"
           for attempt in {1..32}; do
+            current_commit=$(curl --fail --silent --show-error \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/zineminen/football-ai-pro/branches/feature%2Ffootball-ai-pro-3.10" \
+              | python -c 'import json,sys; print(json.load(sys.stdin)["commit"]["sha"])')
+            if [ "$current_commit" != "$expected_commit" ]; then
+              echo "Branch advanced from $expected_commit to $current_commit; tracking latest commit."
+              expected_commit="$current_commit"
+            fi
             code=$(curl --silent --show-error -o readiness.json -w "%{http_code}" \
               --connect-timeout 10 --max-time 20 \
               https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("deployment_commit") == sys.argv[1] else 1)' "$EXPECTED_COMMIT"; then
-              echo "Exact crawler commit is deployed: $EXPECTED_COMMIT"
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("deployment_commit") == sys.argv[1] else 1)' "$current_commit"; then
+              echo "Current branch commit is deployed: $current_commit"
               exit 0
             fi
             if [ "$attempt" -lt 32 ]; then sleep 15; fi
           done
-          echo "::error::Crawler code is not deployed at the exact branch commit."
+          echo "::error::Current branch commit was not deployed before the wait timeout."
           cat readiness.json || true
           exit 1
 
