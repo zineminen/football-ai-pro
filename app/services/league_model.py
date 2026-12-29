@@ -25,13 +25,14 @@ from app.services.model_challenger import (
     combine_draw_probability,
     _fit_weighted_draw_head,
     _weighted_draw_probability,
+    _apply_platt_to_distribution,
     DRAW_POSITIVE_CLASS_WEIGHT,
     FEATURE_ORDER as CHALLENGER_FEATURE_ORDER,
 )
 
 MIN_TRAINING_MATCHES = 100
 MIN_TEAMS = 8
-MODEL_VERSION = "fapro-softmax-1.6-draw-data-audit"
+MODEL_VERSION = "fapro-softmax-1.7-platt-draw-calibration"
 FEATURE_COUNT = 4
 CLASS_NAMES = ["home_win", "draw", "away_win"]
 MARGIN_CLASS_NAMES = ["away_3plus", "away_2", "away_1", "level", "home_1", "home_2", "home_3plus"]
@@ -1008,6 +1009,11 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             "weights": challenger_weights,
             "draw_weights": challenger_draw_weights,
             "draw_positive_class_weight": DRAW_POSITIVE_CLASS_WEIGHT,
+            "draw_calibration": {
+                "method": "platt_scaling",
+                "a": (challenger_validation.get("draw_decision_policy") or {}).get("platt_a", 1.0),
+                "b": (challenger_validation.get("draw_decision_policy") or {}).get("platt_b", 0.0),
+            },
             "draw_decision_threshold": (challenger_validation.get("draw_decision_policy") or {}).get("production_threshold"),
             "team_state": challenger_team_state,
             "production_enabled": bool(challenger_validation.get("production_enabled")),
@@ -1358,7 +1364,13 @@ def predict_from_league_model(
                 float(challenger_artifact.get("draw_positive_class_weight", DRAW_POSITIVE_CLASS_WEIGHT)),
             )
             probabilities = combine_draw_probability(probabilities, draw_probability)
-            one_x_two_model_source = "expanded_feature_challenger_draw_hybrid"
+            calibration = challenger_artifact.get("draw_calibration") or {}
+            probabilities = _apply_platt_to_distribution(
+                probabilities,
+                float(calibration.get("a", 1.0)),
+                float(calibration.get("b", 0.0)),
+            )
+            one_x_two_model_source = "expanded_feature_challenger_draw_hybrid_platt"
     draw_decision_threshold = challenger_artifact.get("draw_decision_threshold")
     preferred_outcome = (
         "draw" if draw_decision_threshold is not None and probabilities[1] >= draw_decision_threshold
