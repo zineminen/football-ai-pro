@@ -650,7 +650,10 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
                 "competition_category": "adult_men_first_team",
                 "is_adult_competition": True,
                 "home_team": home, "away_team": away, "match_date": date_value,
-                "historical_only": True,
+                # This is a completed-match result/statistics record and is eligible
+                # for historical training after cross-source identity and quality checks.
+                # Only event/player supplemental exports remain historical_only.
+                "historical_only": False,
                 "match_status": "finished" if home_score is not None and away_score is not None else "scheduled",
                 "result_label": {
                     "home_score": home_score, "away_score": away_score,
