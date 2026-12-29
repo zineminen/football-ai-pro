@@ -27,7 +27,7 @@ class SourceConfigError(ValueError):
 
 # These exclusions apply only to public-site crawler registrations. Authorized provider APIs,
 # including Sportradar's official API client, are handled separately and remain permitted.
-EXCLUDED_PUBLIC_CRAWLER_PROVIDER_MARKERS = ("sportradar", "api_football", "api-football", "football-data.co.uk", "oddsportal", "betexplorer", "oddschecker")
+EXCLUDED_PUBLIC_CRAWLER_PROVIDER_MARKERS = ("sportradar", "api_football", "api-football", "oddsportal", "betexplorer", "oddschecker")
 
 # Open-Matchday documents a daily 00:00 UTC refresh; avoid re-fetching its static
 # fixtures, results, player and odds-market exports on every five-minute collection cycle.
@@ -222,6 +222,40 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "format": "oddshistory_html", "timezone": tz,
                 "competition_scope": "adult_men_first_team", "pre_match_only": True,
             })
+        # Football-Data.co.uk historical CSVs are fetched at a low frequency only.
+        # They are outcome-label/history inputs, never live odds or confirmed current fixtures.
+        football_data_codes = {
+            "EPL": "E0", "EFL_CHAMPIONSHIP": "E1", "LALIGA": "SP",
+            "SERIE_A": "I1", "BUNDESLIGA": "D1", "LIGUE_1": "F1",
+            "PRIMEIRA_LIGA": "P1",
+        }
+        if league in football_data_codes:
+            feeds.append({
+                "name": "football-data.co.uk",
+                "provider": "football-data.co.uk",
+                "refresh_interval_minutes": 10080,
+                "data_categories": ["05_result_labels"],
+                "provided_fields": {
+                    "05_result_labels": ["FTHG", "FTAG", "HTHG", "HTAG"],
+                },
+                "url": (
+                    "https://www.football-data.co.uk/mmz4281/2627/"
+                    f"{football_data_codes[league]}.csv"
+                ),
+                "format": "csv",
+                "timezone": tz,
+                "competition_scope": "adult_men_first_team",
+                "historical_only": True,
+                "season_code": "2627",
+                "date_field": "Date",
+                "time_field": "Time",
+                "home_field": "HomeTeam",
+                "away_field": "AwayTeam",
+                "full_time_home_field": "FTHG",
+                "full_time_away_field": "FTAG",
+                "half_time_home_field": "HTHG",
+                "half_time_away_field": "HTAG",
+            })
         sportmonks_leagues = {
             "EPL": ("Premier League", ["Premier League"], "England"),
             "EFL_CHAMPIONSHIP": ("Championship", ["Championship", "EFL Championship"], "England"),
@@ -247,8 +281,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             "auth_header": "Authorization",
             "competition_scope": "adult_men_first_team",
             "data_categories": ["03_venue", "04_referee", "10_lineup", "14_odds", "15_market_movement", "16_postmatch_team_stats", "17_postmatch_player_stats", "18_event_timeline"],
-            "provided_fields": {
-                "03_venue": ["venue_name", "venue_city", "venue_country", "venue_capacity"],
+            "provided_fields": {                "03_venue": ["venue_name", "venue_city", "venue_country", "venue_capacity"],
                 "04_referee": ["referee_id", "referee_name", "referee_country"],
                 "10_lineup": ["lineup_confirmed", "lineup_published_at", "formation", "starting_xi", "substitutes", "player_positions", "shirt_numbers", "captain", "absent_players", "injury_suspension_list", "expected_starting_xi", "expected_lineup_status"],
                 "14_odds": ["european_1x2_odds", "asian_handicap_odds", "over_under_odds", "bookmaker", "multi_bookmaker_average"],
@@ -497,8 +530,7 @@ def _parse_oddshistory_html(payload: bytes, source_config: dict[str, Any],
         captured_at = now.isoformat()
         quotes: list[dict[str, Any]] = []
 
-        # Each market cell presents opening values -> latest observed values.
-        ah_parts = re.split(r"→|->", str(cells[2]))
+        # Each market cell presents opening values -> latest observed values.        ah_parts = re.split(r"→|->", str(cells[2]))
         ah_values = []
         for part in ah_parts[:2]:
             found = re.search(r"([+-]?\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)", part)
@@ -747,8 +779,7 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
                     "bookmaker": str(bookmaker), "market_type": "european_1x2",
                     "handicap_line": None, "decimal_odds": current, "captured_at": None,
                     "source_marks_opening": False,
-                    "raw": {"price_role": "current", "source_quote_timestamp": None},
-                },
+                    "raw": {"price_role": "current", "source_quote_timestamp": None},                },
             ]
             grouped_quotes.setdefault(str(match_id), []).extend(quotes)
         for match_id, quotes in grouped_quotes.items():
@@ -997,8 +1028,7 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
             bucket["odds"][selection] = price
             stamp = _sm_timestamp(odd.get("latest_bookmaker_update") or odd.get("updated_at") or odd.get("created_at"))
             if stamp: bucket["timestamps"].append(stamp)
-            raw_market_quotes.append({"bookmaker": bookmaker, "bookmaker_id": bookmaker_id, "market": market_type, "scope": "full_time", "line": line or None, "selection": selection, "odds": price, "captured_at": stamp})
-        odds_quotes = []
+            raw_market_quotes.append({"bookmaker": bookmaker, "bookmaker_id": bookmaker_id, "market": market_type, "scope": "full_time", "line": line or None, "selection": selection, "odds": price, "captured_at": stamp})        odds_quotes = []
         for (bookmaker, market_type, line), bucket in groups.items():
             required = {"home", "draw", "away"} if market_type == "european_1x2" else {"over", "under"} if market_type == "over_under" else {"home", "away"}
             if not bookmaker or not required.issubset(bucket["odds"]):
@@ -1247,8 +1277,7 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
                 ("venue_capacity", venue.get("capacity")),
             ):
                 if value not in (None, ""):
-                    row[field] = value
-            if record.get("neutralSite") is not None:
+                    row[field] = value            if record.get("neutralSite") is not None:
                 row["neutral_venue"] = bool(record.get("neutralSite"))
             officials = espn_competition.get("officials") or record.get("officials") or []
             if isinstance(officials, list):
