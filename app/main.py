@@ -16,7 +16,7 @@ from app.database import Base, engine, get_db, SessionLocal
 from app.models import Match, DataSnapshot, ModelRun, SportradarSeasonCatalog, OddsMarketSnapshot, TrainingJob, WorkerHeartbeat
 from app.models_history import HistoricalMatchRecord  # register history table before create_all
 from app.models_trained import LeagueModelArtifact  # register trained model artifacts
-from app.services.league_model import train_league_model, get_league_model_status
+from app.services.league_model import train_league_model, get_league_model_status, MODEL_VERSION
 from app.services.fixture_sync import find_verified_upcoming_fixture
 from app.schemas import MatchCreate, MatchOut, PredictionRequest
 from app.leagues import LEAGUES
@@ -74,6 +74,7 @@ COLLECTION_LEAGUES = (
 # Model status and retraining cover the eight active adult men's target leagues.
 MODEL_LEAGUES = ("EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A", "BUNDESLIGA", "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN")
 COLLECTION_INTERVAL_SECONDS = 300
+MIN_PROMOTED_ROWS_FOR_AUTO_RETRAIN = 100
 
 
 async def _registered_collection_loop():
@@ -99,11 +100,26 @@ async def _registered_collection_loop():
                     sum(int(item.get("odds_snapshots_stored", 0) or 0)
                         for item in result.get("source_results", [])),
                 )
+                promoted_count = int(result.get("history_promoted", 0) or 0)
                 logger.info(
                     "public crawler promotion league=%s promoted=%s skipped_unverified=%s",
-                    league_key, result.get("history_promoted", result.get("fixtures_promoted", 0)),
+                    league_key, promoted_count,
                     result.get("history_skipped_quality", result.get("fixtures_skipped_unverified", 0)),
                 )
+                # Trigger a league-local retrain only after a meaningful batch
+                # of newly verified, feature-complete history has been promoted.
+                if promoted_count >= MIN_PROMOTED_ROWS_FOR_AUTO_RETRAIN:
+                    def queue_promoted_history(current_league=league_key):
+                        with SessionLocal() as db:
+                            job = _enqueue_training_job(
+                                db, current_league, queue_after_active=True,
+                            )
+                            return job.id, job.status
+                    job_id, job_status = await asyncio.to_thread(queue_promoted_history)
+                    logger.info(
+                        "crawler retrain queued league=%s promoted=%s job=%s status=%s",
+                        league_key, promoted_count, job_id, job_status,
+                    )
             except Exception:
                 logger.exception("public crawler failed for league=%s", league_key)
         await asyncio.sleep(COLLECTION_INTERVAL_SECONDS)
@@ -804,13 +820,33 @@ def _training_worker_state(db: Session) -> tuple[bool, datetime | None]:
     return online, last_seen
 
 
-def _enqueue_training_job(db: Session, league_key: str) -> TrainingJob:
-    active = db.query(TrainingJob).filter(
+def _enqueue_training_job(
+    db: Session, league_key: str, *, queue_after_active: bool = False,
+) -> TrainingJob:
+    active_jobs = db.query(TrainingJob).filter(
         TrainingJob.league_key == league_key,
         TrainingJob.status.in_(["queued", "running"]),
-    ).order_by(TrainingJob.id.desc()).first()
-    if active:
-        return active
+    ).order_by(TrainingJob.id.desc()).all()
+    queued = next((job for job in active_jobs if job.status == "queued"), None)
+    if queued is not None:
+        return queued
+    running = next((job for job in active_jobs if job.status == "running"), None)
+    if running is not None and not queue_after_active:
+        return running
+    # When new history is promoted during a running training job, keep exactly
+    # one follow-up queued so those new rows are not missed by the active fit.
+    if running is not None and queue_after_active:
+        pending = db.query(TrainingJob).filter(
+            TrainingJob.league_key == league_key,
+            TrainingJob.status == "queued",
+        ).order_by(TrainingJob.id.desc()).first()
+        if pending is not None:
+            return pending
+        job = TrainingJob(league_key=league_key, status="queued", attempts=0, max_attempts=4)
+        db.add(job)
+        db.commit()
+        db.refresh(job)
+        return job
 
     # A failed zero-eligible-history run must not be re-enqueued every few
     # seconds by multiple internal callers. Retry only after accepted history
@@ -879,7 +915,7 @@ def retrain_all_models_status():
             "deployment_revision": "fapro-3.10-durable-worker-r18-draw-gated",
             "deployment_commit": os.getenv("RENDER_GIT_COMMIT"),
             "status": state,
-            "target_model_version": "fapro-softmax-1.7-platt-draw-calibration",
+            "target_model_version": MODEL_VERSION,
             "ready_leagues": ready,
             "quality_ready_leagues": quality_ready,
             "multi_market_ready_leagues": sum(1 for item in statuses.values() if item.get("multi_market_ready") is True),
