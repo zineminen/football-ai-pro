@@ -820,7 +820,7 @@ def retrain_all_models_status(db: Session = Depends(get_db)):
         "deployment_revision": "fapro-3.10-durable-worker-r18-draw-gated",
         "deployment_commit": os.getenv("RENDER_GIT_COMMIT"),
         "status": state,
-        "target_model_version": "fapro-softmax-1.6-draw-data-audit",
+        "target_model_version": "fapro-softmax-1.7-platt-draw-calibration",
         "ready_leagues": ready,
         "quality_ready_leagues": quality_ready,
         "multi_market_ready_leagues": sum(1 for item in statuses.values() if item.get("multi_market_ready") is True),
