@@ -24,6 +24,11 @@ jobs:
   crawl:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        league: [EFL_CHAMPIONSHIP, EPL]
     steps:
       - name: Resolve current deployed branch commit
         id: production
@@ -87,28 +92,26 @@ jobs:
           print(f"Verified registered sources: {d['source_count']} across {len(d.get('registered_leagues', []))} leagues")
           PY
 
-      - name: Crawl registered sources for existing enabled leagues
+      - name: Crawl registered sources for ${{ matrix.league }}
         env:
           COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+          LEAGUE: ${{ matrix.league }}
         shell: bash
         run: |
           set -euo pipefail
-          failed=0
-          for league in EPL EFL_CHAMPIONSHIP; do
-            code=$(curl --silent --show-error -o "crawler-$league.json" -w "%{http_code}" \
-              --connect-timeout 15 --max-time 360 \
-              --request POST \
-              --header "X-Collection-Token: $COLLECTION_TOKEN" \
-              --header "Accept: application/json" \
-              "https://football-ai-pro-api.onrender.com/v1/crawler/collect-registered/$league" || true)
-            echo "Multi-source crawler $league HTTP $code"
-            if [ "$code" != "200" ]; then
-              echo "::error::Multi-source collection failed for $league."
-              cat "crawler-$league.json" || true
-              failed=1
-              continue
-            fi
-            if ! python - "$league" "crawler-$league.json" <<'PY'
+          code=$(curl --silent --show-error -o "crawler-$LEAGUE.json" -w "%{http_code}" \
+            --connect-timeout 15 --max-time 360 \
+            --request POST \
+            --header "X-Collection-Token: $COLLECTION_TOKEN" \
+            --header "Accept: application/json" \
+            "https://football-ai-pro-api.onrender.com/v1/crawler/collect-registered/$LEAGUE" || true)
+          echo "Multi-source crawler $LEAGUE HTTP $code"
+          if [ "$code" != "200" ]; then
+            echo "::error::Multi-source collection failed for $LEAGUE."
+            cat "crawler-$LEAGUE.json" || true
+            exit 1
+          fi
+          python - "$LEAGUE" "crawler-$LEAGUE.json" <<'PY'
           import json, sys
           league, path = sys.argv[1:]
           d=json.load(open(path, encoding="utf-8"))
@@ -127,14 +130,6 @@ jobs:
               raise SystemExit(f"No source attempted for {league}")
           print(json.dumps(d, ensure_ascii=False))
           PY
-            then
-              failed=1
-            fi
-          done
-          if [ "$failed" -ne 0 ]; then
-            echo "::error::One or more target leagues did not complete registered-source collection."
-            exit 1
-          fi
 
   train-models:
     name: Train isolated Premier League and Championship models
