@@ -27,13 +27,15 @@ from app.services.model_challenger import (
     _fit_weighted_draw_head,
     _weighted_draw_probability,
     _apply_platt_to_distribution,
+    _fit_nonlinear,
+    _nonlinear_probabilities,
     DRAW_POSITIVE_CLASS_WEIGHT,
     FEATURE_ORDER as CHALLENGER_FEATURE_ORDER,
 )
 
 MIN_TRAINING_MATCHES = 100
 MIN_TEAMS = 8
-MODEL_VERSION = "fapro-softmax-1.7-platt-draw-calibration"
+MODEL_VERSION = "fapro-nonlinear-mlp-1.8-enriched-features"
 FEATURE_COUNT = 4
 
 
@@ -916,7 +918,10 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     del records, valid_records
 
     challenger_validation = compare_challenger_walk_forward(rows, challenger_rows, time_group_keys)
-    challenger_weights = _fit(challenger_rows) if challenger_rows and len(challenger_rows) == len(rows) else []
+    challenger_nonlinear_model = (
+        _fit_nonlinear(challenger_rows)
+        if challenger_rows and len(challenger_rows) == len(rows) else {}
+    )
     challenger_draw_weights = (
         _fit_weighted_draw_head(challenger_rows)
         if challenger_rows and len(challenger_rows) == len(rows) else []
@@ -1071,7 +1076,8 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         "team_form": form,
         "expanded_feature_challenger": {
             "feature_order": CHALLENGER_FEATURE_ORDER,
-            "weights": challenger_weights,
+            "classifier": "one_hidden_layer_tanh_neural_network",
+            "nonlinear_model": challenger_nonlinear_model,
             "draw_weights": challenger_draw_weights,
             "draw_positive_class_weight": DRAW_POSITIVE_CLASS_WEIGHT,
             "draw_calibration": {
@@ -1373,10 +1379,11 @@ def predict_from_league_model(
     model_metrics = artifact_row.metrics or {}
     model_quality = model_metrics.get("quality_status", "not_evaluated")
     challenger_artifact = artifact.get("expanded_feature_challenger", {})
+    nonlinear_model = challenger_artifact.get("nonlinear_model") or {}
     challenger_enabled = (
         challenger_artifact.get("production_enabled") is True
-        and len(challenger_artifact.get("weights", [])) == 3
-        and all(len(weights_row) == len(CHALLENGER_FEATURE_ORDER) for weights_row in challenger_artifact.get("weights", []))
+        and nonlinear_model.get("kind") == "tanh_mlp_1x12_softmax"
+        and len(nonlinear_model.get("mean", [])) == len(CHALLENGER_FEATURE_ORDER)
         and model_metrics.get("expanded_feature_challenger", {}).get("production_enabled") is True
     )
     if challenger_enabled:
@@ -1416,10 +1423,13 @@ def predict_from_league_model(
         one_x_two_weights = challenger_artifact["weights"]
         active_feature_order = CHALLENGER_FEATURE_ORDER
         one_x_two_model_source = "expanded_feature_challenger"
-    probabilities = _softmax([
-        sum(float(w) * x for w, x in zip(class_weights, one_x_two_features))
-        for class_weights in one_x_two_weights
-    ])
+    probabilities = (
+        _nonlinear_probabilities(nonlinear_model, one_x_two_features)
+        if challenger_enabled else _softmax([
+            sum(float(w) * x for w, x in zip(class_weights, one_x_two_features))
+            for class_weights in one_x_two_weights
+        ])
+    )
     if challenger_enabled:
         draw_weights = challenger_artifact.get("draw_weights", [])
         if len(draw_weights) == 2 and all(len(row) == len(one_x_two_features) for row in draw_weights):
