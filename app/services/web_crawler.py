@@ -1387,21 +1387,21 @@ async def collect_registered_sources(
                                 row["odds_update_utc"] = ref_payload.get("odds_update_utc")
                                 # Source file update time is preserved separately; crawler capture time is assigned below.
                         # Keep crawler capture time separate from the bookmaker/provider quote timestamp.
-                        for quote in row.get("_odds_quotes") or []:
-                            if not isinstance(quote, dict):
+                        for odds_quote in row.get("_odds_quotes") or []:
+                            if not isinstance(odds_quote, dict):
                                 continue
-                            raw_quote = quote.setdefault("raw", {})
-                            source_ts = (quote.get("source_quote_timestamp") or raw_quote.get("source_quote_timestamp")
+                            raw_quote = odds_quote.setdefault("raw", {})
+                            source_ts = (odds_quote.get("source_quote_timestamp") or raw_quote.get("source_quote_timestamp")
                                          or raw_quote.get("source_opening_timestamp"))
                             if source_ts:
-                                quote["source_quote_timestamp"] = str(source_ts)
-                                if quote.get("source_marks_opening") is True:
+                                odds_quote["source_quote_timestamp"] = str(source_ts)
+                                if odds_quote.get("source_marks_opening") is True:
                                     raw_quote.setdefault("source_opening_timestamp", str(source_ts))
                                 else:
                                     raw_quote.setdefault("source_quote_timestamp", str(source_ts))
                             if row.get("odds_update_utc"):
                                 raw_quote.setdefault("source_file_updated_at", str(row.get("odds_update_utc")))
-                            quote["captured_at"] = now_utc.isoformat()
+                            odds_quote["captured_at"] = now_utc.isoformat()
                         for market_quote in row.get("_market_quotes") or []:
                             if not isinstance(market_quote, dict):
                                 continue
