@@ -306,7 +306,8 @@ def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
             if kickoff <= now:
                 continue
             match_date = str(payload.get("match_date") or canonical.split(":", 2)[1])[:10]
-            if kickoff.astimezone(ZoneInfo("Europe/London")).date().isoformat() != match_date:
+            league_timezone = ZoneInfo(LEAGUE_TIMEZONES.get(key, "UTC"))
+            if kickoff.astimezone(league_timezone).date().isoformat() != match_date:
                 skipped += 1
                 continue
             provider_id = "crawler:" + canonical
@@ -1645,11 +1646,13 @@ async def collect_registered_sources(
     derived_records_updated = 0
     block_quality_counts: dict[str, dict[str, int]] = {}
     with SessionLocal() as db:
-        records_for_derivation = list(db.scalars(select(CrawlerRecord).where(
-            CrawlerRecord.league_key == key,
-            CrawlerRecord.canonical_match_key.is_not(None),
-            CrawlerRecord.status.in_(["quarantined", "review_accepted"]),
-        )).order_by(CrawlerRecord.id.asc()).all())
+        records_for_derivation = list(db.scalars(
+            select(CrawlerRecord).where(
+                CrawlerRecord.league_key == key,
+                CrawlerRecord.canonical_match_key.is_not(None),
+                CrawlerRecord.status.in_(["quarantined", "review_accepted"]),
+            ).order_by(CrawlerRecord.id.asc())
+        ).all())
         league_payloads = [record.payload or {} for record in records_for_derivation]
         for record in records_for_derivation:
             payload = dict(record.payload or {})
