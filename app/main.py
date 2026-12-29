@@ -161,7 +161,7 @@ button:active{transform:scale(.985)}button:disabled{opacity:.55;cursor:wait}
 @media(max-width:700px){.market-grid{grid-template-columns:1fr}.section-head{align-items:center}.market-actions{grid-template-columns:1fr 100px}}
 
 </style></head><body>
-<h1>Football AI Pro 3.10</h1><p>九个成年职业联赛 · 葡超和英冠待完成数据接入与验证</p>
+<h1>Football AI Pro 3.10</h1><p>八个独立成年男子职业联赛 · 联赛数据与模型严格隔离</p>
 <section class="card"><h2>系统状态</h2><div id="status" class="status">新版页面已加载，正在连接后端…</div><small>采集仅使用独立公开网站的网络爬虫；Sportradar 与 API-Football 已从采集调度中排除。</small></section>
 <section class="card"><h2>直接运行已核验比赛</h2>
 <p><small>自动列出官方赛程已核验且赛前快照较新的比赛。列表通过仅代表基础数据门槛；运行时仍会检查联赛模型质量，未通过的比赛会被阻止，不会输出虚假概率。</small></p>
@@ -262,7 +262,7 @@ function renderPrediction(data,matchLabel){
 async function runReadyPrediction(){const id=readySel.value;if(!id){readyOut.textContent='请先选择一场已核验比赛。';return;}const matchLabel=readySel.options[readySel.selectedIndex]?.textContent||'';readyRun.disabled=true;readyOut.textContent='正在调用在线模型并写入本次运行记录…';try{const response=await fetch('/v1/predictions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({match_id:Number(id)})});const data=await response.json();if(!response.ok){readyOut.innerHTML='<div class="report"><h3>本次未生成预测</h3><p>服务器返回 HTTP '+response.status+'。</p><p>'+esc(data.detail?.message||data.detail||data.message||'请查看原始返回信息。')+'</p><details open><summary>错误详情</summary><pre>'+esc(JSON.stringify(data,null,2))+'</pre></details></div>';return;}renderPrediction(data,matchLabel);}catch(e){readyOut.textContent='运行失败：'+e.message;}finally{readyRun.disabled=false;}}
 readyRefresh.addEventListener('click',loadReadyMatches);readyRun.addEventListener('click',runReadyPrediction);readySel.addEventListener('change',()=>{const o=readySel.options[readySel.selectedIndex];if(o&&o.value){readyOut.innerHTML='<b>已选择比赛：</b><p>'+esc(o.textContent)+'</p><p>点击“运行在线模型”开始本场计算。</p>';loadEnrichment(o.value);}});
 async function fetchJson(url,timeoutMs=12000){const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),timeoutMs);try{const r=await fetch(url,{signal:controller.signal,cache:'no-store'});const body=await r.json();if(!r.ok)throw new Error('HTTP '+r.status+'：'+JSON.stringify(body));return body}catch(e){if(e.name==='AbortError')throw new Error(url+' 请求超时（12秒）');throw e}finally{clearTimeout(timer)}}
-async function init(){box.textContent='正在检查服务器、数据库和模型状态…';try{const [s,l]=await Promise.all([fetchJson('/v1/system/status'),fetchJson('/v1/leagues')]);const pm=s.prediction_engine||{};box.innerHTML='<b>系统连接正常</b><p>运行版本：'+esc(s.version)+'；环境：'+esc(s.environment)+'</p><p>数据库：'+(s.database_configured?'已配置':'未配置')+'</p><p>Sportradar：'+(sr.configured?'已配置密钥，尚需执行连接测试':'未配置密钥')+'</p><p>备用数据源 API-Football：'+(af.configured?'已配置':'未配置')+'</p><p>联赛模型：'+esc(pm.ready_leagues??0)+' / '+esc(pm.total_leagues??7)+' 个模型已就绪。注意：模型就绪不代表每场比赛均有预测资格，仍须逐场通过数据质量检查。</p><details><summary>查看系统原始状态</summary><pre>'+esc(JSON.stringify(s,null,2))+'</pre></details>';sel.innerHTML=Object.entries(l).map(([k,v])=>'<option value="'+k+'">'+v.name+'</option>').join('')}catch(e){box.innerHTML='<b>系统状态读取失败</b><p>'+esc(e.message)+'。可刷新页面重试；当前无法确认服务状态。</p>';}}
+async function init(){box.textContent='正在检查服务器、数据库和模型状态…';try{const [s,l]=await Promise.all([fetchJson('/v1/system/status'),fetchJson('/v1/leagues')]);const pm=s.prediction_engine||{};box.innerHTML='<b>系统连接正常</b><p>运行版本：'+esc(s.version)+'；环境：'+esc(s.environment)+'</p><p>数据库：'+(s.database_configured?'已配置':'未配置')+'</p><p>数据采集：独立公开多来源爬虫；Sportradar 与 API-Football 已排除。</p><p>联赛模型：'+esc(pm.ready_leagues??0)+' / '+esc(pm.total_leagues??7)+' 个模型已就绪。注意：模型就绪不代表每场比赛均有预测资格，仍须逐场通过数据质量检查。</p><details><summary>查看系统原始状态</summary><pre>'+esc(JSON.stringify(s,null,2))+'</pre></details>';sel.innerHTML=Object.entries(l).map(([k,v])=>'<option value="'+k+'">'+v.name+'</option>').join('')}catch(e){box.innerHTML='<b>系统状态读取失败</b><p>'+esc(e.message)+'。可刷新页面重试；当前无法确认服务状态。</p>';}}
 document.getElementById('matchForm').addEventListener('submit',async e=>{e.preventDefault();btn.disabled=true;try{
 const p={league_key:sel.value,home_team:document.getElementById('home').value.trim(),away_team:document.getElementById('away').value.trim(),is_adult_competition:true};
 const k=document.getElementById('kickoff').value;if(k)p.kickoff_utc=new Date(k).toISOString();
@@ -776,7 +776,7 @@ def model_status_for_league(league_key: str, db: Session = Depends(get_db)):
 @app.get("/v1/models/status")
 def model_status(db: Session = Depends(get_db)):
     """Return readiness for each independently trained league model."""
-    statuses = {key: get_league_model_status(db, key) for key in LEAGUES}
+    statuses = {key: get_league_model_status(db, key) for key in COLLECTION_LEAGUES}
     ready = sum(1 for item in statuses.values() if item.get("model_ready"))
     return {
         "status": "model_status",
@@ -808,7 +808,7 @@ def _run_all_models_synchronously() -> dict:
                 if not lock_acquired:
                     raise HTTPException(status_code=409, detail={"status": "training_already_running"})
             with Session(bind=connection) as training_db:
-                for key in LEAGUES:
+                for key in COLLECTION_LEAGUES:
                     try:
                         result = train_league_model(training_db, key)
                         if result.get("status") != "trained":
@@ -879,7 +879,7 @@ def retrain_all_models_status(db: Session = Depends(get_db)):
         "multi_market_ready_leagues": len(ready),
         "quality_ready_leagues": len(quality_ready),
         "market_quality_ready_leagues": len(market_quality_ready),
-        "total_leagues": len(LEAGUES),
+        "total_leagues": len(COLLECTION_LEAGUES),
         "ready_leagues": ready,
         "models": statuses,
         "provider_requests_made": 0,
