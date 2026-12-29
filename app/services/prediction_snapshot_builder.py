@@ -94,6 +94,26 @@ def build_recent_baseline_snapshots(league_key: str) -> dict:
                 return {"matches": n, "form": form, "goals_for_avg": round(gf/n, 3),
                         "goals_against_avg": round(ga/n, 3), "record_ids": evidence}
 
+            availability = db.scalar(select(DataSnapshot).where(
+                DataSnapshot.match_id == fixture.id,
+                DataSnapshot.source == "ESPN public availability crawler",
+            ).order_by(DataSnapshot.captured_at.desc()).limit(1))
+            availability_payload = availability.payload if availability and isinstance(availability.payload, dict) else {}
+            injury_sources = availability_payload.get("injuries") if isinstance(availability_payload.get("injuries"), dict) else {}
+            injury_reported = any(item.get("status") == "third_party_reported" for item in injury_sources.values() if isinstance(item, dict))
+            espn_lineup = availability_payload.get("lineup_status") if isinstance(availability_payload.get("lineup_status"), dict) else {}
+            squad_state = {
+                "status": "third_party_reported" if injury_reported else "not_covered",
+                "confirmed": False,
+                "source": "ESPN public soccer API" if availability else None,
+                "detail": "Third-party injury report observed; not an official club/league confirmation." if injury_reported else "No accessible third-party injury report for this fixture.",
+            }
+            lineup_state = {
+                "status": espn_lineup.get("status", "not_confirmed"),
+                "confirmed": False,
+                "source": "ESPN public soccer API" if availability else None,
+                "detail": espn_lineup.get("detail", "Official starting lineup not confirmed."),
+            }
             payload = {
                 "snapshot_scope": "pre_match_baseline",
                 "prediction_scope": "limited_1x2_historical_baseline",
@@ -113,10 +133,9 @@ def build_recent_baseline_snapshots(league_key: str) -> dict:
                     "calculation": "same-league accepted historical results only; last five available, minimum three",
                 },
                 # These are explicit availability states, never fabricated confirmations.
-                "squad_status": {"status": "not_covered", "confirmed": False,
-                                 "reason": "No verified injury/suspension source observation for this fixture."},
-                "lineup_status": {"status": "not_confirmed", "confirmed": False,
-                                  "reason": "Official starting lineups have not been verified."},
+                "squad_status": squad_state,
+                "lineup_status": lineup_state,
+                "availability_snapshot_id": availability.id if availability else None,
                 "data_limitations": ["injuries_and_suspensions_not_verified", "official_lineups_not_confirmed",
                                      "no_claim_of_full_squad_adjusted_prediction"],
                 "historical_evidence_policy": "accepted same-league adult men's records only",
