@@ -9,6 +9,15 @@ def test_health():
     assert response.status_code == 200
     assert response.json()["version"] == "3.10.0"
 
+def test_market_comparison_route_is_registered():
+    routes = [
+        route for route in app.routes
+        if getattr(route, "path", None) == "/v1/matches/{match_id}/market-comparison"
+        and "GET" in (getattr(route, "methods", set()) or set())
+    ]
+    assert len(routes) == 1
+
+
 def test_prediction_input_page():
     response = client.get("/")
     assert response.status_code == 200
