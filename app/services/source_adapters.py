@@ -25,7 +25,9 @@ class SourceConfigError(ValueError):
     pass
 
 
-EXCLUDED_PROVIDER_MARKERS = ("sportradar", "api_football", "api-football", "football-data.co.uk", "oddsportal", "betexplorer", "oddschecker")
+# These exclusions apply only to public-site crawler registrations. Authorized provider APIs,
+# including Sportradar's official API client, are handled separately and remain permitted.
+EXCLUDED_PUBLIC_CRAWLER_PROVIDER_MARKERS = ("sportradar", "api_football", "api-football", "football-data.co.uk", "oddsportal", "betexplorer", "oddschecker")
 
 _PUBLIC_SOURCE_BASE = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/data"
 _OPENFOOTBALL_BASE = "https://raw.githubusercontent.com/openfootball/football.json/master/2026-27"
@@ -305,7 +307,7 @@ def load_source_registry() -> dict[str, list[dict[str, Any]]]:
             }:
                 raise SourceConfigError(f"source for {league} requires name, url and supported format")
             provider_identity = " ".join((str(source.get("provider", "")), str(source.get("name", "")), str(source.get("url", "")))).casefold().replace(" ", "")
-            if any(marker.replace("_", "") .replace("-", "") in provider_identity.replace("_", "").replace("-", "") for marker in EXCLUDED_PROVIDER_MARKERS):
+            if any(marker.replace("_", "") .replace("-", "") in provider_identity.replace("_", "").replace("-", "") for marker in EXCLUDED_PUBLIC_CRAWLER_PROVIDER_MARKERS):
                 # Excluded provider registrations are silently omitted from the active registry.
                 continue
             if not isinstance(source.get("field_map", {}), dict):
