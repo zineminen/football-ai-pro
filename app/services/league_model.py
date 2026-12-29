@@ -930,6 +930,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     # eligible, exhausting the Render 512 MiB instance during every retry.
     deduplicated: dict[str, _TrainingRecord] = {}
     seen_event_keys: set[str] = set()
+    enhanced_feature_event_keys: set[str] = set()
     result_stream = db.execute(
         history_query.execution_options(stream_results=True, yield_per=128)
     )
@@ -951,8 +952,13 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         event_key = record.provider_match_id or f"row:{record.id}"
         seen_event_keys.add(event_key)
         current_quality = _training_data_quality(record)
-        if not current_quality[0]:
-            continue
+        if current_quality[0]:
+            enhanced_feature_event_keys.add(event_key)
+
+        # Result-verified matches must remain in the champion's chronological
+        # history even when optional technical/player/odds snapshots are absent.
+        # Those richer snapshots qualify a row for challenger feature coverage;
+        # they are not prerequisites for learning the draw label or prior draw rates.
         previous = deduplicated.get(event_key)
         if previous is None:
             deduplicated[event_key] = record
@@ -973,7 +979,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         ):
             deduplicated[event_key] = record
 
-    excluded_incomplete_count = max(0, len(seen_event_keys) - len(deduplicated))
+    excluded_incomplete_count = max(0, len(seen_event_keys) - len(enhanced_feature_event_keys))
     records = sorted(
         deduplicated.values(),
         key=lambda item: (
@@ -981,7 +987,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             item.id,
         ),
     )
-    del deduplicated, seen_event_keys, result_stream
+    enhanced_feature_eligible_count = len(enhanced_feature_event_keys)\n    del deduplicated, seen_event_keys, enhanced_feature_event_keys, result_stream
     last_training_match_at = records[-1].kickoff_utc if records else None
 
     rows, ratings, form, teams = _build_rows(records)
@@ -1020,9 +1026,9 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             "league_key": key,
             "dataset_key": league["dataset"],
             "verified_match_count": len(rows),
-            "training_quality_eligible_count": len(rows),
+            "training_quality_eligible_count": len(enhanced_feature_event_keys),
             "excluded_incomplete_match_count": excluded_incomplete_count,
-            "training_data_quality_gate": "bilateral_team_stats_plus_one_independent_feature_family",
+            "training_data_quality_gate": "verified_result_labels_for_champion; rich_pre_match_features_for_challenger",
             "team_count": len(teams),
             "minimum_match_count": MIN_TRAINING_MATCHES,
             "minimum_team_count": MIN_TEAMS,
@@ -1045,7 +1051,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             "reason": "At least two distinct kickoff-time groups are required for a leakage-safe chronological holdout.",
         }
     train_rows, validation_rows = rows[:split], rows[split:]
-    draw_data_audit = _draw_data_quality_audit(records, valid_records, challenger_rows)
+    draw_data_audit = _draw_data_quality_audit(records, valid_records, challenger_rows)\n    draw_data_audit["enhanced_feature_eligible_matches"] = enhanced_feature_eligible_count\n    draw_data_audit["enhanced_feature_coverage"] = (\n        enhanced_feature_eligible_count / len(valid_records) if valid_records else 0.0\n    )\n    draw_data_audit["result_verified_matches_retained"] = len(valid_records)
     draw_feature_diagnostics = _feature_separation_diagnostics(challenger_rows[:split])
     # Release source/audit records before the repeated nested walk-forward fits.
     del records, valid_records
