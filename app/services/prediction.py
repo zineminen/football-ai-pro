@@ -24,15 +24,25 @@ def run_prediction(db: Session, match: Match) -> dict:
         if home_id == away_id:
             raise QualityGateError("Home and away team IDs resolve to the same provider team.")
         result = predict_from_league_model(db, match.league_key, home_id, away_id, kickoff_utc=match.kickoff_utc)
-        if result.get("status") != "completed":
+        result_status = result.get("status")
+        if result_status not in {"completed", "partial"}:
             raise QualityGateError(result.get("reason", "A trained league-specific model is unavailable."))
-        run.status = "completed"
-        run.reason = "Completed using the trained league-isolated model and verified pre-match snapshot."
+        if result_status == "partial":
+            # Preserve actual model probabilities as research-only output while
+            # keeping the draw-validation gate closed for formal recommendations.
+            run.status = "partial"
+            run.reason = (result.get("draw_validation") or {}).get(
+                "reason", "Draw-specific chronological validation has not passed."
+            )
+        else:
+            run.status = "completed"
+            run.reason = "Completed using the trained league-isolated model and verified pre-match snapshot."
         run.model_version = result.get("model_version")
         run.result = result
         run.completed_at = utcnow()
         db.commit()
-        return {"run_id": run.id, **result}
+        return {"run_id": run.id, "league_key": match.league_key,
+                "model_version": result.get("model_version"), **result}
     except QualityGateError as exc:
         run.status = "blocked"
         run.reason = str(exc)
