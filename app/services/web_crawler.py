@@ -89,11 +89,15 @@ class CrawlerSourceState(Base):
 def _source_gap_flags(db, league_key: str, sources: list[dict[str, Any]]) -> dict[str, bool]:
     """Scan once per league instead of deserializing every payload per source."""
     flags = {str(source.get("name")): False for source in sources}
+    # Historical-only result archives are intentionally ignored below; exclude
+    # them in PostgreSQL instead of deserializing thousands of JSON payloads and
+    # then discarding them in Python. Keep the cursor bounded for the 512 MiB worker.
     statement = select(CrawlerRecord.payload).where(
         CrawlerRecord.league_key == league_key,
         CrawlerRecord.canonical_match_key.is_not(None),
         CrawlerRecord.status == "quarantined",
-    ).execution_options(stream_results=True, yield_per=8)
+        CrawlerRecord.payload["historical_only"].as_string().is_distinct_from("true"),
+    ).execution_options(stream_results=True, yield_per=64)
     result = db.execute(statement)
     try:
         for row in result:
@@ -1840,7 +1844,7 @@ async def _collect_registered_sources_unlocked(
     # The full league history remains a read-only feature input, not a repeated target set.
     touched_record_ids: set[int] = set()
     touched_match_dates: set[str] = set()
-    logger.info("crawler source-gap scan start league=%s batch=8", key)
+    logger.info("crawler source-gap scan start league=%s batch=64", key)
     with SessionLocal() as db:
         source_gap_flags = _source_gap_flags(db, key, sources)
     logger.info(
