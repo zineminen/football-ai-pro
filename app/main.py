@@ -766,7 +766,7 @@ def model_status(db: Session = Depends(get_db)):
     return {
         "status": "model_status",
         "ready_leagues": ready,
-        "total_leagues": len(LEAGUES),
+        "total_leagues": len(MODEL_LEAGUES),
         "models": statuses,
         "prediction_scope": "per-league module readiness; each match still requires verified fresh pre-match data",
         "multi_market_ready_leagues": sum(1 for item in statuses.values() if item.get("multi_market_ready")),
