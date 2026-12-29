@@ -704,6 +704,10 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
         retained_market_quotes.extend({**quote, "_source_name": source_name} for quote in incoming_market_quotes
                                       if isinstance(quote, dict))
         merged["_market_quotes"] = retained_market_quotes
+    if source_name == "open-matchday-odds-markets":
+        # Aggregated _odds_quotes are persisted in odds_market_snapshots;
+        # discard the duplicated raw selection matrix from legacy payloads.
+        merged.pop("_market_quotes", None)
     for list_field in ("goal_events", "event_timeline", "shot_map", "postmatch_player_stats"):
         incoming_items = incoming.get(list_field)
         if isinstance(incoming_items, list) and incoming_items:
