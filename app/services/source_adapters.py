@@ -762,6 +762,8 @@ def _parse_open_matchday_records(records: list[dict[str, Any]], source_config: d
         return output
 
     if kind == "odds_markets":
+        # Keep compact aggregated opening/current quotes; do not retain a second
+        # raw selection matrix in CrawlerRecord payloads (it exceeded 512 MiB).
         # Keep core full-time markets; skip the large correct-score and split-period matrices.
         market_map = {
             "asian_handicap": "asian_handicap",
