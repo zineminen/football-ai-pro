@@ -1347,7 +1347,9 @@ async def sync_match_fixture(match_id: int, db: Session = Depends(get_db)):
         }) from None
 
 
-# Manual match creation is intentionally disabled; prediction UI only selects pre-existing verified fixtures.\n\n@app.get("/v1/matches/{match_id}/market-comparison")
+# Manual match creation is intentionally disabled; prediction UI only selects pre-existing verified fixtures.
+
+@app.get("/v1/matches/{match_id}/market-comparison")
 def match_market_comparison(match_id: int, db: Session = Depends(get_db)):
     """Return only timestamp-verified, fresh pre-kickoff Asian handicap quotes."""
     match = db.get(Match, match_id)
