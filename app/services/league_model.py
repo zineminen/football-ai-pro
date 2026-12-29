@@ -1057,7 +1057,12 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             "reason": "At least two distinct kickoff-time groups are required for a leakage-safe chronological holdout.",
         }
     train_rows, validation_rows = rows[:split], rows[split:]
-    draw_data_audit = _draw_data_quality_audit(records, valid_records, challenger_rows)\n    draw_data_audit["enhanced_feature_eligible_matches"] = enhanced_feature_eligible_count\n    draw_data_audit["enhanced_feature_coverage"] = (\n        enhanced_feature_eligible_count / len(valid_records) if valid_records else 0.0\n    )\n    draw_data_audit["result_verified_matches_retained"] = len(valid_records)
+    draw_data_audit = _draw_data_quality_audit(records, valid_records, challenger_rows)
+    draw_data_audit["enhanced_feature_eligible_matches"] = enhanced_feature_eligible_count
+    draw_data_audit["enhanced_feature_coverage"] = (
+        enhanced_feature_eligible_count / len(valid_records) if valid_records else 0.0
+    )
+    draw_data_audit["result_verified_matches_retained"] = len(valid_records)
     draw_feature_diagnostics = _feature_separation_diagnostics(challenger_rows[:split])
     # Release source/audit records before the repeated nested walk-forward fits.
     del records, valid_records
