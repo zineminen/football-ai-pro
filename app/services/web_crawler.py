@@ -1619,13 +1619,29 @@ async def collect_registered_sources(
             result = {"source": name, "provider": provider,
                       "format": fmt, "url": url, "status": "failed",
                       "rows_seen": 0, "stored": 0}
-            with SessionLocal() as db:
-                due, due_reason = _source_refresh_due(db, key, source, now_utc)
+            try:
+                with SessionLocal() as db:
+                    due, due_reason = _source_refresh_due(db, key, source, now_utc)
+            except Exception as exc:
+                result.update({
+                    "status": "source_state_check_failed",
+                    "reason": f"isolated_source_state_failure:{type(exc).__name__}",
+                })
+                source_results.append(result)
+                continue
             if not due:
                 result.update({"status": "skipped_fresh", "skip_reason": due_reason})
                 source_results.append(result)
                 continue
-            _record_source_state(key, name, status="fetching", attempted_at=now_utc)
+            try:
+                _record_source_state(key, name, status="fetching", attempted_at=now_utc)
+            except Exception as exc:
+                result.update({
+                    "status": "source_state_write_failed",
+                    "reason": f"isolated_source_state_failure:{type(exc).__name__}",
+                })
+                source_results.append(result)
+                continue
             request_headers = {}
             understat_errors = []
             if provider == "understat":
