@@ -7,6 +7,7 @@ from app.config import settings
 from app.database import SessionLocal
 from app.services.historical_dataset import validate_historical_batch
 from app.services.historical_repository import deduplicate_historical_match_records, persist_historical_import
+from app.services.resource_gate import HEAVY_OPERATION_LOCK
 
 router = APIRouter()
 PERSIST_CHUNK_SIZE = 50
@@ -51,9 +52,10 @@ def deduplicate_history_records(
     expected = settings.fap_collection_token
     if not expected or not x_collection_token or not secrets.compare_digest(x_collection_token, expected):
         raise HTTPException(status_code=401, detail={"status": "unauthorized"})
-    with SessionLocal() as db:
-        result = deduplicate_historical_match_records(db)
-        db.commit()
+    with HEAVY_OPERATION_LOCK:
+        with SessionLocal() as db:
+            result = deduplicate_historical_match_records(db)
+            db.commit()
     return {"status": "deduplicated", **result}
 
 
@@ -86,32 +88,40 @@ def import_public_efl_history(
         ):
             raise HTTPException(status_code=400, detail={"status": "source_or_cross_check_gate_failed"})
 
-    # Validate the submitted batch once (preserving batch-wide duplicate/conflict
-    # detection), then persist in small independent transactions. This prevents
-    # the free 512 MiB API instance from materializing hundreds of ORM rows and
-    # their JSON evidence snapshots in one transaction.
-    outcomes = validate_historical_batch(records)
-    counts = Counter(item["status"] for item in outcomes)
-    persistence = {
-        "inserted": 0,
-        "already_present": 0,
-        "deduplication": {
-            "duplicate_groups_merged": 0,
-            "duplicate_rows_removed": 0,
-            "conflict_groups_quarantined": 0,
-        },
-    }
-    for start in range(0, len(outcomes), PERSIST_CHUNK_SIZE):
-        chunk = outcomes[start:start + PERSIST_CHUNK_SIZE]
-        with SessionLocal() as db:
-            persisted = persist_historical_import(db, chunk)
-        persistence["inserted"] += int(persisted.get("inserted", 0) or 0)
-        persistence["already_present"] += int(persisted.get("already_present", 0) or 0)
-        dedupe = persisted.get("deduplication") or {}
-        for key in persistence["deduplication"]:
-            persistence["deduplication"][key] += int(dedupe.get(key, 0) or 0)
+    # Share the same process-local memory gate as model training and full-league
+    # crawling. Without this, 400-record imports can overlap a crawler/trainer on
+    # the 512 MiB Render instance and trigger repeated OOM restarts.
+    with HEAVY_OPERATION_LOCK:
+        outcomes = validate_historical_batch(records)
+        counts = Counter(item["status"] for item in outcomes)
+        persistence = {
+            "inserted": 0,
+            "already_present": 0,
+            "deduplication": {
+                "duplicate_groups_merged": 0,
+                "duplicate_rows_removed": 0,
+                "conflict_groups_quarantined": 0,
+            },
+        }
+        for start in range(0, len(outcomes), PERSIST_CHUNK_SIZE):
+            chunk = outcomes[start:start + PERSIST_CHUNK_SIZE]
+            with SessionLocal() as db:
+                persisted = persist_historical_import(db, chunk)
+            persistence["inserted"] += int(persisted.get("inserted", 0) or 0)
+            persistence["already_present"] += int(persisted.get("already_present", 0) or 0)
+            dedupe = persisted.get("deduplication") or {}
+            for key in persistence["deduplication"]:
+                persistence["deduplication"][key] += int(dedupe.get(key, 0) or 0)
 
-    return {
+        return {
+            "status": "imported",
+            "league_key": "EFL_CHAMPIONSHIP",
+            "dataset_key": "efl_championship",
+            "accepted": counts.get("accepted", 0),
+            "quarantined": counts.get("quarantined", 0),
+            "persistence": persistence,
+            "reasons": dict(Counter(reason for item in outcomes for reason in item.get("reasons", []))),
+        }    return {
         "status": "imported",
         "league_key": "EFL_CHAMPIONSHIP",
         "dataset_key": "efl_championship",
