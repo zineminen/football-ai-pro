@@ -67,6 +67,21 @@ def _stats_family(stats: Any) -> bool:
             return False
     return True
 
+def _pre_match_technical_family(snapshot: Any) -> bool:
+    """Accept verified bilateral pre-kickoff trends as usable model features."""
+    if not isinstance(snapshot, dict):
+        return False
+    # These are the exact technical fields consumed by model_challenger's
+    # pre-match feature context. The snapshot's source-date guard is validated
+    # separately before this function is called.
+    for metric in ("shots", "shots_on_target", "corners", "rolling_possession"):
+        values = snapshot.get(metric)
+        if not isinstance(values, dict):
+            return False
+        if not (_present(values.get("home")) and _present(values.get("away"))):
+            return False
+    return True
+
 
 def _validated_pre_match_derived(payload: dict[str, Any], field: str, block_name: str, kickoff: datetime) -> dict[str, Any]:
     """Return only derived snapshots whose maximum source date is before kickoff."""
@@ -283,21 +298,32 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
             player_stats = payload.get("postmatch_player_stats")
             pre_match_player_form = _validated_pre_match_derived(payload, "derived_player_form", "08_player_form", kickoff)
             pre_match_team_trends = _validated_pre_match_derived(payload, "derived_team_technical_trends", "07_team_technical_trends", kickoff)
+            postmatch_stats_complete = _stats_family(stats)
+            prematch_trends_complete = _pre_match_technical_family(pre_match_team_trends)
             feature_families = {
-                "team_stats_minimum_package": _stats_family(stats),
-                "xg_available": isinstance(stats, dict) and isinstance(stats.get("xg"), dict) and _present(stats["xg"].get("home")) and _present(stats["xg"].get("away")),
+                "team_stats_minimum_package": postmatch_stats_complete or prematch_trends_complete,
+                "team_stats_source": (
+                    "verified_pre_match_derived_trends" if prematch_trends_complete
+                    else "same_match_postmatch_stats_lagged_for_future_fixtures"
+                    if postmatch_stats_complete else "missing"
+                ),
+                "pre_match_technical_trends": prematch_trends_complete,
+                "xg_available": (
+                    isinstance(stats, dict) and isinstance(stats.get("xg"), dict)
+                    and _present(stats["xg"].get("home")) and _present(stats["xg"].get("away"))
+                ),
                 "verified_pre_match_odds": _verified_odds_family(payload, kickoff),
                 "player_match_stats": isinstance(player_stats, list) and len(player_stats) >= 10,
                 "pre_match_player_form": _has_player_form(pre_match_player_form),
             }
-            # The bilateral technical package is mandatory. A second independent
-            # evidence family may be verified pre-match odds, xG, or player form.
+            # Do not count xG twice when it is part of the same pre-match trend
+            # snapshot. Require a genuinely separate odds/player evidence family.
+            secondary_families = (
+                "verified_pre_match_odds", "player_match_stats", "pre_match_player_form",
+            )
             if (
                 not feature_families["team_stats_minimum_package"]
-                or sum(bool(feature_families[name]) for name in (
-                    "xg_available", "verified_pre_match_odds",
-                    "player_match_stats", "pre_match_player_form",
-                )) < 1
+                or not any(feature_families[name] for name in secondary_families)
             ):
                 skipped_quality += 1
                 continue
