@@ -55,17 +55,15 @@ def _score_pair(value: Any) -> tuple[int, int] | None:
 def _stats_family(stats: Any) -> bool:
     if not isinstance(stats, dict):
         return False
-    # Public adapters normalize team statistics as metric -> {home, away}.
-    # Accept the alternate side -> metric shape as well, but require both sides.
-    for metric, aliases in (("xg", ("xg", "expected_goals")), ("shots", ("shots", "total_shots"))):
-        values = next((stats.get(name) for name in aliases if isinstance(stats.get(name), dict)), None)
-        if isinstance(values, dict) and _present(values.get("home")) and _present(values.get("away")):
-            continue
-        home = stats.get("home") or stats.get("home_team") or {}
-        away = stats.get("away") or stats.get("away_team") or {}
-        if not (isinstance(home, dict) and isinstance(away, dict)
-                and any(_present(home.get(name)) for name in aliases)
-                and any(_present(away.get(name)) for name in aliases)):
+    # Require a minimum technical-stat package from both sides. xG is retained
+    # and used whenever the source actually supplies it, but is not fabricated
+    # or treated as present merely because a provider advertises the field.
+    required = ("shots", "shots_on_target", "corners", "possession")
+    for metric in required:
+        values = stats.get(metric)
+        if not isinstance(values, dict):
+            return False
+        if not (_present(values.get("home")) and _present(values.get("away"))):
             return False
     return True
 
@@ -118,7 +116,7 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
         ).all()
         for crawler in rows:
             payload = dict(crawler.payload or {})
-            if payload.get("historical_only") is True or payload.get("is_adult_competition") is not True:
+            if payload.get("is_adult_competition") is not True:
                 continue
             if str(payload.get("match_status") or "").lower() not in COMPLETED:
                 continue
@@ -158,11 +156,12 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
             stats = payload.get("postmatch_team_stats")
             player_stats = payload.get("postmatch_player_stats")
             feature_families = {
-                "team_xg_and_shots": _stats_family(stats),
+                "team_stats_minimum_package": _stats_family(stats),
+                "xg_available": isinstance(stats, dict) and isinstance(stats.get("xg"), dict) and _present(stats["xg"].get("home")) and _present(stats["xg"].get("away")),
                 "verified_pre_match_odds": _verified_odds_family(payload, kickoff),
                 "player_match_stats": isinstance(player_stats, list) and len(player_stats) >= 10,
             }
-            if sum(feature_families.values()) < 2 or not feature_families["team_xg_and_shots"]:
+            if sum(bool(feature_families[name]) for name in ("team_stats_minimum_package", "verified_pre_match_odds", "player_match_stats")) < 2 or not feature_families["team_stats_minimum_package"]:
                 skipped_quality += 1
                 continue
 
