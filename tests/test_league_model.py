@@ -325,7 +325,7 @@ def test_expanded_challenger_builds_only_pre_kickoff_features_and_serializable_s
     rows, state, group_keys = build_challenger_rows(records)
     assert len(rows) == 120
     assert len(group_keys) == 120
-    assert len(CHALLENGER_FEATURE_ORDER) >= 52
+    assert len(CHALLENGER_FEATURE_ORDER) >= 62
     assert all(len(features) == len(CHALLENGER_FEATURE_ORDER) for features, _ in rows)
     assert {
         "absolute_elo_gap",
@@ -365,6 +365,16 @@ def test_expanded_challenger_builds_only_pre_kickoff_features_and_serializable_s
         "home_recent_market_win_probability",
         "away_recent_market_win_probability",
         "combined_recent_market_draw_probability",
+        "home_recent_player_xg",
+        "away_recent_player_xg",
+        "home_recent_player_goal_contributions",
+        "away_recent_player_goal_contributions",
+        "home_recent_player_key_passes",
+        "away_recent_player_key_passes",
+        "home_recent_player_defensive_actions",
+        "away_recent_player_defensive_actions",
+        "home_recent_player_rating",
+        "away_recent_player_rating",
     }.issubset(set(CHALLENGER_FEATURE_ORDER))
     # The first fixture has no prior team history; no future/current score can leak into it.
     assert rows[0][0] == [1.0] + [0.0] * (len(CHALLENGER_FEATURE_ORDER) - 1)
