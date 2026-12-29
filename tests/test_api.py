@@ -389,19 +389,16 @@ def test_retrain_all_status_does_not_count_unvalidated_models_as_quality_ready(m
     assert body["status"] == "partial"
 
 
-def test_only_public_efl_history_import_router_is_mounted():
-    public_path = "/v1/history/public-import/efl-championship"
-    health_path = public_path + "/health"
-    post_routes = [route for route in app.routes
-                   if getattr(route, "path", None) == public_path
-                   and "POST" in (getattr(route, "methods", set()) or set())]
-    get_routes = [route for route in app.routes
-                  if getattr(route, "path", None) == health_path
-                  and "GET" in (getattr(route, "methods", set()) or set())]
+def test_only_public_efl_history_import_router_is_mounted(monkeypatch):
     import app.main as main
-    assert len(post_routes) == 1
-    assert len(get_routes) == 1
-    assert post_routes[0].endpoint.__module__ == "app.services.public_efl_import"
+
+    public_path = "/v1/history/public-import/efl-championship"
+    monkeypatch.setattr(main.settings, "fap_collection_token", "unit-test-collection-token")
+    health = client.get(public_path + "/health")
+    assert health.status_code == 200
+    assert health.json()["status"] == "ready"
+    unauthorized = client.post(public_path, json={"records": []})
+    assert unauthorized.status_code == 401
     assert not any(
         getattr(route, "path", "").startswith("/v1/history/import/")
         for route in app.routes
