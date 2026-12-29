@@ -271,6 +271,14 @@ def _fixture_identity_evidence(
         if isinstance(item, dict) and isinstance(item.get("field_values"), dict)
         and item.get("field_values")
     }
+    # Only sources whose current observation contains a parseable kickoff may
+    # contribute precise kickoff evidence from legacy conflict records.
+    sources_with_current_kickoff = {
+        str(item.get("source"))
+        for item in observations
+        if isinstance(item, dict) and isinstance(item.get("field_values"), dict)
+        and _parse_aware_utc(item["field_values"].get("kickoff_utc")) is not None
+    }
     for observation in observations:
         if not isinstance(observation, dict):
             continue
@@ -309,8 +317,8 @@ def _fixture_identity_evidence(
     for conflict in payload.get("_field_conflicts") or []:
         if not isinstance(conflict, dict) or conflict.get("field") != "kickoff_utc":
             continue
-        source = conflict.get("incoming_source")
-        if source not in identity_sources:
+        source = str(conflict.get("incoming_source") or "")
+        if source not in identity_sources or source not in sources_with_current_kickoff:
             continue
         parsed_kickoff = _parse_aware_utc(conflict.get("incoming_value"))
         if parsed_kickoff:
