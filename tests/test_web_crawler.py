@@ -1,4 +1,4 @@
-from app.services.web_crawler import CRAWLER_LEAGUES, _parse_fd_csv, validate_record
+from app.services.web_crawler import CRAWLER_LEAGUES, FEATURE_DERIVATION_RECORD_STATUSES, _parse_fd_csv, validate_record
 
 
 def test_crawler_scope_is_derived_from_enabled_existing_league_models():
@@ -1046,3 +1046,10 @@ def test_openfootball_identity_only_feed_skips_finished_history_rows():
     assert rows[0]["match_status"] == "scheduled"
     assert rows[0]["identity_only_date"] is True
     assert "kickoff_utc" not in rows[0]
+
+
+def test_training_promoted_matches_remain_available_for_lagged_feature_derivation():
+    assert "quarantined" in FEATURE_DERIVATION_RECORD_STATUSES
+    assert "review_accepted" in FEATURE_DERIVATION_RECORD_STATUSES
+    assert "training_promoted" in FEATURE_DERIVATION_RECORD_STATUSES
+    assert "rejected" not in FEATURE_DERIVATION_RECORD_STATUSES
