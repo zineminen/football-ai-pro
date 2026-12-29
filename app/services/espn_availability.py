@@ -26,6 +26,19 @@ def _norm(value: Any) -> str:
     return re.sub(r"[^a-z0-9]", "", str(value or "").casefold())
 
 
+def _contains_lineup_data(value: Any) -> bool:
+    lineup_keys = {"lineups", "startingxi", "starting_xi", "starters", "startingplayers"}
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if re.sub(r"[^a-z0-9]", "", str(key).casefold()) in lineup_keys and item:
+                return True
+            if _contains_lineup_data(item):
+                return True
+    elif isinstance(value, list):
+        return any(_contains_lineup_data(item) for item in value)
+    return False
+
+
 def _events_by_match(scoreboard: dict, fixtures: list[Match]) -> dict[int, dict]:
     events = scoreboard.get("events") if isinstance(scoreboard.get("events"), list) else []
     result = {}
@@ -165,9 +178,9 @@ async def collect_espn_availability(league_key: str) -> dict:
                         "fixture_match": event,
                         "injuries": injuries,
                         "lineup_status": {
-                            "status": "not_confirmed",
+                            "status": "third_party_reported" if _contains_lineup_data(summary_payload) else "not_confirmed",
                             "official_confirmation": False,
-                            "detail": "ESPN summary response retained for inspection; no confirmed starting XI is asserted unless explicitly present in the source.",
+                            "detail": "ESPN third-party lineup fields are retained when present; this crawler does not label them official or confirmed.",
                             "summary_endpoint_status": summary_state,
                         },
                         "summary": summary_payload,
