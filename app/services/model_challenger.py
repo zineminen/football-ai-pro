@@ -495,6 +495,18 @@ def _pre_match_feature_context(raw_record: dict[str, Any], kickoff: datetime | N
                         except (TypeError, ValueError):
                             pass
             context[side] = values
+        if "xg_for" in context.get("home", {}):
+            context["home"]["xg_data_available"] = 1.0
+        if "xg_for" in context.get("away", {}):
+            context["away"]["xg_data_available"] = 1.0
+        if "shots_for" in context.get("away", {}):
+            context.setdefault("home", {})["shots_against"] = context["away"]["shots_for"]
+        if "shots_for" in context.get("home", {}):
+            context.setdefault("away", {})["shots_against"] = context["home"]["shots_for"]
+        if "xg_for" in context.get("away", {}):
+            context.setdefault("home", {})["xg_against"] = context["away"]["xg_for"]
+        if "xg_for" in context.get("home", {}):
+            context.setdefault("away", {})["xg_against"] = context["home"]["xg_for"]
 
     players = validated_snapshot("pre_match_player_form")
     appearances = players.get("player_last10_appearances") if players else None
