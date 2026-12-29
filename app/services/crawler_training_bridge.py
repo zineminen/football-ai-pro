@@ -110,8 +110,10 @@ def _verified_odds_family(payload: dict[str, Any], kickoff: datetime) -> bool:
         raw = quote.get("raw") if isinstance(quote.get("raw"), dict) else {}
         timestamp = _aware(
             quote.get("source_quote_timestamp")
+            or quote.get("captured_at")
             or raw.get("source_quote_timestamp")
             or raw.get("source_opening_timestamp")
+            or raw.get("captured_at")
         )
         if timestamp is not None and timestamp < kickoff and isinstance(quote.get("decimal_odds"), dict):
             return True
