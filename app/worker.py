@@ -15,7 +15,7 @@ from app.database import Base, engine, SessionLocal
 from app.models import TrainingJob, WorkerHeartbeat
 from app.models_history import HistoricalMatchRecord  # register all tables
 from app.services.league_model import train_league_model
-from app.services.resource_gate import HEAVY_OPERATION_LOCK
+from app.services.resource_gate import heavy_operation
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 log = logging.getLogger("fapro.worker")
@@ -73,8 +73,11 @@ def _execute(job_id: int) -> None:
             return
         league = job.league_key
         try:
-            with HEAVY_OPERATION_LOCK:
+            log.info("training job waiting for memory gate job=%s league=%s", job.id, league)
+            with heavy_operation(f"training:{job.id}:{league}"):
+                log.info("training job acquired memory gate job=%s league=%s", job.id, league)
                 result = train_league_model(db, league)
+            log.info("training job released memory gate job=%s league=%s", job.id, league)
             db.refresh(job)
             job.result = result if isinstance(result, dict) else {"result": str(result)}
             if result.get("status") == "trained":
