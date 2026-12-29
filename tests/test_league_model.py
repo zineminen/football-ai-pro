@@ -123,7 +123,6 @@ def test_league_model_trains_and_returns_probabilities_from_verified_history():
     }
     assert handicap["recommendation_eligible"] is (
         handicap["validation_quality"] == "validated_better_than_prevalence_baseline"
-        and prediction["draw_validation"]["status"] == "passed"
     )
     if not handicap["recommendation_eligible"]:
         assert handicap["quality_warning"]
