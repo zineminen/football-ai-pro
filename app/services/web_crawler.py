@@ -307,8 +307,8 @@ def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
             kickoff = datetime.fromisoformat(qualified[0][0])
             if kickoff <= now:
                 continue
-            match_date = str(payload.get("match_date") or canonical.split(":", 2)[1])[:10]
-            if _league_local_match_date(key, kickoff) != match_date:
+            match_date = _date_key(payload.get("match_date") or canonical.split(":", 2)[1])
+            if not match_date or _league_local_match_date(key, kickoff) != match_date:
                 skipped += 1
                 continue
             provider_id = "crawler:" + canonical
@@ -436,7 +436,9 @@ def canonical_match_key(league_key: str, row: dict[str, Any]) -> str | None:
     home, away = _identity_team(row.get('home_team')), _identity_team(row.get('away_team'))
     kickoff, match_date = row.get('kickoff_utc'), row.get('match_date')
     if match_date:
-        match_date = str(match_date)[:10]
+        match_date = _date_key(match_date)
+        if not match_date:
+            return None
     elif kickoff:
         try:
             dt = datetime.fromisoformat(str(kickoff).replace('Z', '+00:00'))
