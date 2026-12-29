@@ -30,6 +30,7 @@ from app.database import Base, SessionLocal
 from app.leagues import LEAGUES
 from app.models import utcnow, Match, DataSnapshot, OddsMarketSnapshot
 from app.services.prediction_snapshot_builder import build_recent_baseline_snapshots
+from app.services.espn_availability import collect_espn_availability
 
 router = APIRouter()
 
@@ -1950,11 +1951,16 @@ async def collect_registered_sources(
 
     if promotion_summary is None:
         promotion_summary = promote_verified_upcoming_fixtures(key)
+    try:
+        availability_summary = await collect_espn_availability(key)
+    except Exception as exc:
+        availability_summary = {"status": "failed", "error": type(exc).__name__}
     return {"status": "completed", "league_key": key, "sources_attempted": len(sources),
             "derived_records_updated": derived_records_updated,
             "block_quality_counts": block_quality_counts,
             "sources_parsed": sum(1 for x in source_results if x["status"] in {"parsed", "partial"}),
             "sources_skipped_fresh": sum(1 for x in source_results if x["status"] == "skipped_fresh"),
             "rows_seen": total_seen, "stored": total_stored, "training_imported": 0,
-            **promotion_summary, "source_results": source_results,
+            **promotion_summary, "availability_collection": availability_summary,
+            "source_results": source_results,
             "note": "Cross-checked upcoming adult fixtures may be promoted to matches; all unverified records remain quarantined and no training data is modified."}
