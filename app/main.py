@@ -62,12 +62,13 @@ app.include_router(web_crawler_router)
 app.include_router(api_football_checks_router)
 
 
-# Run the registered public-source crawler inside the existing API service.
-# EPL and EFL Championship are collected by the scheduled GitHub workflow.
-# The in-service loop handles the other six targets to prevent duplicate concurrent runs.
+# Run all eight active adult men's league collectors inside the API service.
+# GitHub-hosted runners are blocked by the public edge challenge on collection POSTs;
+# a single in-service scheduler is therefore the authoritative collection trigger.
+# Collections are awaited serially so they cannot overlap one another.
 COLLECTION_LEAGUES = (
-    "LALIGA", "SERIE_A", "BUNDESLIGA", "LIGUE_1",
-    "J_LEAGUE", "A_LEAGUE_MEN",
+    "EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A",
+    "BUNDESLIGA", "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN",
 )
 
 # Model status and retraining cover the eight active adult men's target leagues.
@@ -76,9 +77,8 @@ COLLECTION_INTERVAL_SECONDS = 300
 
 
 async def _registered_collection_loop():
-    # Let the serialized EPL/Championship GitHub collection finish before
-    # the six remaining league collectors begin, avoiding overlapping load.
-    await asyncio.sleep(600)
+    # Start after the API has completed startup and database initialization.
+    await asyncio.sleep(120)
     logger.info("public crawler background loop started")
     while True:
         if not settings.fap_collection_token:
@@ -101,8 +101,8 @@ async def _registered_collection_loop():
                 )
                 logger.info(
                     "public crawler promotion league=%s promoted=%s skipped_unverified=%s",
-                    league_key, result.get("fixtures_promoted", 0),
-                    result.get("fixtures_skipped_unverified", 0),
+                    league_key, result.get("history_promoted", result.get("fixtures_promoted", 0)),
+                    result.get("history_skipped_quality", result.get("fixtures_skipped_unverified", 0)),
                 )
             except Exception:
                 logger.exception("public crawler failed for league=%s", league_key)
