@@ -320,7 +320,8 @@ def test_expanded_challenger_builds_only_pre_kickoff_features_and_serializable_s
     rows, state, group_keys = build_challenger_rows(records)
     assert len(rows) == 120
     assert len(group_keys) == 120
-    assert all(len(features) == len(CHALLENGER_FEATURE_ORDER) == 25 for features, _ in rows)
+    assert len(CHALLENGER_FEATURE_ORDER) == 35
+    assert all(len(features) == len(CHALLENGER_FEATURE_ORDER) for features, _ in rows)
     assert {
         "absolute_elo_gap",
         "absolute_recent_points_gap",
@@ -338,9 +339,19 @@ def test_expanded_challenger_builds_only_pre_kickoff_features_and_serializable_s
         "absolute_venue_points_gap",
         "combined_venue_goals_for",
         "combined_venue_goals_against",
+        "home_recent_goal_difference_volatility",
+        "away_recent_goal_difference_volatility",
+        "absolute_goal_difference_volatility_gap",
+        "combined_recent_total_goals_volatility",
+        "absolute_recent_goals_for_gap",
+        "absolute_recent_goals_against_gap",
+        "absolute_recent_total_goals_gap",
+        "points_gap_x_combined_draw_rate",
+        "goal_difference_gap_x_head_to_head_draw_rate",
+        "recent_draw_rate_gap",
     }.issubset(set(CHALLENGER_FEATURE_ORDER))
     # The first fixture has no prior team history; no future/current score can leak into it.
-    assert rows[0][0] == [1.0] + [0.0] * 24
+    assert rows[0][0] == [1.0] + [0.0] * (len(CHALLENGER_FEATURE_ORDER) - 1)
     assert set(state) == {"team_ratings", "team_histories", "pair_histories", "feature_order"}
     assert state["feature_order"] == CHALLENGER_FEATURE_ORDER
     assert all(len(history) <= 30 for history in state["team_histories"].values())
@@ -500,9 +511,11 @@ def test_draw_validation_gate_requires_precision_above_prevalence_and_minimum_re
                 "challenger": {
                     "actual_counts": {"home_win": 430, "draw": 270, "away_win": 300},
                     "predicted_counts": {"home_win": 800, "draw": 100, "away_win": 100},
-                    "draw_top_picks": 100,
-                    "draw_recall": 0.08,
-                    "draw_precision": 0.42,
+                    "draw_top_picks": 227,
+                    "draw_recall": 0.80,
+                    "draw_precision": 0.95,
+                    "draw_f1": 0.869,
+                    "draw_ece": 0.02,
                 }
             }
         }
