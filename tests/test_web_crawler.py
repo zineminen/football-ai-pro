@@ -724,3 +724,12 @@ def test_legacy_day_first_dates_are_normalized_before_form_derivation():
         ],
     )
     assert derived["last5_results"]["home"] == ["W"]
+
+
+def test_canonical_fixture_identity_normalizes_day_first_dates():
+    from app.services.web_crawler import canonical_match_key
+
+    assert canonical_match_key(
+        "EPL",
+        {"home_team": "Arsenal", "away_team": "Chelsea", "match_date": "20/12/2025"},
+    ) == "EPL:2025-12-20:arsenal:chelsea"
