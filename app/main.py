@@ -224,7 +224,7 @@ async function loadEnrichment(matchId){
   const espnInjuries=injuryPayload.injuries||{};
   const espnInjuryCount=['home','away'].reduce((n,side)=>n+Number(espnInjuries[side]?.record_count||0),0);
   const injuryText=injury?(injury.source==='ESPN public availability crawler'?'ESPN第三方伤停报告：'+espnInjuryCount+'条（不等同官方确认）':'已获取 '+esc(injuryPayload.record_count??'—')+' 条赛季缺阵记录'):'尚无成功快照';
-  const lineupConfirmed=lineupPayload.lineup_status?.status==='not_confirmed'?'ESPN未提供已确认首发':lineupPayload.lineups_confirmed===true?'上游标记为已确认':lineupPayload.lineups_confirmed===false?'上游尚未确认':'确认状态未提供';
+  const lineupConfirmed=lineupPayload.lineup_status?.status==='not_confirmed'?'ESPN未提供已确认首发':lineupPayload.lineup_status?.status==='third_party_reported'?'ESPN第三方首发相关数据已出现，尚非官方确认':lineupPayload.lineups_confirmed===true?'上游标记为已确认':lineupPayload.lineups_confirmed===false?'上游尚未确认':'确认状态未提供';
   const lineupText=lineup?('已取得比赛名单/摘要响应；'+lineupConfirmed):'尚无成功快照';
   const oddsPayload=odds?.payload||{};
   const markets=Array.isArray(oddsPayload.markets)?oddsPayload.markets:[];
