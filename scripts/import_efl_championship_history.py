@@ -200,6 +200,9 @@ def main():
         "already_present": already_present,
         "deduplication": deduplication,
         "kickoff_precision": "date_only",
+        "draw_validation": model_status.get("draw_validation"),
+        "draw_data_quality_audit": (model_status.get("metrics") or {}).get("draw_data_quality_audit"),
+        "draw_feature_separation": (model_status.get("metrics") or {}).get("draw_feature_separation"),
         "training": training,
     }, ensure_ascii=False))
 
