@@ -211,217 +211,227 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                 team_ids.setdefault(_identity_team(home_team, key), home_team_id)
             if away_team and away_team_id:
                 team_ids.setdefault(_identity_team(away_team, key), away_team_id)
-        rows = db.scalars(
-            select(CrawlerRecord).where(
+        row_ids = db.scalars(
+            select(CrawlerRecord.id).where(
                 CrawlerRecord.league_key == key,
                 CrawlerRecord.status == "quarantined",
                 CrawlerRecord.canonical_match_key.is_not(None),
             ).order_by(CrawlerRecord.id.asc())
         ).all()
-        for crawler in rows:
-            payload = dict(crawler.payload or {})
-            if payload.get("is_adult_competition") is not True:
-                continue
-            if str(payload.get("match_status") or "").lower() not in COMPLETED:
-                continue
-            if YOUTH_MARKERS.search(" ".join(str(payload.get(k) or "") for k in ("competition", "home_team", "away_team"))):
-                continue
-            home, away = str(payload.get("home_team") or "").strip(), str(payload.get("away_team") or "").strip()
-            home_key, away_key = _identity_team(home, key), _identity_team(away, key)
-            home_id, away_id = team_ids.get(home_key, home_key), team_ids.get(away_key, away_key)
-            kickoff = _aware(payload.get("kickoff_utc"))
-            label = payload.get("result_label") if isinstance(payload.get("result_label"), dict) else {}
-            score = _score_pair(label)
-            if not (home_id and away_id and home_id != away_id and kickoff and score):
-                skipped_identity += 1
-                continue
+        # Full JSON evidence can be large; process a bounded set of crawler rows
+        # and commit each chunk instead of retaining every ORM payload at once.
+        for batch_start in range(0, len(row_ids), 25):
+            batch_ids = row_ids[batch_start:batch_start + 25]
+            rows = db.scalars(
+                select(CrawlerRecord).where(CrawlerRecord.id.in_(batch_ids))
+                .order_by(CrawlerRecord.id.asc())
+            ).all()
+            for crawler in rows:
+                payload = dict(crawler.payload or {})
+                if payload.get("is_adult_competition") is not True:
+                    continue
+                if str(payload.get("match_status") or "").lower() not in COMPLETED:
+                    continue
+                if YOUTH_MARKERS.search(" ".join(str(payload.get(k) or "") for k in ("competition", "home_team", "away_team"))):
+                    continue
+                home, away = str(payload.get("home_team") or "").strip(), str(payload.get("away_team") or "").strip()
+                home_key, away_key = _identity_team(home, key), _identity_team(away, key)
+                home_id, away_id = team_ids.get(home_key, home_key), team_ids.get(away_key, away_key)
+                kickoff = _aware(payload.get("kickoff_utc"))
+                label = payload.get("result_label") if isinstance(payload.get("result_label"), dict) else {}
+                score = _score_pair(label)
+                if not (home_id and away_id and home_id != away_id and kickoff and score):
+                    skipped_identity += 1
+                    continue
 
-            # Some public CSV feeds publish a date-only fixture clock with a
-            # documented timezone offset that differs from the canonical API.
-            # Corroborate by exact league-local match date + both team IDs, with a
-            # narrow UTC date envelope; reject ambiguous multiple candidates.
-            canonical_parts = str(crawler.canonical_match_key or "").split(":")
-            try:
-                match_day = datetime.fromisoformat(canonical_parts[1]).date()
-            except (IndexError, ValueError):
-                match_day = kickoff.date()
-            day_start = datetime.combine(match_day, datetime.min.time(), tzinfo=timezone.utc) - timedelta(days=1)
-            day_end = day_start + timedelta(days=3)
-            existing_candidates = db.scalars(select(HistoricalMatchRecord).where(
-                HistoricalMatchRecord.league_key == key,
-                HistoricalMatchRecord.home_team_id == home_id,
-                HistoricalMatchRecord.away_team_id == away_id,
-                HistoricalMatchRecord.kickoff_utc >= day_start,
-                HistoricalMatchRecord.kickoff_utc < day_end,
-                HistoricalMatchRecord.validation_status == "accepted",
-            ).order_by(HistoricalMatchRecord.id.asc())).all()
-            matching_candidates = [
-                candidate for candidate in existing_candidates
-                if candidate.home_score is not None and candidate.away_score is not None
-                and (int(candidate.home_score), int(candidate.away_score)) == score
-            ]
-            existing = matching_candidates[0] if len(matching_candidates) == 1 else None
-            existing_score = (
-                (int(existing.home_score), int(existing.away_score))
-                if existing is not None else None
-            )
-            corroborated_existing = bool(
-                existing_score == score
-                and existing is not None
-                and existing.source != "public_crawler_multi_source"
-            )
-
-            observations = [
-                item for item in (payload.get("_source_observations") or [])
-                if isinstance(item, dict) and item.get("source")
-            ]
-            independent = {}
-            for observation in observations:
-                source = str(observation.get("source"))
-                values = observation.get("data_values") or {}
-                source_score = _score_pair(values.get("result_label")) if isinstance(values, dict) else None
-                if source_score is not None:
-                    independent[source] = source_score
-            source_scores_agree = bool(
-                independent and len(set(independent.values())) == 1
-                and next(iter(independent.values())) == score
-            )
-            if not (corroborated_existing or (len(independent) >= 2 and source_scores_agree)):
-                skipped_identity += 1
-                continue
-            conflicts = payload.get("_field_conflicts") or []
-            if _has_material_identity_conflict(conflicts, observations, key, corroborated_existing):
-                skipped_identity += 1
-                continue
-
-            stats = payload.get("postmatch_team_stats")
-            player_stats = payload.get("postmatch_player_stats")
-            pre_match_player_form = _validated_pre_match_derived(payload, "derived_player_form", "08_player_form", kickoff)
-            pre_match_team_trends = _validated_pre_match_derived(payload, "derived_team_technical_trends", "07_team_technical_trends", kickoff)
-            postmatch_stats_complete = _stats_family(stats)
-            prematch_trends_complete = _pre_match_technical_family(pre_match_team_trends)
-            feature_families = {
-                "team_stats_minimum_package": postmatch_stats_complete or prematch_trends_complete,
-                "team_stats_source": (
-                    "verified_pre_match_derived_trends" if prematch_trends_complete
-                    else "same_match_postmatch_stats_lagged_for_future_fixtures"
-                    if postmatch_stats_complete else "missing"
-                ),
-                "pre_match_technical_trends": prematch_trends_complete,
-                "xg_available": (
-                    isinstance(stats, dict) and isinstance(stats.get("xg"), dict)
-                    and _present(stats["xg"].get("home")) and _present(stats["xg"].get("away"))
-                ),
-                "verified_pre_match_odds": _verified_odds_family(payload, kickoff),
-                "player_match_stats": isinstance(player_stats, list) and len(player_stats) >= 10,
-                "pre_match_player_form": _has_player_form(pre_match_player_form),
-            }
-            # Do not count xG twice when it is part of the same pre-match trend
-            # snapshot. Require a genuinely separate odds/player evidence family.
-            secondary_families = (
-                "verified_pre_match_odds", "player_match_stats", "pre_match_player_form",
-            )
-            if (
-                not feature_families["team_stats_minimum_package"]
-                or not any(feature_families[name] for name in secondary_families)
-            ):
-                skipped_quality += 1
-                continue
-
-            canonical = str(crawler.canonical_match_key or "")
-            provider_id = "crawler:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:56]
-            if existing is None:
-                existing = db.scalar(select(HistoricalMatchRecord).where(
+                # Some public CSV feeds publish a date-only fixture clock with a
+                # documented timezone offset that differs from the canonical API.
+                # Corroborate by exact league-local match date + both team IDs, with a
+                # narrow UTC date envelope; reject ambiguous multiple candidates.
+                canonical_parts = str(crawler.canonical_match_key or "").split(":")
+                try:
+                    match_day = datetime.fromisoformat(canonical_parts[1]).date()
+                except (IndexError, ValueError):
+                    match_day = kickoff.date()
+                day_start = datetime.combine(match_day, datetime.min.time(), tzinfo=timezone.utc) - timedelta(days=1)
+                day_end = day_start + timedelta(days=3)
+                existing_candidates = db.scalars(select(HistoricalMatchRecord).where(
                     HistoricalMatchRecord.league_key == key,
-                    HistoricalMatchRecord.provider_match_id == provider_id,
-                ))
-            source_names = sorted(independent)
-            lineup_time = _aware(payload.get("lineup_published_at"))
-            verified_lineup = (
-                payload.get("lineup_confirmed") is True
-                and lineup_time is not None
-                and lineup_time < kickoff
-            )
-            pre_match_lineup = {
-                field: payload.get(field) for field in (
-                    "lineup_confirmed", "lineup_published_at", "formation",
-                    "starting_xi", "substitutes", "absent_players",
-                    "injury_suspension_list", "expected_starting_xi",
-                ) if _present(payload.get(field))
-            } if verified_lineup else {}
-            raw = {
-                "canonical_match_key": canonical,
-                "crawler_record_id": crawler.id,
-                "source_names": source_names,
-                "source_observations": observations,
-                "source_urls": sorted({str(item.get("source_url")) for item in observations if item.get("source_url")}),
-                "postmatch_team_stats": stats,
-                "postmatch_player_stats": player_stats,
-                "pre_match_player_form": pre_match_player_form,
-                "pre_match_team_technical_trends": pre_match_team_trends,
-                "event_timeline": payload.get("event_timeline") or payload.get("goal_events"),
-                "shot_map": payload.get("shot_map"),
-                "pre_match_odds_quotes": [
-                    quote for quote in (payload.get("_odds_quotes") or [])
-                    if isinstance(quote, dict) and _verified_odds_family({"_odds_quotes": [quote]}, kickoff)
-                ],
-                "pre_match_lineup": pre_match_lineup,
-                "feature_quality": feature_families,
-                "feature_timing_policy": "postmatch_stats_are_lagged_until_a_later_fixture; never same_match_pre_match_inputs",
-            }
-            record_values = {
-                "dataset_key": league["dataset"],
-                "kickoff_utc": kickoff,
-                "home_team_id": home_id,
-                "home_team": home,
-                "away_team_id": away_id,
-                "away_team": away,
-                "home_score": score[0],
-                "away_score": score[1],
-                "match_status": str(payload.get("match_status")).lower(),
-                "source": "public_crawler_multi_source",
-                "evidence_status": "independent_result_source_and_accepted_history_match" if corroborated_existing else "independently_cross_checked",
-                "validation_status": "accepted",
-                "quarantine_reasons": [],
-                "record_fingerprint": hashlib.sha256(
-                    (canonical + "|" + str(score[0]) + "|" + str(score[1])).encode("utf-8")
-                ).hexdigest(),
-                "raw_record": raw,
-                "observed_at": now,
-            }
-            if existing is None:
-                db.add(HistoricalMatchRecord(
-                    league_key=key, provider_match_id=provider_id, **record_values
-                ))
-            elif (existing.home_score is not None and existing.away_score is not None
-                  and (int(existing.home_score), int(existing.away_score)) != score):
-                skipped_identity += 1
-                continue
-            else:
-                # Enrichment is monotonic: merge source evidence and never replace
-                # an accepted final score or change an established team identity.
-                old_raw = dict(existing.raw_record or {})
-                merged_raw = {**old_raw, **raw}
-                for list_field in ("source_observations", "source_names", "source_urls"):
-                    merged_values = list(old_raw.get(list_field) or [])
-                    for value in raw.get(list_field) or []:
-                        if value not in merged_values:
-                            merged_values.append(value)
-                    merged_raw[list_field] = merged_values
-                for object_field in ("postmatch_team_stats", "feature_quality", "pre_match_lineup"):
-                    merged_raw[object_field] = {
-                        **(old_raw.get(object_field) or {}),
-                        **(raw.get(object_field) or {}),
-                    }
-                existing.raw_record = merged_raw
-                existing.evidence_status = ("independent_result_source_and_accepted_history_match" if corroborated_existing else "independently_cross_checked")
-                existing.validation_status = "accepted"
-                existing.quarantine_reasons = []
-                existing.observed_at = now
-            crawler.status = "training_promoted"
-            crawler.reviewed_at = now
-            crawler.review_note = "Promoted after multi-source score verification and match-level feature quality gate."
-            promoted += 1
+                    HistoricalMatchRecord.home_team_id == home_id,
+                    HistoricalMatchRecord.away_team_id == away_id,
+                    HistoricalMatchRecord.kickoff_utc >= day_start,
+                    HistoricalMatchRecord.kickoff_utc < day_end,
+                    HistoricalMatchRecord.validation_status == "accepted",
+                ).order_by(HistoricalMatchRecord.id.asc())).all()
+                matching_candidates = [
+                    candidate for candidate in existing_candidates
+                    if candidate.home_score is not None and candidate.away_score is not None
+                    and (int(candidate.home_score), int(candidate.away_score)) == score
+                ]
+                existing = matching_candidates[0] if len(matching_candidates) == 1 else None
+                existing_score = (
+                    (int(existing.home_score), int(existing.away_score))
+                    if existing is not None else None
+                )
+                corroborated_existing = bool(
+                    existing_score == score
+                    and existing is not None
+                    and existing.source != "public_crawler_multi_source"
+                )
+
+                observations = [
+                    item for item in (payload.get("_source_observations") or [])
+                    if isinstance(item, dict) and item.get("source")
+                ]
+                independent = {}
+                for observation in observations:
+                    source = str(observation.get("source"))
+                    values = observation.get("data_values") or {}
+                    source_score = _score_pair(values.get("result_label")) if isinstance(values, dict) else None
+                    if source_score is not None:
+                        independent[source] = source_score
+                source_scores_agree = bool(
+                    independent and len(set(independent.values())) == 1
+                    and next(iter(independent.values())) == score
+                )
+                if not (corroborated_existing or (len(independent) >= 2 and source_scores_agree)):
+                    skipped_identity += 1
+                    continue
+                conflicts = payload.get("_field_conflicts") or []
+                if _has_material_identity_conflict(conflicts, observations, key, corroborated_existing):
+                    skipped_identity += 1
+                    continue
+
+                stats = payload.get("postmatch_team_stats")
+                player_stats = payload.get("postmatch_player_stats")
+                pre_match_player_form = _validated_pre_match_derived(payload, "derived_player_form", "08_player_form", kickoff)
+                pre_match_team_trends = _validated_pre_match_derived(payload, "derived_team_technical_trends", "07_team_technical_trends", kickoff)
+                postmatch_stats_complete = _stats_family(stats)
+                prematch_trends_complete = _pre_match_technical_family(pre_match_team_trends)
+                feature_families = {
+                    "team_stats_minimum_package": postmatch_stats_complete or prematch_trends_complete,
+                    "team_stats_source": (
+                        "verified_pre_match_derived_trends" if prematch_trends_complete
+                        else "same_match_postmatch_stats_lagged_for_future_fixtures"
+                        if postmatch_stats_complete else "missing"
+                    ),
+                    "pre_match_technical_trends": prematch_trends_complete,
+                    "xg_available": (
+                        isinstance(stats, dict) and isinstance(stats.get("xg"), dict)
+                        and _present(stats["xg"].get("home")) and _present(stats["xg"].get("away"))
+                    ),
+                    "verified_pre_match_odds": _verified_odds_family(payload, kickoff),
+                    "player_match_stats": isinstance(player_stats, list) and len(player_stats) >= 10,
+                    "pre_match_player_form": _has_player_form(pre_match_player_form),
+                }
+                # Do not count xG twice when it is part of the same pre-match trend
+                # snapshot. Require a genuinely separate odds/player evidence family.
+                secondary_families = (
+                    "verified_pre_match_odds", "player_match_stats", "pre_match_player_form",
+                )
+                if (
+                    not feature_families["team_stats_minimum_package"]
+                    or not any(feature_families[name] for name in secondary_families)
+                ):
+                    skipped_quality += 1
+                    continue
+
+                canonical = str(crawler.canonical_match_key or "")
+                provider_id = "crawler:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:56]
+                if existing is None:
+                    existing = db.scalar(select(HistoricalMatchRecord).where(
+                        HistoricalMatchRecord.league_key == key,
+                        HistoricalMatchRecord.provider_match_id == provider_id,
+                    ))
+                source_names = sorted(independent)
+                lineup_time = _aware(payload.get("lineup_published_at"))
+                verified_lineup = (
+                    payload.get("lineup_confirmed") is True
+                    and lineup_time is not None
+                    and lineup_time < kickoff
+                )
+                pre_match_lineup = {
+                    field: payload.get(field) for field in (
+                        "lineup_confirmed", "lineup_published_at", "formation",
+                        "starting_xi", "substitutes", "absent_players",
+                        "injury_suspension_list", "expected_starting_xi",
+                    ) if _present(payload.get(field))
+                } if verified_lineup else {}
+                raw = {
+                    "canonical_match_key": canonical,
+                    "crawler_record_id": crawler.id,
+                    "source_names": source_names,
+                    "source_observations": observations,
+                    "source_urls": sorted({str(item.get("source_url")) for item in observations if item.get("source_url")}),
+                    "postmatch_team_stats": stats,
+                    "postmatch_player_stats": player_stats,
+                    "pre_match_player_form": pre_match_player_form,
+                    "pre_match_team_technical_trends": pre_match_team_trends,
+                    "event_timeline": payload.get("event_timeline") or payload.get("goal_events"),
+                    "shot_map": payload.get("shot_map"),
+                    "pre_match_odds_quotes": [
+                        quote for quote in (payload.get("_odds_quotes") or [])
+                        if isinstance(quote, dict) and _verified_odds_family({"_odds_quotes": [quote]}, kickoff)
+                    ],
+                    "pre_match_lineup": pre_match_lineup,
+                    "feature_quality": feature_families,
+                    "feature_timing_policy": "postmatch_stats_are_lagged_until_a_later_fixture; never same_match_pre_match_inputs",
+                }
+                record_values = {
+                    "dataset_key": league["dataset"],
+                    "kickoff_utc": kickoff,
+                    "home_team_id": home_id,
+                    "home_team": home,
+                    "away_team_id": away_id,
+                    "away_team": away,
+                    "home_score": score[0],
+                    "away_score": score[1],
+                    "match_status": str(payload.get("match_status")).lower(),
+                    "source": "public_crawler_multi_source",
+                    "evidence_status": "independent_result_source_and_accepted_history_match" if corroborated_existing else "independently_cross_checked",
+                    "validation_status": "accepted",
+                    "quarantine_reasons": [],
+                    "record_fingerprint": hashlib.sha256(
+                        (canonical + "|" + str(score[0]) + "|" + str(score[1])).encode("utf-8")
+                    ).hexdigest(),
+                    "raw_record": raw,
+                    "observed_at": now,
+                }
+                if existing is None:
+                    db.add(HistoricalMatchRecord(
+                        league_key=key, provider_match_id=provider_id, **record_values
+                    ))
+                elif (existing.home_score is not None and existing.away_score is not None
+                      and (int(existing.home_score), int(existing.away_score)) != score):
+                    skipped_identity += 1
+                    continue
+                else:
+                    # Enrichment is monotonic: merge source evidence and never replace
+                    # an accepted final score or change an established team identity.
+                    old_raw = dict(existing.raw_record or {})
+                    merged_raw = {**old_raw, **raw}
+                    for list_field in ("source_observations", "source_names", "source_urls"):
+                        merged_values = list(old_raw.get(list_field) or [])
+                        for value in raw.get(list_field) or []:
+                            if value not in merged_values:
+                                merged_values.append(value)
+                        merged_raw[list_field] = merged_values
+                    for object_field in ("postmatch_team_stats", "feature_quality", "pre_match_lineup"):
+                        merged_raw[object_field] = {
+                            **(old_raw.get(object_field) or {}),
+                            **(raw.get(object_field) or {}),
+                        }
+                    existing.raw_record = merged_raw
+                    existing.evidence_status = ("independent_result_source_and_accepted_history_match" if corroborated_existing else "independently_cross_checked")
+                    existing.validation_status = "accepted"
+                    existing.quarantine_reasons = []
+                    existing.observed_at = now
+                crawler.status = "training_promoted"
+                crawler.reviewed_at = now
+                crawler.review_note = "Promoted after multi-source score verification and match-level feature quality gate."
+                promoted += 1
+            db.commit()
+            db.expunge_all()
         db.commit()
     return {
         "history_promoted": promoted,
