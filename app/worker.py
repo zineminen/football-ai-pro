@@ -20,6 +20,7 @@ logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 log = logging.getLogger("fapro.worker")
 WORKER_ID = f"{socket.gethostname()}:{os.getpid()}"
 POLL_SECONDS = int(os.getenv("TRAINING_WORKER_POLL_SECONDS", "5"))
+RECOVERY_STALE_SECONDS = int(os.getenv("TRAINING_WORKER_STALE_SECONDS", "480"))
 HEARTBEAT_SECONDS = 30
 _last_heartbeat = 0.0
 
@@ -99,10 +100,14 @@ def _execute(job_id: int) -> None:
 
 
 def _recover_interrupted_jobs() -> None:
-    # A worker restart/deploy may terminate a running process. Re-queue its durable
-    # job rows; attempt limits prevent infinite retry loops.
+    # Only recover leases that have gone stale. This avoids a rolling deployment
+    # starting a second worker while the previous process is still finishing.
+    stale_before = datetime.now(timezone.utc) - timedelta(seconds=RECOVERY_STALE_SECONDS)
     with SessionLocal() as db:
-        rows = db.scalars(select(TrainingJob).where(TrainingJob.status == "running")).all()
+        rows = db.scalars(select(TrainingJob).where(
+            TrainingJob.status == "running",
+            TrainingJob.started_at < stale_before,
+        )).all()
         for job in rows:
             job.lease_owner = None
             if job.attempts < job.max_attempts:
@@ -119,8 +124,12 @@ def main() -> None:
     Base.metadata.create_all(bind=engine)
     _recover_interrupted_jobs()
     log.info("independent training worker started id=%s", WORKER_ID)
+    last_recovery = time.monotonic()
     while True:
         _touch_heartbeat()
+        if time.monotonic() - last_recovery >= 60:
+            _recover_interrupted_jobs()
+            last_recovery = time.monotonic()
         job_id = _claim_job()
         if job_id is None:
             time.sleep(POLL_SECONDS)
