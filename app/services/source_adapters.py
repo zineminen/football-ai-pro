@@ -1352,6 +1352,8 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
             if not finished:
                 home_score, away_score = None, None
         row["match_status"] = "finished" if finished else "scheduled"
+        if source_config.get("identity_only_date") is True and row["match_status"] != "scheduled":
+            continue
         row["feature_scope"] = "historical_label_only" if source_config.get("historical_only") else "outcome_label_only"
         season_value = record.get(source_config.get("season_field", "")) or source_config.get("season_code")
         if source_config.get("historical_only"):
