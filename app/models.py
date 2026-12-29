@@ -84,3 +84,19 @@ class OddsMarketSnapshot(Base):
     is_pre_kickoff: Mapped[bool] = mapped_column(Boolean, default=True)
     quality_status: Mapped[str] = mapped_column(String(24), default="unverified")
     raw_payload: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class TrainingJob(Base):
+    """Durable queue row; execution is owned by the independent Render worker."""
+    __tablename__ = "training_jobs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    league_key: Mapped[str] = mapped_column(String(32), index=True)
+    status: Mapped[str] = mapped_column(String(24), default="queued", index=True)
+    attempts: Mapped[int] = mapped_column(default=0)
+    max_attempts: Mapped[int] = mapped_column(default=4)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lease_owner: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
