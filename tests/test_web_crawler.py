@@ -687,3 +687,12 @@ def test_fixture_match_date_uses_each_leagues_local_timezone():
     assert _league_local_match_date("J_LEAGUE", kickoff) == "2027-01-02"
     assert _league_local_match_date("A_LEAGUE_MEN", kickoff) == "2027-01-02"
     assert _league_local_match_date("EPL", kickoff) == "2027-01-01"
+
+
+def test_odds_feeds_from_same_upstream_do_not_count_as_independent_fixture_sources():
+    from app.services.web_crawler import FIXTURE_IDENTITY_SOURCE_ALLOWLIST
+
+    assert "open-matchday" in FIXTURE_IDENTITY_SOURCE_ALLOWLIST
+    assert "open-matchday-odds-fixtures" not in FIXTURE_IDENTITY_SOURCE_ALLOWLIST
+    assert "ESPN" in FIXTURE_IDENTITY_SOURCE_ALLOWLIST
+    assert "openfootball" in FIXTURE_IDENTITY_SOURCE_ALLOWLIST
