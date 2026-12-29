@@ -36,7 +36,21 @@ FEATURE_ORDER = [
     "absolute_venue_points_gap",
     "combined_venue_goals_for",
     "combined_venue_goals_against",
+    "home_recent_goal_difference_volatility",
+    "away_recent_goal_difference_volatility",
+    "absolute_goal_difference_volatility_gap",
+    "combined_recent_total_goals_volatility",
+    "absolute_recent_goals_for_gap",
+    "absolute_recent_goals_against_gap",
+    "absolute_recent_total_goals_gap",
+    "points_gap_x_combined_draw_rate",
+    "goal_difference_gap_x_head_to_head_draw_rate",
+    "recent_draw_rate_gap",
 ]
+
+DRAW_TARGET_RECALL = 0.75
+DRAW_TARGET_F1 = 0.85
+
 
 
 def _utc(value: datetime | None) -> datetime | None:
@@ -49,6 +63,13 @@ def _utc(value: datetime | None) -> datetime | None:
 
 def _avg(rows: list[dict[str, Any]], field: str) -> float:
     return sum(float(row.get(field, 0.0)) for row in rows) / len(rows) if rows else 0.0
+
+
+def _variance(values: list[float]) -> float:
+    if not values:
+        return 0.0
+    mean = sum(values) / len(values)
+    return sum((value - mean) ** 2 for value in values) / len(values)
 
 
 def _team_features(
@@ -82,6 +103,13 @@ def _team_features(
     away_venue_draw_rate = _avg(away_away, "is_draw")
     h2h_draw_rate = _avg(head_to_head, "is_draw")
     h2h_goals_total = _avg(head_to_head, "total_goals")
+
+    home_goal_diff_volatility = _variance([float(row.get("goal_difference", 0.0)) for row in home_recent])
+    away_goal_diff_volatility = _variance([float(row.get("goal_difference", 0.0)) for row in away_recent])
+    home_recent_total_goals = [float(row.get("goals_for", 0.0)) + float(row.get("goals_against", 0.0)) for row in home_recent]
+    away_recent_total_goals = [float(row.get("goals_for", 0.0)) + float(row.get("goals_against", 0.0)) for row in away_recent]
+    combined_total_goals_volatility = _variance(home_recent_total_goals + away_recent_total_goals)
+    combined_draw_rate = (home_draw_rate + away_draw_rate) / 2.0
 
     home_venue_points = _avg(home_at_home, "points")
     away_venue_points = _avg(away_away, "points")
@@ -127,6 +155,16 @@ def _team_features(
         abs(home_venue_points - away_venue_points) / 3.0,
         (home_venue_gf + away_venue_gf) / 4.0,
         (home_venue_ga + away_venue_ga) / 4.0,
+        home_goal_diff_volatility / 4.0,
+        away_goal_diff_volatility / 4.0,
+        abs(home_goal_diff_volatility - away_goal_diff_volatility) / 4.0,
+        combined_total_goals_volatility / 4.0,
+        abs(home_gf - away_gf) / 3.0,
+        abs(home_ga - away_ga) / 3.0,
+        abs(_avg(home_recent, "goals_for") + _avg(home_recent, "goals_against") - _avg(away_recent, "goals_for") - _avg(away_recent, "goals_against")) / 4.0,
+        abs(home_points - away_points) / 3.0 * combined_draw_rate,
+        abs(home_gd - away_gd) / 3.0 * h2h_draw_rate,
+        abs(home_draw_rate - away_draw_rate),
     ]
 
 
@@ -183,12 +221,14 @@ def build_challenger_rows(records: list[Any]) -> tuple[list[tuple[list[float], i
                 "kickoff": kickoff_text, "venue": "home", "points": home_points,
                 "goals_for": home_score, "goals_against": away_score,
                 "goal_difference": home_score - away_score,
+                "total_goals": float(home_score + away_score),
                 "is_draw": 1.0 if label == 1 else 0.0,
             })
             histories.setdefault(away_id, []).append({
                 "kickoff": kickoff_text, "venue": "away", "points": away_points,
                 "goals_for": away_score, "goals_against": home_score,
                 "goal_difference": away_score - home_score,
+                "total_goals": float(home_score + away_score),
                 "is_draw": 1.0 if label == 1 else 0.0,
             })
             pair_key = f"{min(home_id, away_id)}|{max(home_id, away_id)}"
@@ -279,8 +319,9 @@ def _select_nested_draw_threshold(
         return {"status": "no_inner_draw_examples", "threshold": None}
     draw_prevalence = actual_draws / len(calibration_rows)
     argmax_accuracy = argmax_correct / len(calibration_rows)
-    candidates = [round(0.28 + index * 0.005, 3) for index in range(13)]
+    candidates = [round(0.15 + index * 0.005, 3) for index in range(71)]
     best = None
+    best_observed = None
     for threshold in candidates:
         correct = draw_hits = draw_picks = 0
         for probabilities, label in calibration:
@@ -294,15 +335,27 @@ def _select_nested_draw_threshold(
         accuracy = correct / len(calibration_rows)
         recall = draw_hits / actual_draws
         precision = draw_hits / draw_picks if draw_picks else 0.0
+        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        observed = {
+            "threshold": threshold, "accuracy": accuracy,
+            "argmax_accuracy": argmax_accuracy,
+            "draw_precision": precision, "draw_recall": recall,
+            "draw_f1": f1, "draw_picks": draw_picks,
+            "draw_prevalence": draw_prevalence,
+        }
+        if best_observed is None or (f1, recall, accuracy) > (
+            best_observed["draw_f1"], best_observed["draw_recall"], best_observed["accuracy"]
+        ):
+            best_observed = observed
         if (
             draw_picks < 10
-            or recall < 0.05
+            or recall < DRAW_TARGET_RECALL
+            or f1 < DRAW_TARGET_F1
             or precision <= draw_prevalence
             or accuracy < argmax_accuracy - 0.015
         ):
             continue
-        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
-        score = (f1, accuracy, -abs(threshold - 0.31))
+        score = (f1, recall, accuracy, -abs(threshold - 0.30))
         if best is None or score > best["score"]:
             best = {
                 "score": score,
@@ -316,8 +369,11 @@ def _select_nested_draw_threshold(
             }
     if best is None:
         return {
-            "status": "no_inner_threshold_met_gate",
+            "status": "draw_recall_targets_not_met",
             "threshold": None,
+            "target_draw_recall": DRAW_TARGET_RECALL,
+            "target_draw_f1": DRAW_TARGET_F1,
+            "best_observed_candidate": best_observed,
             "argmax_accuracy": argmax_accuracy,
             "draw_prevalence": draw_prevalence,
         }
