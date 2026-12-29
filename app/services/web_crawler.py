@@ -1732,49 +1732,75 @@ async def _collect_registered_sources_unlocked(
                 )
             ) or 0
             if pending_identity_count:
-                legacy_rows = list(db.scalars(select(CrawlerRecord).order_by(
-                    CrawlerRecord.league_key.asc(), CrawlerRecord.id.asc()
-                )))
-                canonical_rows: dict[tuple[str, str], CrawlerRecord] = {}
-                for legacy in legacy_rows:
-                    legacy.payload = legacy.payload or {}
-                    legacy_league = legacy.league_key
-                    legacy_key = canonical_match_key(legacy_league, legacy.payload)
-                    legacy.canonical_identity_checked = True
-                    if not legacy_key:
-                        continue
-                    identity = (legacy_league, legacy_key)
-                    prior = canonical_rows.get(identity)
-                    if prior:
-                        duplicate_payload = legacy.payload
-                        prior.payload = _merge_source_observation(
-                            prior.payload or {}, duplicate_payload, legacy.source_name,
-                            legacy.source_url, legacy.source_record_id, legacy_league)
-                        prior_observations = list(prior.payload.get("_source_observations") or [])
-                        for observation in duplicate_payload.get("_source_observations") or []:
-                            if observation not in prior_observations:
-                                prior_observations.append(observation)
-                        prior.payload["_source_observations"] = prior_observations
-                        prior_conflicts = list(prior.payload.get("_field_conflicts") or [])
-                        for conflict in duplicate_payload.get("_field_conflicts") or []:
-                            if conflict not in prior_conflicts:
-                                prior_conflicts.append(conflict)
-                        if prior_conflicts:
-                            prior.payload["_field_conflicts"] = prior_conflicts
-                        score, reasons = validate_record(
-                            legacy_league, prior.payload, prior.source_url, prior.source_name)
-                        prior.quality_score, prior.reasons = score, reasons
-                        prior.status = "quarantined" if not reasons else "rejected"
-                        prior.quality_score = max(prior.quality_score or 0, legacy.quality_score or 0)
-                        db.delete(legacy)
-                    else:
-                        legacy.canonical_match_key = legacy_key
-                        canonical_rows[identity] = legacy
-                for (legacy_league, _), canonical in canonical_rows.items():
-                    canonical.payload["_block_payloads"] = build_block_payloads(
-                        canonical.payload, canonical.source_name,
-                        canonical.pulled_at or migration_now, canonical.status, "backfilled")
-                db.flush()
+                # Bound legacy identity migration memory on the 512 MiB Render instance.
+                # Never materialize the entire crawler table or retain all ORM JSON payloads.
+                last_legacy_id = 0
+                migrated_count = 0
+                while True:
+                    legacy_batch = db.scalars(
+                        select(CrawlerRecord)
+                        .where(
+                            CrawlerRecord.id > last_legacy_id,
+                            CrawlerRecord.canonical_identity_checked.is_(False),
+                        )
+                        .order_by(CrawlerRecord.id.asc())
+                        .limit(64)
+                    ).all()
+                    if not legacy_batch:
+                        break
+                    for legacy in legacy_batch:
+                        last_legacy_id = legacy.id
+                        legacy.payload = legacy.payload or {}
+                        legacy_league = legacy.league_key
+                        legacy_key = canonical_match_key(legacy_league, legacy.payload)
+                        legacy.canonical_identity_checked = True
+                        if not legacy_key:
+                            migrated_count += 1
+                            continue
+                        prior = db.scalar(
+                            select(CrawlerRecord)
+                            .where(
+                                CrawlerRecord.league_key == legacy_league,
+                                CrawlerRecord.canonical_match_key == legacy_key,
+                                CrawlerRecord.id != legacy.id,
+                            )
+                            .order_by(CrawlerRecord.id.asc())
+                            .limit(1)
+                        )
+                        if prior is not None:
+                            duplicate_payload = legacy.payload
+                            prior.payload = _merge_source_observation(
+                                prior.payload or {}, duplicate_payload, legacy.source_name,
+                                legacy.source_url, legacy.source_record_id, legacy_league,
+                            )
+                            prior_observations = list(prior.payload.get("_source_observations") or [])
+                            for observation in duplicate_payload.get("_source_observations") or []:
+                                if observation not in prior_observations:
+                                    prior_observations.append(observation)
+                            prior.payload["_source_observations"] = prior_observations
+                            prior_conflicts = list(prior.payload.get("_field_conflicts") or [])
+                            for conflict in duplicate_payload.get("_field_conflicts") or []:
+                                if conflict not in prior_conflicts:
+                                    prior_conflicts.append(conflict)
+                            if prior_conflicts:
+                                prior.payload["_field_conflicts"] = prior_conflicts
+                            score, reasons = validate_record(
+                                legacy_league, prior.payload, prior.source_url, prior.source_name
+                            )
+                            prior.quality_score = max(score, prior.quality_score or 0, legacy.quality_score or 0)
+                            prior.reasons = reasons
+                            prior.status = "quarantined" if not reasons else "rejected"
+                            db.delete(legacy)
+                        else:
+                            legacy.canonical_match_key = legacy_key
+                        migrated_count += 1
+                    db.commit()
+                    db.expunge_all()
+                    gc.collect()
+                logger.info(
+                    "crawler legacy identity migration complete league=%s processed=%s",
+                    key, migrated_count,
+                )
             db.execute(text(
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_crawler_match_identity "
                 "ON crawler_quarantine_records (league_key, canonical_match_key)"
