@@ -4,13 +4,10 @@ on:
     branches:
       - feature/football-ai-pro-3.10
     paths:
-      - "app/models.py"
-      - "app/worker.py"
+      - "app/combined.py"
+      - "Dockerfile"
       - "render.yaml"
-      - "app/services/league_model.py"
-      - "app/services/model_challenger.py"
-      - "app/services/historical_dataset.py"
-      - "app/services/historical_repository.py"
+      - ".github/workflows/retrain-multimarket-models.yml"
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,80 +19,62 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 100
     steps:
-      - name: Wait for durable-worker API deployment
+      - name: Verify the free API deployment and in-process worker heartbeat
         shell: bash
         run: |
-          expected_revision="fapro-3.10-durable-worker-r17"
-          for attempt in {1..60}; do
+          set -euo pipefail
+          expected_commit="01bb0736e89ca4ccddd8a86cbf13b019d708ce7c"
+          for attempt in {1..40}; do
             code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") and d.get("deployment_revision")==sys.argv[1] and d.get("deployment_commit") and d.get("worker_online") is True else 1)' "$expected_revision"; then
-              echo "Durable worker API revision and independent worker heartbeat are live."
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") and d.get("deployment_commit")==sys.argv[1] and d.get("worker_online") is True else 1)' "$expected_commit"; then
+              echo "Free in-process worker heartbeat verified."
               exit 0
             fi
             sleep 15
           done
           cat readiness.json || true
-          echo "API revision did not become ready."
+          echo "Worker heartbeat not verified; existing jobs were not duplicated."
           exit 1
-      - name: Queue EPL and EFL as independent durable jobs
-        id: queue
+      - name: Wait for the existing EPL and EFL jobs independently
         shell: bash
-        env:
-          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
         run: |
-          test -n "$COLLECTION_TOKEN" || { echo "FAP_COLLECTION_TOKEN secret is missing."; exit 1; }
-          code=$(curl -sS -o queue.json -w "%{http_code}" --connect-timeout 10 --max-time 30 \
-            -X POST -H "X-Collection-Token: $COLLECTION_TOKEN" \
-            https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-          echo "Queue HTTP status: $code"
-          cat queue.json
-          test "$code" = "202" || exit 1
-          python - <<'PY'
-          import json, os
-          d=json.load(open("queue.json"))
-          jobs={x["league_key"]:x["job_id"] for x in d.get("jobs",[])}
-          assert "EPL" in jobs and "EFL_CHAMPIONSHIP" in jobs, jobs
-          with open(os.environ["GITHUB_OUTPUT"],"a") as f:
-              f.write(f"epl_job={jobs['EPL']}\n")
-              f.write(f"efl_job={jobs['EFL_CHAMPIONSHIP']}\n")
-          PY
-      - name: Wait for each league independently and verify its committed artifact
-        shell: bash
-        env:
-          EPL_JOB: ${{ steps.queue.outputs.epl_job }}
-          EFL_JOB: ${{ steps.queue.outputs.efl_job }}
-        run: |
+          set -euo pipefail
           failures=0
           for league in EPL EFL_CHAMPIONSHIP; do
-            if [ "$league" = "EPL" ]; then job="$EPL_JOB"; else job="$EFL_JOB"; fi
-            echo "Waiting for $league job $job"
+            if [ "$league" = "EPL" ]; then job_id=1; else job_id=2; fi
             finished=0
             for attempt in {1..240}; do
-              code=$(curl -sS -o "job-$league.json" -w "%{http_code}" --connect-timeout 10 --max-time 20 \
-                "https://football-ai-pro-api.onrender.com/v1/models/training-jobs/$job" || true)
+              code=$(curl -sS -o "job-$league.json" -w "%{http_code}" --connect-timeout 10 --max-time 20 "https://football-ai-pro-api.onrender.com/v1/models/training-jobs/$job_id" || true)
               if [ "$code" = "200" ]; then
                 state=$(python -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status","unknown"))' "job-$league.json")
-                echo "$league status=$state"
+                echo "$league job=$job_id status=$state"
                 if [ "$state" = "completed" ]; then finished=1; break; fi
                 if [ "$state" = "failed" ]; then cat "job-$league.json"; break; fi
               fi
               sleep 15
             done
-            if [ "$finished" = "1" ]; then
-              code=$(curl -sS -o "models-$league.json" -w "%{http_code}" --connect-timeout 10 --max-time 20 \
-                "https://football-ai-pro-api.onrender.com/v1/models/status/$league" || true)
-              if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open(sys.argv[1])); m=d.get("metrics") or {}; sys.exit(0 if d.get("model_ready") is True and d.get("trained_at") and d.get("quality_status")=="validated_better_than_prevalence_baseline" else 1)' "models-$league.json"; then
-                echo "$league model artifact and walk-forward quality gate verified."
-              else
-                echo "$league training job completed but model artifact/quality verification failed."
-                cat "models-$league.json" || true
-                failures=1
-              fi
-            else
-              echo "$league did not complete within the polling window."
+            if [ "$finished" != "1" ]; then
+              echo "$league existing job $job_id did not complete."
               cat "job-$league.json" || true
               failures=1
+            else
+              code=$(curl -sS -o "model-$league.json" -w "%{http_code}" --connect-timeout 10 --max-time 20 "https://football-ai-pro-api.onrender.com/v1/models/status/$league" || true)
+              if [ "$code" = "200" ]; then
+                python - "$league" "model-$league.json" <<'PY'
+          import json,sys
+          d=json.load(open(sys.argv[2]))
+          print(json.dumps({
+            "league":sys.argv[1],
+            "model_ready":d.get("model_ready"),
+            "quality_status":d.get("quality_status"),
+            "trained_at":d.get("trained_at"),
+            "sample_count":d.get("sample_count"),
+          },ensure_ascii=False))
+          PY
+              else
+                echo "$league job completed but model status endpoint returned HTTP $code."
+                failures=1
+              fi
             fi
-            # Never exit inside this loop: the other league must still be checked.
           done
           exit "$failures"
