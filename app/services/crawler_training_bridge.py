@@ -102,6 +102,46 @@ def _has_player_form(value: dict[str, Any]) -> bool:
     return False
 
 
+def _has_material_identity_conflict(
+    conflicts: Any,
+    observations: list[dict[str, Any]],
+    league_key: str,
+    corroborated_existing: bool,
+) -> bool:
+    observations_by_source = {
+        str(item.get("source")): item
+        for item in observations if isinstance(item, dict) and item.get("source")
+    }
+    for conflict in conflicts if isinstance(conflicts, list) else []:
+        if not isinstance(conflict, dict):
+            continue
+        field = conflict.get("field")
+        prior_value, incoming_value = conflict.get("existing_value"), conflict.get("incoming_value")
+        incoming_source = str(conflict.get("incoming_source") or "")
+        incoming_observation = observations_by_source.get(incoming_source, {})
+        incoming_identity = incoming_observation.get("field_values") or {}
+        if field in {"home_team", "away_team"}:
+            if _identity_team(prior_value, league_key) == _identity_team(incoming_value, league_key):
+                continue
+            return True
+        if field == "result_label":
+            prior_score, incoming_score = _score_pair(prior_value), _score_pair(incoming_value)
+            if incoming_score is None or incoming_score == prior_score:
+                continue
+            return True
+        if field == "kickoff_utc":
+            if (incoming_identity.get("identity_only_date") is True
+                    or incoming_identity.get("source_timezone_status") == "unknown_not_used_for_kickoff"):
+                continue
+            prior_time, incoming_time = _aware(prior_value), _aware(incoming_value)
+            if prior_time is not None and incoming_time is not None and abs((prior_time - incoming_time).total_seconds()) <= 300:
+                continue
+            if corroborated_existing:
+                continue
+            return True
+    return False
+
+
 def _verified_odds_family(payload: dict[str, Any], kickoff: datetime) -> bool:
     quotes = payload.get("_odds_quotes") or []
     for quote in quotes:
@@ -222,48 +262,7 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                 skipped_identity += 1
                 continue
             conflicts = payload.get("_field_conflicts") or []
-            observations_by_source = {
-                str(item.get("source")): item
-                for item in observations if isinstance(item, dict) and item.get("source")
-            }
-            material_conflict = False
-            for conflict in conflicts:
-                if not isinstance(conflict, dict):
-                    continue
-                field = conflict.get("field")
-                prior_value, incoming_value = conflict.get("existing_value"), conflict.get("incoming_value")
-                incoming_source = str(conflict.get("incoming_source") or "")
-                incoming_observation = observations_by_source.get(incoming_source, {})
-                incoming_identity = incoming_observation.get("field_values") or {}
-                if field in {"home_team", "away_team"}:
-                    # Team suffixes/abbreviations are not identity conflicts when
-                    # both names resolve to the same league-local normalized team.
-                    if _identity_team(prior_value, key) == _identity_team(incoming_value, key):
-                        continue
-                    material_conflict = True
-                elif field == "result_label":
-                    prior_score, incoming_score = _score_pair(prior_value), _score_pair(incoming_value)
-                    # A second feed omitting its score is not evidence of a
-                    # contradictory score. A different complete score is.
-                    if incoming_score is None or incoming_score == prior_score:
-                        continue
-                    material_conflict = True
-                elif field == "kickoff_utc":
-                    # Date-only feeds explicitly marked identity-only cannot
-                    # override a timestamped kickoff or invalidate an already
-                    # accepted historical match corroboration.
-                    if (incoming_identity.get("identity_only_date") is True
-                            or incoming_identity.get("source_timezone_status") == "unknown_not_used_for_kickoff"):
-                        continue
-                    prior_time, incoming_time = _aware(prior_value), _aware(incoming_value)
-                    if prior_time is not None and incoming_time is not None and abs((prior_time - incoming_time).total_seconds()) <= 300:
-                        continue
-                    if corroborated_existing:
-                        continue
-                    material_conflict = True
-                if material_conflict:
-                    break
-            if material_conflict:
+            if _has_material_identity_conflict(conflicts, observations, key, corroborated_existing):
                 skipped_identity += 1
                 continue
 
