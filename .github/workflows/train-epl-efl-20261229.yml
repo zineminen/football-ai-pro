@@ -22,9 +22,9 @@ jobs:
           set -euo pipefail
           for attempt in $(seq 1 90); do
             if curl --silent --show-error --fail --max-time 20 \
-              https://football-ai-pro-api.onrender.com/v1/models/status/EPL >/tmp/epl-status.json; then
+              https://football-ai-pro-api.onrender.com/health >/tmp/health.json; then
               echo "Production API is responding."
-              cat /tmp/epl-status.json
+              cat /tmp/health.json
               exit 0
             fi
             echo "API not ready yet; retry $attempt/90."
@@ -33,15 +33,18 @@ jobs:
           echo "Production API did not become healthy within 15 minutes."
           exit 1
 
-      - name: Train EPL model
+      - name: Train EPL model through authenticated serialized endpoint
         shell: bash
+        env:
+          FAP_COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
         run: |
           set -euo pipefail
-          curl --silent --show-error --fail --max-time 2400 \
-            -X POST https://football-ai-pro-api.onrender.com/v1/models/EPL/train \
+          test -n "$FAP_COLLECTION_TOKEN" || { echo "Required repository secret FAP_COLLECTION_TOKEN is unavailable."; exit 1; }
+          curl --silent --show-error --fail --max-time 5400 \
+            -X POST https://football-ai-pro-api.onrender.com/v1/models/retrain/EPL \
+            -H "X-Collection-Token: $FAP_COLLECTION_TOKEN" \
             -H "Content-Type: application/json" \
             -o /tmp/epl-training.json
-          cat /tmp/epl-training.json
           python - <<'PY'
           import json
           with open("/tmp/epl-training.json", encoding="utf-8") as f:
@@ -51,18 +54,32 @@ jobs:
               raise SystemExit("EPL model training did not complete successfully")
           PY
 
-      - name: Respect the API training cooldown
-        run: sleep 310
-
-      - name: Train EFL Championship model
+      - name: Verify EPL artifact before training Championship
         shell: bash
         run: |
           set -euo pipefail
-          curl --silent --show-error --fail --max-time 3600 \
-            -X POST https://football-ai-pro-api.onrender.com/v1/models/EFL_CHAMPIONSHIP/train \
+          curl --silent --show-error --fail --max-time 60 \
+            https://football-ai-pro-api.onrender.com/v1/models/status/EPL \
+            -o /tmp/epl-status.json
+          python - <<'PY'
+          import json
+          with open("/tmp/epl-status.json", encoding="utf-8") as f:
+              status = json.load(f)
+          print(json.dumps(status, ensure_ascii=False))
+          PY
+
+      - name: Train EFL Championship model through authenticated serialized endpoint
+        shell: bash
+        env:
+          FAP_COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$FAP_COLLECTION_TOKEN" || { echo "Required repository secret FAP_COLLECTION_TOKEN is unavailable."; exit 1; }
+          curl --silent --show-error --fail --max-time 5400 \
+            -X POST https://football-ai-pro-api.onrender.com/v1/models/retrain/EFL_CHAMPIONSHIP \
+            -H "X-Collection-Token: $FAP_COLLECTION_TOKEN" \
             -H "Content-Type: application/json" \
             -o /tmp/efl-training.json
-          cat /tmp/efl-training.json
           python - <<'PY'
           import json
           with open("/tmp/efl-training.json", encoding="utf-8") as f:
@@ -78,7 +95,7 @@ jobs:
           set -euo pipefail
           for league in EPL EFL_CHAMPIONSHIP; do
             echo "Checking $league"
-            curl --silent --show-error --fail --max-time 30 \
+            curl --silent --show-error --fail --max-time 60 \
               "https://football-ai-pro-api.onrender.com/v1/models/status/$league"
             echo
           done
