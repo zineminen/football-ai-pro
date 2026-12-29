@@ -166,7 +166,7 @@ def main():
         f"{API_BASE}/v1/models/status/EFL_CHAMPIONSHIP", timeout=30
     ) as response:
         model_status = json.loads(response.read().decode("utf-8"))
-    if model_status.get("model_version") != "fapro-softmax-1.6-draw-data-audit":
+    if model_status.get("model_version") != "fapro-softmax-1.7-platt-draw-calibration":
         raise RuntimeError(
             "EFL model artifact is stale after queued training: "
             f"{model_status.get('model_version')}"
