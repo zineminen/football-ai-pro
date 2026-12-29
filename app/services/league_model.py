@@ -900,8 +900,17 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         HistoricalMatchRecord.evidence_status.in_(["official_confirmed", "user_screenshot_confirmed", "independently_cross_checked"]),
         HistoricalMatchRecord.match_status.in_(["closed", "ended", "finished"]),
     ).order_by(HistoricalMatchRecord.kickoff_utc.asc(), HistoricalMatchRecord.id.asc())
-    records = [
-        _TrainingRecord(
+    # Stream history in bounded batches and retain only records that pass the
+    # real feature-quality gate. The previous implementation materialized every
+    # accepted raw JSON payload (12k+ rows) before discovering that none were
+    # eligible, exhausting the Render 512 MiB instance during every retry.
+    deduplicated: dict[str, _TrainingRecord] = {}
+    seen_event_keys: set[str] = set()
+    result_stream = db.execute(
+        history_query.execution_options(stream_results=True, yield_per=128)
+    )
+    for row in result_stream:
+        record = _TrainingRecord(
             id=row.id,
             provider_match_id=row.provider_match_id,
             kickoff_utc=row.kickoff_utc,
@@ -915,38 +924,40 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             half_time_away_score=_coerce_nonnegative_int(row.half_time_away_score_raw),
             raw_record=row.raw_record if isinstance(row.raw_record, dict) else {},
         )
-        for row in db.execute(history_query)
-    ]
-
-    # Keep the append-only audit trail, but use one training row per provider event.
-    # Prefer the richest verified revision (with period scores); otherwise keep latest revision.
-    deduplicated: dict[str, HistoricalMatchRecord] = {}
-    for record in records:
         event_key = record.provider_match_id or f"row:{record.id}"
+        seen_event_keys.add(event_key)
+        current_quality = _training_data_quality(record)
+        if not current_quality[0]:
+            continue
         previous = deduplicated.get(event_key)
         if previous is None:
             deduplicated[event_key] = record
             continue
-        current_quality = _training_data_quality(record)
         previous_quality = _training_data_quality(previous)
-        current_rich = (int(current_quality[0]), current_quality[1], int(_has_half_time_record(record)))
-        previous_rich = (int(previous_quality[0]), previous_quality[1], int(_has_half_time_record(previous)))
+        current_rich = (
+            int(current_quality[0]), current_quality[1],
+            int(_has_half_time_record(record)),
+        )
+        previous_rich = (
+            int(previous_quality[0]), previous_quality[1],
+            int(_has_half_time_record(previous)),
+        )
         current_time = record.imported_at or record.observed_at
         previous_time = previous.imported_at or previous.observed_at
-        if current_rich > previous_rich or (current_rich == previous_rich and current_time > previous_time):
+        if current_rich > previous_rich or (
+            current_rich == previous_rich and current_time > previous_time
+        ):
             deduplicated[event_key] = record
-    deduplicated_records = list(deduplicated.values())
-    quality_results = [_training_data_quality(record) for record in deduplicated_records]
-    excluded_incomplete_count = sum(1 for eligible, _ in quality_results if not eligible)
-    records = [
-        record for record, (eligible, _) in zip(deduplicated_records, quality_results)
-        if eligible
-    ]
+
+    excluded_incomplete_count = max(0, len(seen_event_keys) - len(deduplicated))
     records = sorted(
-        records,
-        key=lambda item: (item.kickoff_utc or datetime.min.replace(tzinfo=timezone.utc), item.id),
+        deduplicated.values(),
+        key=lambda item: (
+            item.kickoff_utc or datetime.min.replace(tzinfo=timezone.utc),
+            item.id,
+        ),
     )
-    del deduplicated, deduplicated_records, quality_results
+    del deduplicated, seen_event_keys, result_stream
     last_training_match_at = records[-1].kickoff_utc if records else None
 
     rows, ratings, form, teams = _build_rows(records)
