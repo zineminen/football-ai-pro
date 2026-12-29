@@ -4,6 +4,7 @@ import time
 import os
 import secrets
 import logging
+import threading
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, Depends, HTTPException, Header
@@ -1361,9 +1362,8 @@ def match_market_comparison(match_id: int, db: Session = Depends(get_db)):
     rows = db.query(OddsMarketSnapshot).filter(
         OddsMarketSnapshot.league_key == match.league_key,
         OddsMarketSnapshot.canonical_match_key == match_key,
-        OddsMarketSnapshot.market_type == "asian_handicap",
+        OddsMarketSnapshot.market_type.in_(["asian_handicap", "european_1x2"]),
         OddsMarketSnapshot.is_pre_kickoff.is_(True),
-        OddsMarketSnapshot.snapshot_stage == "latest_pre_match",
         OddsMarketSnapshot.quality_status == "accessible",
     ).order_by(OddsMarketSnapshot.captured_at.desc()).all()
     quotes = []
@@ -1382,16 +1382,19 @@ def match_market_comparison(match_id: int, db: Session = Depends(get_db)):
         age_minutes = (now - quoted_at.astimezone(timezone.utc)).total_seconds() / 60
         if age_minutes < -2 or age_minutes > 30:
             continue
-        # Historical/static files and scrape-time-only observations are not live prices.
-        if row.source_name != "SportMonks odds and match detail":
-            continue
-        key = (row.bookmaker.casefold(), row.handicap_line or "")
+        # Any registered source may contribute if its bookmaker quote timestamp
+        # is explicit and fresh. Source identity remains visible for independence audits.
+        key = (row.source_name.casefold(), row.bookmaker.casefold(),
+               row.market_type, row.handicap_line or "", row.snapshot_stage)
         if key in seen:
             continue
         seen.add(key)
         quotes.append({
             "source": row.source_name, "bookmaker": row.bookmaker,
             "market_type": row.market_type, "handicap_line": row.handicap_line,
+            "decimal_odds": row.decimal_odds or {},
+            "no_vig_probabilities": row.no_vig_probabilities or {},
+            "overround": row.overround,
             "home_odds": (row.decimal_odds or {}).get("home"),
             "away_odds": (row.decimal_odds or {}).get("away"),
             "snapshot_stage": row.snapshot_stage,
@@ -1402,6 +1405,7 @@ def match_market_comparison(match_id: int, db: Session = Depends(get_db)):
         })
     quotes.sort(key=lambda item: (item["bookmaker"].casefold(), float(item["handicap_line"] or 0)))
     bet365 = [item for item in quotes if item["bookmaker"].casefold().replace(" ", "") == "bet365"]
+    independent_sources = sorted({item["source"] for item in quotes})
     return {
         "status": "live" if quotes else "no_fresh_timestamped_quotes",
         "match_id": match_id, "league_key": match.league_key,
@@ -1409,6 +1413,8 @@ def match_market_comparison(match_id: int, db: Session = Depends(get_db)):
                   "kickoff_utc": match.kickoff_utc.isoformat()},
         "freshness_limit_minutes": 30,
         "bookmaker_count": len({item["bookmaker"] for item in quotes}),
+        "independent_source_count": len(independent_sources),
+        "independent_sources": independent_sources,
         "quotes": quotes,
         "plates": {
             "jingcai": {"status": "not_connected", "detail": "竞彩官方赔率源尚未通过线上访问与比赛身份匹配验收。"},
@@ -1416,7 +1422,7 @@ def match_market_comparison(match_id: int, db: Session = Depends(get_db)):
             "bet365": {"status": "live" if bet365 else "missing",
                        "quotes": bet365},
         },
-        "note": "Only SportMonks bookmaker quote timestamps within 30 minutes are returned. No scrape time is substituted for bookmaker quote time.",
+        "note": "Quotes from all registered crawler sources are eligible when their explicit bookmaker quote timestamp is fresh. Distinct bookmaker names from one upstream feed are not counted as independent sources. Opening and latest observations are returned separately; no scrape time is substituted for bookmaker quote time.",
     }
 
 
@@ -1486,12 +1492,56 @@ def match_data_enrichment(match_id: int, db: Session = Depends(get_db)):
     }
 
 
+_odds_collection_lock = threading.Lock()
+_odds_collection_matches: set[int] = set()
+
+
+def _collect_match_odds_in_background(match_id: int, league_key: str) -> None:
+    """Start a best-effort public-source odds refresh without blocking prediction."""
+    with _odds_collection_lock:
+        if match_id in _odds_collection_matches:
+            logger.info("odds refresh already running match_id=%s", match_id)
+            return
+        _odds_collection_matches.add(match_id)
+    try:
+        token = settings.fap_collection_token
+        if not token:
+            logger.warning("odds refresh skipped match_id=%s reason=FAP_COLLECTION_TOKEN_missing", match_id)
+            return
+        result = asyncio.run(collect_registered_sources(
+            league_key, dry_run=False, x_collection_token=token
+        ))
+        logger.info(
+            "match odds refresh finished match_id=%s league=%s status=%s sources=%s rows=%s",
+            match_id, league_key, result.get("status"),
+            result.get("sources_attempted"), result.get("rows_seen"),
+        )
+    except Exception:
+        logger.exception("match odds refresh failed match_id=%s league=%s", match_id, league_key)
+    finally:
+        with _odds_collection_lock:
+            _odds_collection_matches.discard(match_id)
+
+
 @app.post("/v1/predictions")
 def predict(payload: PredictionRequest, db: Session = Depends(get_db)):
     match = db.get(Match, payload.match_id)
     if not match:
         raise HTTPException(status_code=404, detail="Match not found.")
+    # Odds collection is best-effort and isolated from the prediction request:
+    # a failed or slow source must never prevent the league model from running.
+    threading.Thread(
+        target=_collect_match_odds_in_background,
+        args=(match.id, match.league_key),
+        name=f"odds-refresh-{match.id}",
+        daemon=True,
+    ).start()
     result = run_prediction(db, match)
+    result["odds_collection"] = {
+        "status": "triggered",
+        "mode": "background_best_effort",
+        "note": "Collection runs independently; this prediction does not wait for source responses.",
+    }
     if result["status"] not in {"completed", "partial"}:
         raise HTTPException(status_code=503, detail=result)
     return result
