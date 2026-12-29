@@ -1026,7 +1026,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             "league_key": key,
             "dataset_key": league["dataset"],
             "verified_match_count": len(rows),
-            "training_quality_eligible_count": len(enhanced_feature_event_keys),
+            "training_quality_eligible_count": enhanced_feature_eligible_count,
             "excluded_incomplete_match_count": excluded_incomplete_count,
             "training_data_quality_gate": "verified_result_labels_for_champion; rich_pre_match_features_for_challenger",
             "team_count": len(teams),
