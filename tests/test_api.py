@@ -371,7 +371,7 @@ def test_retrain_all_status_does_not_count_unvalidated_models_as_quality_ready(m
     assert response.status_code == 200
     body = response.json()
     assert body["multi_market_ready_leagues"] == 8
-    assert body["quality_ready_leagues"] == 7
+    assert len(body["quality_ready_leagues"]) == 7
     assert body["market_quality_ready_leagues"] == 7
     assert body["total_leagues"] == 8
     assert body["status"] == "partial"
