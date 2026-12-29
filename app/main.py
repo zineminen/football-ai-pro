@@ -818,50 +818,71 @@ def _enqueue_training_job(db: Session, league_key: str) -> TrainingJob:
     return job
 
 
+_RETRAIN_STATUS_CACHE_TTL_SECONDS = 15
+_retrain_status_cache: dict[str, Any] | None = None
+_retrain_status_cache_at = 0.0
+_retrain_status_cache_lock = threading.Lock()
+
+
 @app.get("/v1/models/retrain-all")
-def retrain_all_models_status(db: Session = Depends(get_db)):
-    """Durable status for independently trained adult-league models and queue jobs."""
-    statuses = {key: get_league_model_status(db, key) for key in MODEL_LEAGUES}
-    jobs = db.query(TrainingJob).order_by(TrainingJob.id.desc()).limit(30).all()
-    active = [job for job in jobs if job.status in {"queued", "running"}]
-    worker_online, last_seen = _training_worker_state(db)
-    ready = [key for key, item in statuses.items() if item.get("model_ready") is True]
-    quality_ready = [key for key, item in statuses.items()
-                     if item.get("quality_status") == "validated_better_than_prevalence_baseline"]
-    state = "running" if any(job.status == "running" for job in active) else (
-        "queued" if active else "ready" if len(ready) == len(MODEL_LEAGUES) else "partial"
-    )
-    return {
-        "deployment_ready": True,
-        "deployment_revision": "fapro-3.10-durable-worker-r18-draw-gated",
-        "deployment_commit": os.getenv("RENDER_GIT_COMMIT"),
-        "status": state,
-        "target_model_version": "fapro-softmax-1.7-platt-draw-calibration",
-        "ready_leagues": ready,
-        "quality_ready_leagues": quality_ready,
-        "multi_market_ready_leagues": sum(1 for item in statuses.values() if item.get("multi_market_ready") is True),
-        "market_quality_ready_leagues": sum(1 for item in statuses.values()
-            if isinstance(item.get("metrics"), dict) and all(
-                isinstance(item["metrics"].get(field), dict)
-                and item["metrics"][field].get("prevalence_baseline_brier_score") is not None
-                and item["metrics"][field].get("quality_status") == "validated_better_than_prevalence_baseline"
-                for field in ("goal_margin_validation", "home_goal_validation", "away_goal_validation", "total_goal_validation")
-            )),
-        "total_leagues": len(MODEL_LEAGUES),
-        "worker_online": worker_online,
-        "worker_last_seen_at": last_seen.isoformat() if last_seen else None,
-        "models": statuses,
-        "training_jobs": [{
-            "job_id": job.id, "league_key": job.league_key, "status": job.status,
-            "attempts": job.attempts, "max_attempts": job.max_attempts,
-            "created_at": job.created_at.isoformat() if job.created_at else None,
-            "started_at": job.started_at.isoformat() if job.started_at else None,
-            "finished_at": job.finished_at.isoformat() if job.finished_at else None,
-            "error": job.error, "result": job.result,
-        } for job in jobs],
-        "training_execution": "free_render_api_in_process_worker",
-        "provider_requests_made": 0,
-    }
+def retrain_all_models_status():
+    """Cached read-only status; polling must not repeatedly hydrate every model artifact."""
+    global _retrain_status_cache, _retrain_status_cache_at
+    now = time.monotonic()
+    with _retrain_status_cache_lock:
+        if (
+            _retrain_status_cache is not None
+            and now - _retrain_status_cache_at < _RETRAIN_STATUS_CACHE_TTL_SECONDS
+        ):
+            return _retrain_status_cache
+
+    with SessionLocal() as db:
+        statuses = {key: get_league_model_status(db, key) for key in MODEL_LEAGUES}
+        jobs = db.query(TrainingJob).order_by(TrainingJob.id.desc()).limit(30).all()
+        active = [job for job in jobs if job.status in {"queued", "running"}]
+        worker_online, last_seen = _training_worker_state(db)
+        ready = [key for key, item in statuses.items() if item.get("model_ready") is True]
+        quality_ready = [key for key, item in statuses.items()
+                         if item.get("quality_status") == "validated_better_than_prevalence_baseline"]
+        state = "running" if any(job.status == "running" for job in active) else (
+            "queued" if active else "ready" if len(ready) == len(MODEL_LEAGUES) else "partial"
+        )
+        result = {
+            "deployment_ready": True,
+            "deployment_revision": "fapro-3.10-durable-worker-r18-draw-gated",
+            "deployment_commit": os.getenv("RENDER_GIT_COMMIT"),
+            "status": state,
+            "target_model_version": "fapro-softmax-1.7-platt-draw-calibration",
+            "ready_leagues": ready,
+            "quality_ready_leagues": quality_ready,
+            "multi_market_ready_leagues": sum(1 for item in statuses.values() if item.get("multi_market_ready") is True),
+            "market_quality_ready_leagues": sum(1 for item in statuses.values()
+                if isinstance(item.get("metrics"), dict) and all(
+                    isinstance(item["metrics"].get(field), dict)
+                    and item["metrics"][field].get("prevalence_baseline_brier_score") is not None
+                    and item["metrics"][field].get("quality_status") == "validated_better_than_prevalence_baseline"
+                    for field in ("goal_margin_validation", "home_goal_validation", "away_goal_validation", "total_goal_validation")
+                )),
+            "total_leagues": len(MODEL_LEAGUES),
+            "worker_online": worker_online,
+            "worker_last_seen_at": last_seen.isoformat() if last_seen else None,
+            "models": statuses,
+            "training_jobs": [{
+                "job_id": job.id, "league_key": job.league_key, "status": job.status,
+                "attempts": job.attempts, "max_attempts": job.max_attempts,
+                "created_at": job.created_at.isoformat() if job.created_at else None,
+                "started_at": job.started_at.isoformat() if job.started_at else None,
+                "finished_at": job.finished_at.isoformat() if job.finished_at else None,
+                "error": job.error, "result": job.result,
+            } for job in jobs],
+            "training_execution": "free_render_api_in_process_worker",
+            "provider_requests_made": 0,
+        }
+
+    with _retrain_status_cache_lock:
+        _retrain_status_cache = result
+        _retrain_status_cache_at = time.monotonic()
+    return result
 
 
 @app.post("/v1/models/retrain-all", status_code=202)
