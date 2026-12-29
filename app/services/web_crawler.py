@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import gc
 import io
 import json
 import os
@@ -1789,6 +1790,7 @@ async def _collect_registered_sources_unlocked(
                 result.update({"status": "skipped_fresh", "skip_reason": due_reason})
                 source_results.append(result)
                 continue
+            logger.info("crawler source start league=%s source=%s", key, name)
             try:
                 _record_source_state(key, name, status="fetching", attempted_at=now_utc)
             except Exception as exc:
@@ -2158,8 +2160,8 @@ async def _collect_registered_sources_unlocked(
 
     # Update in small ORM batches so the identity map never retains the whole
     # league's large JSON records. Feature inputs remain strictly pre-kickoff.
-    for start in range(0, len(record_ids), 64):
-        batch_ids = record_ids[start:start + 64]
+    for start in range(0, len(record_ids), 8):
+        batch_ids = record_ids[start:start + 8]
         with SessionLocal() as db:
             records_for_derivation = db.scalars(
                 select(CrawlerRecord).where(CrawlerRecord.id.in_(batch_ids))
@@ -2189,6 +2191,8 @@ async def _collect_registered_sources_unlocked(
                         result["acceptance_status"], 0
                     ) + 1
             db.commit()
+        # Release decoded JSON and derived player arrays before the next small batch.
+        gc.collect()
 
     if promotion_summary is None:
         promotion_summary = promote_verified_upcoming_fixtures(key)
