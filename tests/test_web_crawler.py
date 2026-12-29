@@ -435,7 +435,7 @@ def test_oddshistory_upcoming_table_parses_opening_and_live_european_asian_odds(
     """.encode()
     rows = parse_source_payload(
         html, "text/html", "oddshistory_html",
-        source_config={"timezone": "Europe/London"},
+        source_config={"timezone": "Europe/London", "published_refresh_interval_minutes": 10},
         league_key="EPL",
     )
     assert len(rows) == 1
@@ -448,6 +448,8 @@ def test_oddshistory_upcoming_table_parses_opening_and_live_european_asian_odds(
     assert quotes[1]["handicap_line"] == "0"
     assert quotes[2]["market_type"] == "european_1x2"
     assert quotes[3]["decimal_odds"]["draw"] == "3.500"
+    assert quotes[1]["raw"]["source_page_refresh_interval_minutes"] == 10
+    assert quotes[1]["raw"]["freshness_basis"] == "published_page_refresh_cadence"
 
 
 def test_odds_quotes_project_into_20_block_odds_and_movement_categories():
