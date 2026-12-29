@@ -992,7 +992,8 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             item.id,
         ),
     )
-    enhanced_feature_eligible_count = len(enhanced_feature_event_keys)\n    del deduplicated, seen_event_keys, enhanced_feature_event_keys, result_stream
+    enhanced_feature_eligible_count = len(enhanced_feature_event_keys)
+    del deduplicated, seen_event_keys, enhanced_feature_event_keys, result_stream
     last_training_match_at = records[-1].kickoff_utc if records else None
 
     rows, ratings, form, teams = _build_rows(records)
