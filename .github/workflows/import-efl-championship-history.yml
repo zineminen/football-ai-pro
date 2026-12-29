@@ -1,20 +1,8 @@
 name: import-efl-championship-history
-# Re-run import and EFL-only training after the validation-diagnostics update.
-# Execute only after the parser revision is the exact live Render commit.
+# This is a one-time idempotent archive import, not a code-deploy hook.
+# New fixtures and feature enrichment run through the Render in-service crawler.
+# Keep this workflow manual so every code push does not resend 12k already-present rows.
 on:
-  push:
-    branches:
-      - feature/football-ai-pro-3.10
-    paths:
-      - "app/main.py"
-      - "app/services/public_efl_history.py"
-      - "app/services/public_efl_import.py"
-      - "app/services/historical_dataset.py"
-      - "app/services/historical_repository.py"
-      - "app/services/league_model.py"
-      - "app/services/model_challenger.py"
-      - "scripts/import_efl_championship_history.py"
-      - ".github/workflows/import-efl-championship-history.yml"
   workflow_dispatch:
 permissions:
   contents: read
@@ -32,7 +20,7 @@ jobs:
           for attempt in {1..40}; do
             code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/history/public-import/efl-championship/health || true)
             if [ "$code" = "200" ] && python -c 'import json; d=json.load(open("readiness.json")); raise SystemExit(0 if d.get("source_gate_version") == "efl-public-source-gate-3" and "matchdaynightly" in d.get("accepted_secondary_sources", []) else 1)'; then
-              echo "Verified deployed EFL public-source gate: efl-public-source-gate-2"
+              echo "Verified deployed EFL public-source gate: efl-public-source-gate-3"
               exit 0
             fi
             sleep 15
