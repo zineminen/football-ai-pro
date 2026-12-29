@@ -57,7 +57,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
         feeds = [{
             "name": "open-matchday",
             "provider": "open-matchday",
-            "refresh_interval_minutes": 5,
+            "refresh_interval_minutes": 1440,
             "data_categories": ["01_match_basics", "02_team_identity"],
             "provided_fields": {"01_match_basics": ["match_id", "competition_name", "kickoff_utc", "match_status"], "02_team_identity": ["home_team_name_en", "away_team_name_en"]},
             "required_fields": ["home_team", "away_team", "kickoff_utc"],
@@ -70,7 +70,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
         }, {
             "name": "open-matchday-results",
             "provider": "open-matchday",
-            "refresh_interval_minutes": 15,
+            "refresh_interval_minutes": 1440,
             "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/results_2627.csv",
             "format": "csv",
             "timezone": "Etc/GMT-1",
@@ -88,7 +88,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             }
             feeds.append({
                 "name": "open-matchday-goals", "provider": "open-matchday",
-                "refresh_interval_minutes": 60, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/goals_2627.csv",
+                "refresh_interval_minutes": 1440, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/goals_2627.csv",
                 "format": "csv", "record_kind": "goal_events", "timezone": tz,
                 "competition_scope": "adult_men_first_team", "historical_only": True,
                 "data_categories": ["18_event_timeline"],
@@ -96,7 +96,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             })
             feeds.append({
                 "name": "open-matchday-players", "provider": "open-matchday",
-                "refresh_interval_minutes": 60, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/players_2627.csv",
+                "refresh_interval_minutes": 1440, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/players_2627.csv",
                 "format": "csv", "record_kind": "player_box_scores", "timezone": tz,
                 "competition_scope": "adult_men_first_team", "historical_only": True,
                 "data_categories": ["17_postmatch_player_stats"],
@@ -105,7 +105,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             if league in {"EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A", "LIGUE_1"}:
                 feeds.append({
                     "name": "open-matchday-odds-fixtures", "provider": "open-matchday",
-                    "refresh_interval_minutes": 15, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_fixtures_2627.csv",
+                    "refresh_interval_minutes": 1440, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_fixtures_2627.csv",
                     "format": "csv", "record_kind": "odds_fixture_index", "timezone": tz,
                     "competition_scope": "adult_men_first_team", "pre_match_only": True,
                     "data_categories": ["15_market_movement"],
@@ -113,7 +113,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 })
                 feeds.append({
                     "name": "open-matchday-odds-1x2", "provider": "open-matchday",
-                    "refresh_interval_minutes": 5, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_1x2_2627.csv",
+                    "refresh_interval_minutes": 1440, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_1x2_2627.csv",
                     "format": "csv", "record_kind": "odds_1x2", "timezone": tz,
                     "competition_scope": "adult_men_first_team", "pre_match_only": True,
                     "data_categories": ["14_odds", "15_market_movement"],
@@ -124,7 +124,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 })
                 feeds.append({
                     "name": "open-matchday-odds-markets", "provider": "open-matchday",
-                    "refresh_interval_minutes": 30, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_markets_2627.csv",
+                    "refresh_interval_minutes": 1440, "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/odds_markets_2627.csv",
                     "format": "csv", "record_kind": "odds_markets", "timezone": tz,
                     "competition_scope": "adult_men_first_team", "pre_match_only": True,
                     "data_categories": ["14_odds", "15_market_movement"],
