@@ -26,6 +26,17 @@ def test_prediction_input_page():
     assert "SPORTRADAR_TEST_TOKEN" not in response.text
     assert "/v1/system/status" in response.text
 
+def test_prediction_page_localizes_htft_and_draw_validation_and_shows_odds_comparison():
+    response = client.get("/")
+    assert response.status_code == 200
+    for label in ("胜胜", "胜平", "胜负", "平胜", "平平", "平负", "负胜", "负平", "负负"):
+        assert label in response.text
+    assert "blocked_draw_validation:'平局专项验证未通过'" in response.text
+    assert "欧洲赔率去水概率 vs 模型胜平负概率" in response.text
+    assert "赔率主胜" in response.text
+    assert "模型平局" in response.text
+
+
 def test_leagues_has_nine_isolated_adult_competitions():
     response = client.get("/v1/leagues")
     assert response.status_code == 200
