@@ -136,8 +136,12 @@ def _store_odds_quotes(db, league_key: str, match_key: str, row: dict[str, Any],
         if not bookmaker or not isinstance(odds, dict):
             continue
         raw_quote = dict(quote.get("raw") or {})
-        quote_timestamp_raw = (quote.get("source_quote_timestamp") or raw_quote.get("source_quote_timestamp")
-                               or raw_quote.get("source_opening_timestamp"))
+        quote_timestamp_raw = (
+            quote.get("source_quote_timestamp") or quote.get("captured_at")
+            or raw_quote.get("source_quote_timestamp")
+            or raw_quote.get("source_opening_timestamp")
+            or raw_quote.get("captured_at")
+        )
         source_timestamp_raw = quote_timestamp_raw or raw_quote.get("source_file_updated_at")
         quote_timestamp = None
         source_timestamp = None
