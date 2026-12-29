@@ -85,6 +85,7 @@ async def _registered_collection_loop():
         if not settings.fap_collection_token:
             logger.error("public crawler not started: FAP_COLLECTION_TOKEN is not configured")
             return
+        promoted_for_retrain = {}
         for league_key in COLLECTION_LEAGUES:
             try:
                 def run_collection(current_league=league_key):
@@ -94,9 +95,9 @@ async def _registered_collection_loop():
                     ))
                 result = await asyncio.to_thread(run_collection)
                 logger.info(
-                    "public crawler league=%s status=%s sources=%s rows=%s odds=%s",
-                    league_key, result.get("status"), result.get("sources_attempted"),
-                    result.get("rows_seen"),
+                    "public crawler league=%s status=%s gate_owner=%s sources=%s rows=%s odds=%s",
+                    league_key, result.get("status"), result.get("memory_gate_owner"),
+                    result.get("sources_attempted"), result.get("rows_seen"),
                     sum(int(item.get("odds_snapshots_stored", 0) or 0)
                         for item in result.get("source_results", [])),
                 )
@@ -106,22 +107,27 @@ async def _registered_collection_loop():
                     league_key, promoted_count,
                     result.get("history_skipped_quality", result.get("fixtures_skipped_unverified", 0)),
                 )
-                # Trigger a league-local retrain only after a meaningful batch
-                # of newly verified, feature-complete history has been promoted.
+                # Defer all fits until every league has completed its collection
+                # pass; this prevents the trainer from overlapping the next league.
                 if promoted_count >= MIN_PROMOTED_ROWS_FOR_AUTO_RETRAIN:
-                    def queue_promoted_history(current_league=league_key):
-                        with SessionLocal() as db:
-                            job = _enqueue_training_job(
-                                db, current_league, queue_after_active=True,
-                            )
-                            return job.id, job.status
-                    job_id, job_status = await asyncio.to_thread(queue_promoted_history)
-                    logger.info(
-                        "crawler retrain queued league=%s promoted=%s job=%s status=%s",
-                        league_key, promoted_count, job_id, job_status,
-                    )
+                    promoted_for_retrain[league_key] = promoted_count
             except Exception:
                 logger.exception("public crawler failed for league=%s", league_key)
+        for current_league, promoted_count in promoted_for_retrain.items():
+            try:
+                def queue_promoted_history(league=current_league):
+                    with SessionLocal() as db:
+                        job = _enqueue_training_job(
+                            db, league, queue_after_active=True,
+                        )
+                        return job.id, job.status
+                job_id, job_status = await asyncio.to_thread(queue_promoted_history)
+                logger.info(
+                    "crawler retrain queued league=%s promoted=%s job=%s status=%s",
+                    current_league, promoted_count, job_id, job_status,
+                )
+            except Exception:
+                logger.exception("crawler retrain queue failed league=%s", current_league)
         await asyncio.sleep(COLLECTION_INTERVAL_SECONDS)
 
 
