@@ -52,6 +52,7 @@ class _TrainingRecord:
     imported_at: datetime | None
     half_time_home_score: int | None
     half_time_away_score: int | None
+    raw_record: dict[str, Any]
 
 
 def _coerce_nonnegative_int(value: Any) -> int | None:
@@ -801,6 +802,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         HistoricalMatchRecord.imported_at.label("imported_at"),
         HistoricalMatchRecord.raw_record["half_time_home_score"].as_string().label("half_time_home_score_raw"),
         HistoricalMatchRecord.raw_record["half_time_away_score"].as_string().label("half_time_away_score_raw"),
+        HistoricalMatchRecord.raw_record.label("raw_record"),
     ).where(
         HistoricalMatchRecord.league_key == key,
         # A league_key alone is not a sufficient adult-competition boundary:
@@ -823,6 +825,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             imported_at=row.imported_at,
             half_time_home_score=_coerce_nonnegative_int(row.half_time_home_score_raw),
             half_time_away_score=_coerce_nonnegative_int(row.half_time_away_score_raw),
+            raw_record=row.raw_record if isinstance(row.raw_record, dict) else {},
         )
         for row in db.execute(history_query)
     ]
