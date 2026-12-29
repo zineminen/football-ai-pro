@@ -733,3 +733,101 @@ def test_canonical_fixture_identity_normalizes_day_first_dates():
         "EPL",
         {"home_team": "Arsenal", "away_team": "Chelsea", "match_date": "20/12/2025"},
     ) == "EPL:2025-12-20:arsenal:chelsea"
+
+
+def test_openfootball_identity_date_is_quarantined_without_inventing_kickoff():
+    import json
+    from app.services.source_adapters import parse_source_payload
+    from app.services.web_crawler import validate_record
+
+    payload = json.dumps({"matches": [{
+        "date": "2026-12-30", "time": "20:00",
+        "team1": "Arsenal FC", "team2": "Chelsea FC",
+    }]}).encode()
+    rows = parse_source_payload(
+        payload, "application/json", "json",
+        source_config={
+            "identity_only_date": True,
+            "competition_scope": "adult_men_first_team",
+            "timezone": "Europe/London",
+        },
+        league_key="EPL",
+    )
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["match_date"] == "2026-12-30"
+    assert row["identity_only_date"] is True
+    assert row["source_time_raw"] == "20:00"
+    assert row["source_timezone_status"] == "unknown_not_used_for_kickoff"
+    assert "kickoff_utc" not in row
+    _, reasons = validate_record(
+        "EPL", row, "https://raw.githubusercontent.com/openfootball/football.json/test.json", "openfootball"
+    )
+    assert "missing_kickoff_utc" not in reasons
+    assert "missing_match_date" not in reasons
+
+
+def test_fixture_promotion_accepts_independent_date_only_corroboration_but_not_duplicate_or_conflicting_sources():
+    from app.services.web_crawler import _fixture_identity_evidence
+
+    kickoff = "2026-12-29T19:00:00+00:00"
+    payload = {
+        "home_team": "Wrexham",
+        "away_team": "Blackburn Rovers",
+        "match_date": "2026-12-29",
+        "kickoff_utc": kickoff,
+        "match_status": "scheduled",
+        "is_adult_competition": True,
+        "_source_observations": [
+            {
+                "source": "open-matchday",
+                "field_values": {
+                    "home_team": "Wrexham", "away_team": "Blackburn Rovers",
+                    "match_date": "2026-12-29", "kickoff_utc": kickoff,
+                    "match_status": "scheduled", "is_adult_competition": True,
+                },
+            },
+            {
+                "source": "openfootball",
+                "field_values": {
+                    "home_team": "Wrexham AFC", "away_team": "Blackburn Rovers FC",
+                    "match_date": "2026-12-29", "match_status": "scheduled",
+                    "is_adult_competition": True, "identity_only_date": True,
+                    "source_time_raw": "18:00",
+                    "source_timezone_status": "unknown_not_used_for_kickoff",
+                },
+            },
+        ],
+    }
+    evidence = _fixture_identity_evidence(
+        "EPL", payload, "open-matchday", "EPL:2026-12-29:wrexham:blackburnrovers"
+    )
+    assert evidence is not None
+    assert evidence["identity_sources"] == {"open-matchday", "openfootball"}
+    assert evidence["kickoff_sources"] == {"open-matchday"}
+    assert evidence["kickoff_verification"] == "single_source_with_independent_date_corroboration"
+
+    duplicate_only = dict(payload)
+    duplicate_only["_source_observations"] = [
+        payload["_source_observations"][0],
+        {**payload["_source_observations"][0], "source_record_id": "duplicate-feed"},
+    ]
+    assert _fixture_identity_evidence(
+        "EPL", duplicate_only, "open-matchday", "EPL:2026-12-29:wrexham:blackburnrovers"
+    ) is None
+
+    conflicting = dict(payload)
+    conflicting["_source_observations"] = [
+        *payload["_source_observations"],
+        {
+            "source": "ESPN",
+            "field_values": {
+                "home_team": "Wrexham", "away_team": "Blackburn Rovers",
+                "match_date": "2026-12-29", "kickoff_utc": "2026-12-29T18:00:00+00:00",
+                "match_status": "scheduled", "is_adult_competition": True,
+            },
+        },
+    ]
+    assert _fixture_identity_evidence(
+        "EPL", conflicting, "open-matchday", "EPL:2026-12-29:wrexham:blackburnrovers"
+    ) is None
