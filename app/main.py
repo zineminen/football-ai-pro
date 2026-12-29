@@ -530,6 +530,7 @@ async def sportradar_seasons_check():
         "J_LEAGUE": {"name": "J1 League", "competition_id": "sr:competition:196"},
         "A_LEAGUE_MEN": {"name": "A-League", "competition_id": "sr:competition:136"},
         "EFL_CHAMPIONSHIP": {"name": "EFL Championship", "competition_id": "sr:competition:18"},
+        "EFL_CHAMPIONSHIP": {"name": "EFL Championship", "competition_id": "sr:competition:18"},
     }
 
     client = SportradarClient()
@@ -590,6 +591,7 @@ async def sportradar_single_league_seasons_check(league_key: str):
         "LIGUE_1": {"name": "Ligue 1", "competition_id": "sr:competition:34"},
         "J_LEAGUE": {"name": "J1 League", "competition_id": "sr:competition:196"},
         "A_LEAGUE_MEN": {"name": "A-League", "competition_id": "sr:competition:136"},
+        "EFL_CHAMPIONSHIP": {"name": "EFL Championship", "competition_id": "sr:competition:18"},
     }
     key = league_key.upper()
     target = targets.get(key)
