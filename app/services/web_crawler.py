@@ -1809,6 +1809,9 @@ async def _collect_registered_sources_unlocked(
 
     source_results = []
     total_seen = total_stored = 0
+    # Re-derive only fixtures actually inserted or enriched in this collection pass.
+    # The full league history remains a read-only feature input, not a repeated target set.
+    touched_record_ids: set[int] = set()
     logger.info("crawler source-gap scan start league=%s batch=8", key)
     with SessionLocal() as db:
         source_gap_flags = _source_gap_flags(db, key, sources)
@@ -2140,6 +2143,7 @@ async def _collect_registered_sources_unlocked(
                                 existing.payload, existing.source_name, now_utc,
                                 existing.status, "enriched")
                             odds_stored += _store_odds_quotes(db, key, match_key, row, name, now_utc, odds_snapshot_cache)
+                            touched_record_ids.add(existing.id)
                             commit_source_batch(row_index)
                             continue
                         row["_source_observations"] = [{
@@ -2181,6 +2185,7 @@ async def _collect_registered_sources_unlocked(
                         db.add(new_record)
                         db.flush()
                         existing_by_key[match_key] = new_record.id
+                        touched_record_ids.add(new_record.id)
                         odds_stored += _store_odds_quotes(db, key, match_key, row, name, now_utc, odds_snapshot_cache)
                         inserted += 1
                         commit_source_batch(row_index)
@@ -2224,26 +2229,33 @@ async def _collect_registered_sources_unlocked(
         CrawlerRecord.league_key == key,
         CrawlerRecord.canonical_match_key.is_not(None),
         CrawlerRecord.status.in_(FEATURE_DERIVATION_RECORD_STATUSES),
+        CrawlerRecord.id.in_(touched_record_ids),
     )
-    # Build a compact, read-only history index. The previous code held every
-    # full crawler JSON payload (including source observations, block snapshots,
-    # odds and unrelated provider blobs) in memory twice while deriving features.
-    with SessionLocal() as db:
-        record_ids = db.scalars(
-            select(CrawlerRecord.id).where(*derivation_filter).order_by(CrawlerRecord.id.asc())
-        ).all()
-        compact_rows = db.execute(
-            select(CrawlerRecord.payload).where(*derivation_filter)
-            .order_by(CrawlerRecord.id.asc())
-            .execution_options(stream_results=True, yield_per=128)
-        )
-        league_payloads = [
-            _compact_derivation_payload(raw_payload or {})
-            for (raw_payload,) in compact_rows
-        ]
-        compact_rows.close()
-        del compact_rows
-    gc.collect()
+    record_ids = []
+    league_payloads = []
+    # Materialize the compact history index only when this pass actually changed
+    # match records. Do not re-run an O(matches x history) derivation for every
+    # historical row on every five-minute collector cycle.
+    if touched_record_ids:
+        with SessionLocal() as db:
+            record_ids = db.scalars(
+                select(CrawlerRecord.id).where(*derivation_filter).order_by(CrawlerRecord.id.asc())
+            ).all()
+            compact_rows = db.execute(
+                select(CrawlerRecord.payload).where(
+                    CrawlerRecord.league_key == key,
+                    CrawlerRecord.canonical_match_key.is_not(None),
+                    CrawlerRecord.status.in_(FEATURE_DERIVATION_RECORD_STATUSES),
+                ).order_by(CrawlerRecord.id.asc())
+                .execution_options(stream_results=True, yield_per=128)
+            )
+            league_payloads = [
+                _compact_derivation_payload(raw_payload or {})
+                for (raw_payload,) in compact_rows
+            ]
+            compact_rows.close()
+            del compact_rows
+        gc.collect()
     logger.info(
         "crawler derivation start league=%s records=%s history_rows=%s",
         key, len(record_ids), len(league_payloads),
