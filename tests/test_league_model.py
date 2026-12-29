@@ -851,3 +851,26 @@ def test_nonlinear_challenger_is_serializable_and_returns_valid_probabilities():
     assert len(probabilities) == 3
     assert all(0.0 <= value <= 1.0 for value in probabilities)
     assert abs(sum(probabilities) - 1.0) < 1e-8
+
+
+def test_result_verified_history_without_optional_stats_still_trains_draw_features():
+    db = make_db()
+    add_history(db, count=120)
+    for record in db.query(HistoricalMatchRecord).all():
+        record.raw_record = {}
+    db.commit()
+
+    result = train_league_model(db, "EPL")
+
+    assert result["status"] == "trained"
+    assert result["sample_count"] == 120
+    audit = result["metrics"]["draw_data_quality_audit"]
+    assert audit["draw_count"] > 0
+    assert audit["result_verified_matches"] == 120
+    assert audit["enhanced_feature_eligible_matches"] == 0
+    assert audit["enhanced_feature_coverage"] == 0.0
+    diagnostics = result["metrics"]["draw_feature_separation"]
+    assert diagnostics["feature_count"] == len(CHALLENGER_FEATURE_ORDER) - 1
+    draw_features = {item["feature"] for item in diagnostics["top_draw_discriminators"]}
+    assert "home_recent_draw_rate" in draw_features
+    assert "away_recent_draw_rate" in draw_features
