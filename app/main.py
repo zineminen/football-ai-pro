@@ -170,9 +170,9 @@ button:active{transform:scale(.985)}button:disabled{opacity:.55;cursor:wait}
 <div id="readyResult" class="status" style="margin-top:12px">等待加载。</div><div id="enrichmentResult" class="status" style="margin-top:12px">选择比赛后自动读取伤停、首发和盘口数据状态。</div></section>
 <section class="card odds-converter"><div class="section-head"><div><span class="eyebrow">MARKET ALIGNMENT</span><h2>三盘换算与盘口差异</h2><p class="muted">竞彩折算 · 北单折算 · 365实盘；统一主队让球口径</p></div><span class="live-dot">本地计算</span></div>
 <div class="market-grid">
-<div class="market-panel"><label>竞彩折算盘口（主队视角）</label><input id="lotteryLine" type="number" step="0.25" value="-0.75"><small>负数＝主队让球；正数＝主队受让</small></div>
-<div class="market-panel"><label>北单官方让球数</label><input id="northHandicap" type="number" step="1" value="-1"><small>录入北单官方让球数，按主队视角</small><label>北单胜 / 平 / 负赔率</label><div class="triple-input"><input id="northWin" type="number" step="0.01" placeholder="胜"><input id="northDraw" type="number" step="0.01" placeholder="平"><input id="northLose" type="number" step="0.01" placeholder="负"></div></div>
-<div class="market-panel"><label>365实盘盘口（主队视角）</label><input id="market365Line" type="number" step="0.25" value="-0.5"><small>必须填入实际采集或人工核实的盘口</small><label>365报价时间（可选）</label><input id="market365Time" type="datetime-local"></div>
+<div class="market-panel"><label>竞彩折算盘口（主队视角）</label><input id="lotteryLine" type="number" step="0.25" placeholder="例：-0.75"><small>示例仅作格式说明；负数＝主队让球；正数＝主队受让</small></div>
+<div class="market-panel"><label>北单官方让球数</label><input id="northHandicap" type="number" step="1" placeholder="例：-1"><small>录入北单官方让球数，按主队视角</small><label>北单胜 / 平 / 负赔率</label><div class="triple-input"><input id="northWin" type="number" step="0.01" placeholder="胜"><input id="northDraw" type="number" step="0.01" placeholder="平"><input id="northLose" type="number" step="0.01" placeholder="负"></div></div>
+<div class="market-panel"><label>365实盘盘口（主队视角）</label><input id="market365Line" type="number" step="0.25" placeholder="例：-0.5"><small>必须填入实际采集或人工核实的盘口</small><label>365报价时间（可选）</label><input id="market365Time" type="datetime-local"></div>
 </div>
 <div class="market-actions"><button type="button" id="convertMarkets">换算并比较</button><button type="button" class="secondary" id="resetMarkets">重置</button></div>
 <div id="marketResult" class="market-result" aria-live="polite"><div class="empty-state">填写三方盘口后，计算盘级差与预警等级。</div></div>
@@ -273,7 +273,7 @@ out.textContent='比赛记录：'+JSON.stringify(m,null,2)+'\\n预测资格检�
 }catch(err){out.textContent='操作失败：'+err.message}finally{btn.disabled=false}});
 function connectionText(data,status){const s=data.status||data.detail?.status||'';let heading='连接检查未完成',desc='服务器未返回可识别的连接状态。';if(status>=200&&status<300&&(s==='connected'||data.accessible===true)){heading='Sportradar 连接成功';desc='服务器已使用已配置的密钥访问 Sportradar 数据目录。';}else if(s==='not_configured'){heading='尚未配置 Sportradar 密钥';desc='请在 Render 环境变量中配置 SPORTRADAR_API_KEY 后再测试。';}else if(s==='failed'||status>=400){heading='Sportradar 连接失败';desc=data.detail?.message||data.message||'上游服务暂时不可用、请求受限或连接超时。';}else if(s==='cooldown'){heading='连接检查请求过于频繁';desc='请等待服务器提示的冷却时间后再试。';}return '<b>'+esc(heading)+'</b><p>'+esc(desc)+'</p><p>HTTP 状态：'+status+'；连接状态：'+esc(s||'未知')+'</p><details><summary>查看技术返回详情</summary><pre>'+esc(JSON.stringify(data,null,2))+'</pre></details>';}
 function quarterLine(value){const n=Number(value);if(!Number.isFinite(n))return null;return Math.round(n*4)/4;}
-function lineText(value){const n=quarterLine(value);if(n===null)return '缺失';return (n>0?'+':'')+n.toFixed(2).replace(/0+$/,'').replace(/\\.$/,'');}
+function lineText(value){const n=quarterLine(value);if(n===null)return '缺失';return (n>0?'+':'')+String(n);}
 function renderMarketConversion(){
  const lot=quarterLine(document.getElementById('lotteryLine').value);
  const north=quarterLine(document.getElementById('northHandicap').value);
