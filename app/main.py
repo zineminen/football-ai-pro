@@ -153,12 +153,12 @@ button:hover{filter:brightness(1.04);box-shadow:0 11px 22px #5b5be13b;transform:
 #readyRefresh,.market-actions .secondary{background:#eef1ff;color:#5549c8;border:1px solid #dcdfff;box-shadow:none}
 .status{padding:14px 16px;border:1px solid #e4eaf5;border-radius:14px;background:#f7f9fe;color:#3d4a65;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.65}
 #readyResult,#enrichmentResult,#result{margin-top:13px}
-.odds-converter{border:1px solid #dce7ff;background:linear-gradient(145deg,#fff,#f7f9ff)}.odds-converter h2:before{background:linear-gradient(180deg,#ec67a1,#8a65f2)}
+
 .section-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px}.eyebrow{font-size:10px;letter-spacing:.16em;color:#7164e8;font-weight:900}.section-head h2{margin:5px 0}
 .live-dot{font-size:11px;font-weight:750;border:1px solid #bcebdc;color:#168c69;border-radius:99px;padding:6px 10px;background:#edfbf6;white-space:nowrap}
 .market-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:18px}.market-panel{background:#f7f9ff;border:1px solid #e3e9f5;border-radius:15px;padding:14px;min-width:0}
 .market-panel label{font-size:12px;color:#43516c;margin:3px 0 8px}.market-panel small{display:block;font-size:11px;line-height:1.55;margin:7px 0 12px}
-.triple-input{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.triple-input input{min-width:0;padding:8px;font-size:12px}
+
 .market-actions{display:grid;grid-template-columns:minmax(0,1fr) 180px;gap:10px;margin-top:12px;align-items:center}.market-actions .fine-print{margin:0}
 .market-result{margin-top:14px;background:#f7f9ff;border:1px solid #e3e9f5;border-radius:15px;padding:15px;min-height:56px}.empty-state{color:#8793a9;font-size:13px}
 .market-summary{display:flex;flex-wrap:wrap;gap:9px;margin-bottom:12px}.market-chip{border:1px solid #e2e8f5;border-radius:12px;padding:10px 13px;background:white;flex:1;min-width:110px}
@@ -276,16 +276,11 @@ async function loadMarketComparison(matchId){
  panel.innerHTML='<div class="empty-state">正在读取实时盘口与报价时间…</div>';
  try{
   const data=await fetchJson('/v1/matches/'+encodeURIComponent(matchId)+'/market-comparison');
-  const plates=data.plates||{};
   const quotes=Array.isArray(data.quotes)?data.quotes:[];
-  const statusLabel=(v)=>v==='live'?'实时数据已核验':v==='not_connected'?'数据源未接通':'暂无有效报价';
-  const bet365=plates.bet365||{};
-  const bet365Quotes=Array.isArray(bet365.quotes)?bet365.quotes:[];
   const rows=quotes.map(q=>'<tr><td>'+esc(q.bookmaker)+'</td><td>'+esc(q.handicap_line)+'</td><td>'+esc(q.home_odds??'—')+' / '+esc(q.away_odds??'—')+'</td><td>'+esc(q.age_minutes)+'分钟</td><td>'+esc(new Date(q.source_quote_timestamp).toLocaleString())+'</td></tr>').join('');
-  const plateHtml=[['竞彩',plates.jingcai],['北单',plates.beidan],['365',bet365]].map(([name,p])=>'<div class="market-chip"><b>'+name+'</b><strong class="'+(p?.status==='live'?'alert-ok':'alert-a')+'">'+statusLabel(p?.status)+'</strong></div>').join('');
-  panel.innerHTML='<div class="market-summary">'+plateHtml+'<div class="market-chip"><b>有效博彩公司</b><strong>'+esc(data.bookmaker_count??0)+'</strong></div></div>'+
+  panel.innerHTML='<div class="market-summary"><div class="market-chip"><b>有效博彩公司</b><strong>'+esc(data.bookmaker_count??0)+'</strong></div></div>'+
    (rows?'<table class="market-table"><tr><td>博彩公司</td><td>主队让球</td><td>主 / 客赔率</td><td>报价年龄</td><td>报价时间</td></tr>'+rows+'</table>':'<div class="empty-state">当前比赛没有通过时间戳与新鲜度验收的实时亚洲让球报价。历史赔率和爬虫抓取时间不会冒充实时赔率。</div>')+
-   '<p class="fine-print">竞彩、北单状态按独立官方数据源验收；未接通时不参与三盘差异等级计算。当前接口仅将 SportMonks 返回且报价时间在30分钟内的博彩公司盘口认定为有效实时数据。</p>';
+   '<p class="fine-print">这里只显示已选模型比赛自动采集并通过报价时间与新鲜度核验的数据；不提供手动录入、换算或跨盘差异比较。</p>';
  }catch(e){panel.innerHTML='<div class="empty-state">实时盘口读取失败：'+esc(e.message)+'</div>';}
 }
 document.getElementById('refreshLiveMarkets').addEventListener('click',()=>{if(activeMarketMatchId)loadMarketComparison(activeMarketMatchId);});
