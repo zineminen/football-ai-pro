@@ -1916,6 +1916,19 @@ async def collect_registered_sources(
             except (httpx.HTTPError, UnicodeError, ValueError, TypeError) as exc:
                 result["reason"] = type(exc).__name__
                 _record_source_state(key, name, status="parse_or_fetch_error", error=result["reason"], attempted_at=now_utc)
+            except Exception as exc:
+                # A broken parser, unexpected response shape, or isolated database
+                # failure for one public site must never abort the remaining sources.
+                # Record the failure and continue the source loop.
+                result["reason"] = f"isolated_source_failure:{type(exc).__name__}"
+                result["error_detail"] = str(exc)[:300]
+                try:
+                    _record_source_state(
+                        key, name, status="isolated_source_failure",
+                        error=result["reason"], attempted_at=now_utc,
+                    )
+                except Exception:
+                    pass
             source_results.append(result)
     derived_records_updated = 0
     block_quality_counts: dict[str, dict[str, int]] = {}
@@ -1960,6 +1973,9 @@ async def collect_registered_sources(
     except Exception as exc:
         baseline_refresh = {"status": "failed", "error": type(exc).__name__}
     return {"status": "completed", "league_key": key, "sources_attempted": len(sources),
+            "sources_failed": sum(1 for x in source_results if x["status"] not in {"parsed", "partial", "empty", "skipped_fresh"}),
+            "sources_continued_after_failure": True,
+            "source_results": source_results,
             "derived_records_updated": derived_records_updated,
             "block_quality_counts": block_quality_counts,
             "sources_parsed": sum(1 for x in source_results if x["status"] in {"parsed", "partial"}),
