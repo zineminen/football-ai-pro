@@ -303,17 +303,39 @@ def _fixture_identity_evidence(
         if parsed_kickoff:
             kickoff_candidates.setdefault(parsed_kickoff, set()).add(str(source))
 
-    if len(identity_sources) < 2 or len(kickoff_candidates) != 1:
+    if len(identity_sources) < 2 or not kickoff_candidates:
         return None
-    kickoff, kickoff_sources = next(iter(kickoff_candidates.items()))
+    ordered_times = sorted(kickoff_candidates)
+    # Allow small source precision/rounding differences, but never a timezone-sized
+    # or material rescheduling conflict.
+    if ordered_times[-1] - ordered_times[0] > timedelta(minutes=5):
+        return None
+    kickoff_sources = set().union(*kickoff_candidates.values())
     if len(kickoff_sources) < 2:
         return None
+    source_priority = {
+        "ESPN": 0, "open-matchday": 1,
+        "Odds History Pinnacle": 2, "football-data.co.uk": 3,
+    }
+    selected = min(
+        (source_priority.get(source, 99), timestamp, source)
+        for timestamp, sources_at_time in kickoff_candidates.items()
+        for source in sources_at_time
+    )
+    _, kickoff, selected_source = selected
+    kickoff_source_times = [
+        {"source": source, "kickoff_utc": timestamp.isoformat()}
+        for timestamp, sources_at_time in sorted(kickoff_candidates.items())
+        for source in sorted(sources_at_time)
+    ]
     return {
         "match_date": target_date,
         "identity_sources": identity_sources,
         "kickoff_sources": kickoff_sources,
+        "kickoff_source_times": kickoff_source_times,
+        "kickoff_selected_source": selected_source,
         "kickoff": kickoff,
-        "kickoff_verification": "multi_source",
+        "kickoff_verification": "multi_source_within_5m_tolerance",
     }
 
 
@@ -415,7 +437,9 @@ def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
                 "canonical_match_key": canonical,
                 "corroborating_sources": sorted(evidence["identity_sources"]),
                 "kickoff_sources": sorted(evidence["kickoff_sources"]),
-                "kickoff_verification": "multi_source",
+                "kickoff_verification": evidence["kickoff_verification"],
+                "kickoff_source_times": evidence["kickoff_source_times"],
+                "kickoff_selected_source": evidence["kickoff_selected_source"],
                 "source_observations": payload.get("_source_observations") or [],
                 "source_field_conflicts": payload.get("_field_conflicts") or [],
                 "competition": payload.get("competition"),
@@ -433,7 +457,7 @@ def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
                 verification_snapshot = DataSnapshot(
                     match_id=match.id, source="public_multi_source_crawler",
                     source_status="cross_checked", payload=snapshot_payload,
-                    notes="Two independent sources agree on the timezone-normalized kickoff for this adult first-team fixture.",
+                    notes="Two independent sources agree within five minutes after timezone normalization; selected kickoff is retained from the recorded source timestamp.",
                 )
                 db.add(verification_snapshot)
             else:
@@ -441,7 +465,7 @@ def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
                 verification_snapshot.payload = snapshot_payload
                 verification_snapshot.captured_at = now
                 verification_snapshot.notes = (
-                    "Two independent sources agree on the timezone-normalized kickoff for this adult first-team fixture."
+                    "Two independent sources agree within five minutes after timezone normalization; selected kickoff is retained from the recorded source timestamp."
                 )
             promoted += 1
         db.commit()
