@@ -685,7 +685,7 @@ def _select_nested_draw_threshold(
         "status": "selected", **best,
         "platt_a": platt_a, "platt_b": platt_b,
         "calibration_method": "platt_scaling",
-        "multiclass_weights": multiclass_weights,
+        "multiclass_model": multiclass_model,
         "draw_weights": draw_weights,
     }
 
