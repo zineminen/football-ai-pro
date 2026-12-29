@@ -57,7 +57,13 @@ jobs:
           TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
         run: |
           set -euo pipefail
-          code=$(curl -sS -o crawler-EPL.json -w "%{http_code}" --connect-timeout 15 --max-time 360 -X POST -H "X-Collection-Token: $TOKEN" https://football-ai-pro-api.onrender.com/v1/crawler/collect-registered/EPL || true)
+          code=""
+          for attempt in {1..5}; do
+            code=$(curl -sS -o crawler-EPL.json -w "%{http_code}" --connect-timeout 15 --max-time 360 -X POST -H "X-Collection-Token: $TOKEN" https://football-ai-pro-api.onrender.com/v1/crawler/collect-registered/EPL || true)
+            [ "$code" = "200" ] && break
+            if [ "$code" != "502" ] && [ "$code" != "503" ] && [ "$code" != "000" ]; then break; fi
+            sleep 20
+          done
           test "$code" = "200" || { cat crawler-EPL.json; exit 1; }
           python - <<'PY'
           import json
@@ -99,7 +105,13 @@ jobs:
           TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
         run: |
           set -euo pipefail
-          code=$(curl -sS -o crawler-EFL_CHAMPIONSHIP.json -w "%{http_code}" --connect-timeout 15 --max-time 360 -X POST -H "X-Collection-Token: $TOKEN" https://football-ai-pro-api.onrender.com/v1/crawler/collect-registered/EFL_CHAMPIONSHIP || true)
+          code=""
+          for attempt in {1..5}; do
+            code=$(curl -sS -o crawler-EFL_CHAMPIONSHIP.json -w "%{http_code}" --connect-timeout 15 --max-time 360 -X POST -H "X-Collection-Token: $TOKEN" https://football-ai-pro-api.onrender.com/v1/crawler/collect-registered/EFL_CHAMPIONSHIP || true)
+            [ "$code" = "200" ] && break
+            if [ "$code" != "502" ] && [ "$code" != "503" ] && [ "$code" != "000" ]; then break; fi
+            sleep 20
+          done
           test "$code" = "200" || { cat crawler-EFL_CHAMPIONSHIP.json; exit 1; }
           python - <<'PY'
           import json
