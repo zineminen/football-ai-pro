@@ -1434,11 +1434,10 @@ def predict_from_league_model(
             )
             one_x_two_model_source = "expanded_feature_challenger_draw_hybrid_platt"
     draw_decision_threshold = challenger_artifact.get("draw_decision_threshold")
-    preferred_outcome = (
-        "draw" if draw_decision_threshold is not None and probabilities[1] >= draw_decision_threshold
-        else "home_win" if probabilities[0] >= probabilities[2]
-        else "away_win"
-    )
+    # The draw threshold is a separate recommendation gate, not a class-mapping
+    # override. When no validated threshold exists, report the true 3-way argmax
+    # rather than silently forcing every non-home/away result into those two classes.
+    preferred_outcome = CLASS_NAMES[max(range(len(probabilities)), key=lambda index: probabilities[index])]
     one_x_two_prediction = {
         "status": "completed" if draw_validation["status"] == "passed" else "research_only",
         "probabilities": {
@@ -1447,7 +1446,7 @@ def predict_from_league_model(
             "away_win": round(probabilities[2] * 100, 2),
         },
         "preferred_outcome": preferred_outcome,
-        "decision_rule": "nested_chronological_draw_threshold" if draw_decision_threshold is not None else "highest_home_away_probability_no_draw_threshold",
+        "decision_rule": "nested_chronological_draw_threshold" if draw_decision_threshold is not None else "three_way_probability_argmax_without_draw_recommendation_gate",
         "draw_decision_threshold": draw_decision_threshold,
         "model_source": one_x_two_model_source,
         "recommendation_eligible": draw_validation["status"] == "passed",
