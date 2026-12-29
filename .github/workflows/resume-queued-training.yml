@@ -1,0 +1,80 @@
+name: resume-existing-epl-efl-training
+on:
+  push:
+    branches:
+      - feature/football-ai-pro-3.10
+    paths:
+      - app/combined.py
+      - Dockerfile
+      - .github/workflows/resume-queued-training.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: football-ai-pro-resume-existing-training
+  cancel-in-progress: false
+jobs:
+  resume-existing-jobs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Wait for the exact free-service deployment and worker heartbeat
+        env:
+          EXPECTED_COMMIT: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in {1..40}; do
+            code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") and d.get("deployment_commit")==sys.argv[1] and d.get("worker_online") is True else 1)' "$EXPECTED_COMMIT"; then
+              echo "Free in-process worker heartbeat verified."
+              exit 0
+            fi
+            sleep 15
+          done
+          cat readiness.json || true
+          echo "Worker heartbeat was not verified; no training job was re-queued."
+          exit 1
+      - name: Wait for the two existing durable jobs independently
+        shell: bash
+        run: |
+          set -euo pipefail
+          failures=0
+          for league in EPL EFL_CHAMPIONSHIP; do
+            if [ "$league" = "EPL" ]; then job_id=1; else job_id=2; fi
+            finished=0
+            for attempt in {1..240}; do
+              code=$(curl -sS -o "job-$league.json" -w "%{http_code}" --connect-timeout 10 --max-time 20 "https://football-ai-pro-api.onrender.com/v1/models/training-jobs/$job_id" || true)
+              if [ "$code" = "200" ]; then
+                state=$(python -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status","unknown"))' "job-$league.json")
+                echo "$league job=$job_id status=$state"
+                if [ "$state" = "completed" ]; then finished=1; break; fi
+                if [ "$state" = "failed" ]; then cat "job-$league.json"; break; fi
+              fi
+              sleep 15
+            done
+            if [ "$finished" != "1" ]; then
+              echo "$league existing job $job_id did not complete."
+              cat "job-$league.json" || true
+              failures=1
+            else
+              code=$(curl -sS -o "model-$league.json" -w "%{http_code}" --connect-timeout 10 --max-time 20 "https://football-ai-pro-api.onrender.com/v1/models/status/$league" || true)
+              if [ "$code" = "200" ]; then
+                python - "$league" "model-$league.json" <<'PY'
+          import json,sys
+          d=json.load(open(sys.argv[2]))
+          print(json.dumps({
+            "league":sys.argv[1],
+            "model_ready":d.get("model_ready"),
+            "quality_status":d.get("quality_status"),
+            "trained_at":d.get("trained_at"),
+            "sample_count":d.get("sample_count"),
+          },ensure_ascii=False))
+          PY
+              else
+                echo "$league training job completed, but model status endpoint returned HTTP $code."
+                failures=1
+              fi
+            fi
+          done
+          exit "$failures"
