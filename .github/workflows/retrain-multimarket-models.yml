@@ -1,17 +1,8 @@
 name: independent-epl-efl-training
+# Training is queued by the Render in-process worker after each league's
+# verified, feature-complete history promotion. This workflow is manual-only
+# so code pushes do not launch stale-model polling before new data is ready.
 on:
-  push:
-    branches:
-      - feature/football-ai-pro-3.10
-    paths:
-      - "app/combined.py"
-      - "app/worker.py"
-      - "app/main.py"
-      - "app/services/league_model.py"
-      - "app/services/model_challenger.py"
-      - "Dockerfile"
-      - "render.yaml"
-      - ".github/workflows/retrain-multimarket-models.yml"
   workflow_dispatch:
 permissions:
   contents: read
