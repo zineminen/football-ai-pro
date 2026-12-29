@@ -76,8 +76,12 @@ def _validated_pre_match_derived(payload: dict[str, Any], field: str, block_name
         value = blocks.get(block_name, {}) if isinstance(blocks, dict) else {}
     if not isinstance(value, dict) or not value:
         return {}
-    max_date = value.get("_derived_max_input_match_date")
-    as_of = value.get("_derived_as_of_match_date")
+    # derive_pre_match_features stores its date guard at the payload root,
+    # not inside each derived_* block. Read both locations; the old block-only
+    # lookup rejected every correctly derived snapshot and silently discarded
+    # the technical/player history before it reached training.
+    max_date = value.get("_derived_max_input_match_date") or payload.get("derived_max_input_match_date")
+    as_of = value.get("_derived_as_of_match_date") or payload.get("derived_as_of_match_date")
     try:
         max_day = datetime.fromisoformat(str(max_date)).date()
         as_of_day = datetime.fromisoformat(str(as_of)).date()
@@ -85,7 +89,13 @@ def _validated_pre_match_derived(payload: dict[str, Any], field: str, block_name
         return {}
     if max_day >= kickoff.date() or as_of_day > kickoff.date():
         return {}
-    return value
+    # Stamp the validated dates into the snapshot itself because both the
+    # training-quality gate and feature builder consume raw_record snapshots.
+    return {
+        **value,
+        "_derived_max_input_match_date": max_day.isoformat(),
+        "_derived_as_of_match_date": as_of_day.isoformat(),
+    }
 
 
 def _has_player_form(value: dict[str, Any]) -> bool:
