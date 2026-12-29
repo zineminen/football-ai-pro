@@ -57,7 +57,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
         feeds = [{
             "name": "open-matchday",
             "provider": "open-matchday",
-            "refresh_interval_minutes": 60,
+            "refresh_interval_minutes": 5,
             "data_categories": ["01_match_basics", "02_team_identity"],
             "provided_fields": {"01_match_basics": ["match_id", "competition_name", "kickoff_utc", "match_status"], "02_team_identity": ["home_team_name_en", "away_team_name_en"]},
             "required_fields": ["home_team", "away_team", "kickoff_utc"],
