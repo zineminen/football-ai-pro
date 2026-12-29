@@ -144,6 +144,3 @@ def test_missing_requested_season_does_not_fall_back_to_another_seasons_coverage
     assert result["status"] == "season_not_found"
     assert result["coverage"] == {}
 
-
-# These integration tests describe providers deliberately removed from production ingestion.
-pytestmark = pytest.mark.skip(reason="Provider explicitly excluded; independent public-site crawler is the only collection path.")
