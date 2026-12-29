@@ -103,6 +103,65 @@ def _weighted_draw_probability(
     return values[1] / sum(values)
 
 
+
+def _fit_platt_calibration(
+    probabilities: list[float],
+    labels: list[int],
+) -> tuple[float, float]:
+    """Fit monotonic Platt scaling on chronological calibration probabilities."""
+    if len(probabilities) != len(labels) or len(set(labels)) < 2 or not probabilities:
+        return 1.0, 0.0
+    logits = [
+        math.log(max(1e-6, min(1.0 - 1e-6, float(value))) /
+                 (1.0 - max(1e-6, min(1.0 - 1e-6, float(value)))))
+        for value in probabilities
+    ]
+    a, b = 1.0, 0.0
+    for _ in range(100):
+        predictions = []
+        for value in logits:
+            z = max(-30.0, min(30.0, a * value + b))
+            predictions.append(1.0 / (1.0 + math.exp(-z)))
+        gradient_a = sum((p - y) * x for p, y, x in zip(predictions, labels, logits)) + 1e-3 * (a - 1.0)
+        gradient_b = sum(p - y for p, y in zip(predictions, labels)) + 1e-3 * b
+        h_aa = sum(p * (1.0 - p) * x * x for p, x in zip(predictions, logits)) + 1e-3
+        h_ab = sum(p * (1.0 - p) * x for p, x in zip(predictions, logits))
+        h_bb = sum(p * (1.0 - p) for p in predictions) + 1e-3
+        determinant = h_aa * h_bb - h_ab * h_ab
+        if determinant <= 1e-12:
+            break
+        delta_a = (h_bb * gradient_a - h_ab * gradient_b) / determinant
+        delta_b = (-h_ab * gradient_a + h_aa * gradient_b) / determinant
+        a = max(0.01, min(10.0, a - delta_a))
+        b = max(-10.0, min(10.0, b - delta_b))
+        if abs(delta_a) + abs(delta_b) < 1e-7:
+            break
+    return float(a), float(b)
+
+
+def _apply_platt_to_distribution(
+    probabilities: list[float],
+    platt_a: float,
+    platt_b: float,
+) -> list[float]:
+    """Calibrate draw probability and proportionally preserve home/away mass."""
+    if len(probabilities) != 3:
+        raise ValueError("Expected home/draw/away probabilities.")
+    raw_draw = max(1e-6, min(1.0 - 1e-6, float(probabilities[1])))
+    logit = math.log(raw_draw / (1.0 - raw_draw))
+    z = max(-30.0, min(30.0, float(platt_a) * logit + float(platt_b)))
+    calibrated_draw = 1.0 / (1.0 + math.exp(-z))
+    non_draw_mass = float(probabilities[0]) + float(probabilities[2])
+    if non_draw_mass <= 1e-12:
+        return [(1.0 - calibrated_draw) / 2.0, calibrated_draw, (1.0 - calibrated_draw) / 2.0]
+    remaining = 1.0 - calibrated_draw
+    return [
+        remaining * float(probabilities[0]) / non_draw_mass,
+        calibrated_draw,
+        remaining * float(probabilities[2]) / non_draw_mass,
+    ]
+
+
 def _utc(value: datetime | None) -> datetime | None:
     if value is None:
         return None
@@ -347,8 +406,7 @@ def _select_nested_draw_threshold(
 
     multiclass_weights = _fit(fit_rows)
     draw_weights = _fit_weighted_draw_head(fit_rows)
-    calibration = []
-    argmax_correct = 0
+    raw_calibration = []
     actual_draws = 0
     for features, label in calibration_rows:
         base_probabilities = _softmax([
@@ -357,12 +415,23 @@ def _select_nested_draw_threshold(
         ])
         draw_probability = _weighted_draw_probability(draw_weights, features)
         probabilities = combine_draw_probability(base_probabilities, draw_probability)
-        argmax_correct += int(max(range(3), key=lambda index: probabilities[index]) == label)
         actual_draws += int(label == 1)
-        calibration.append((probabilities, label))
+        raw_calibration.append((probabilities, label))
 
     if not actual_draws:
         return {"status": "no_inner_draw_examples", "threshold": None}
+    platt_a, platt_b = _fit_platt_calibration(
+        [probabilities[1] for probabilities, _ in raw_calibration],
+        [int(label == 1) for _, label in raw_calibration],
+    )
+    calibration = [
+        (_apply_platt_to_distribution(probabilities, platt_a, platt_b), label)
+        for probabilities, label in raw_calibration
+    ]
+    argmax_correct = sum(
+        int(max(range(3), key=lambda index: probabilities[index]) == label)
+        for probabilities, label in calibration
+    )
     draw_prevalence = actual_draws / len(calibration_rows)
     argmax_accuracy = argmax_correct / len(calibration_rows)
     candidates = [round(0.15 + index * 0.005, 3) for index in range(71)]
@@ -422,9 +491,16 @@ def _select_nested_draw_threshold(
             "best_observed_candidate": best_observed,
             "argmax_accuracy": argmax_accuracy,
             "draw_prevalence": draw_prevalence,
+            "platt_a": platt_a,
+            "platt_b": platt_b,
+            "calibration_method": "platt_scaling",
         }
     best.pop("score", None)
-    return {"status": "selected", **best}
+    return {
+        "status": "selected", **best,
+        "platt_a": platt_a, "platt_b": platt_b,
+        "calibration_method": "platt_scaling",
+    }
 
 
 def compare_challenger_walk_forward(
@@ -510,6 +586,11 @@ def compare_challenger_walk_forward(
             ])
             challenger_draw_prob = _weighted_draw_probability(challenger_draw_weights, chall_features)
             challenger_prob = combine_draw_probability(challenger_base_prob, challenger_draw_prob)
+            challenger_prob = _apply_platt_to_distribution(
+                challenger_prob,
+                float(threshold_selection.get("platt_a", 1.0)),
+                float(threshold_selection.get("platt_b", 0.0)),
+            )
             for name, probs in (("champion", champion_prob), ("challenger", challenger_prob), ("prevalence", rates)):
                 if name in draw_probability_observations:
                     draw_probability_observations[name].append((float(probs[1]), int(label == 1)))
@@ -561,6 +642,8 @@ def compare_challenger_walk_forward(
             "champion_log_loss": fold_scores["champion"]["log_loss"],
             "challenger_brier_win": challenger_wins,
             "draw_decision_threshold": selected_draw_threshold,
+            "draw_platt_a": threshold_selection.get("platt_a"),
+            "draw_platt_b": threshold_selection.get("platt_b"),
             "inner_draw_threshold_selection": threshold_selection,
         })
         validation_matches += fold_size
@@ -649,12 +732,27 @@ def compare_challenger_walk_forward(
             if len(selected_thresholds) % 2
             else (selected_thresholds[middle - 1] + selected_thresholds[middle]) / 2.0
         )
+    calibration_folds = [
+        item for item in fold_details
+        if item.get("draw_platt_a") is not None and item.get("draw_platt_b") is not None
+    ]
+    platt_a_values = sorted(float(item["draw_platt_a"]) for item in calibration_folds)
+    platt_b_values = sorted(float(item["draw_platt_b"]) for item in calibration_folds)
+    def _median(values: list[float]) -> float:
+        if not values:
+            return 1.0 if values is platt_a_values else 0.0
+        middle = len(values) // 2
+        return values[middle] if len(values) % 2 else (values[middle - 1] + values[middle]) / 2.0
     draw_decision_policy = {
         "status": "nested_threshold_candidate" if production_threshold is not None else "no_nested_threshold_candidate",
         "threshold_by_fold": [item.get("draw_decision_threshold") for item in fold_details],
         "selected_fold_count": len(selected_thresholds),
         "required_selected_fold_count": minimum_threshold_folds,
         "production_threshold": production_threshold,
+        "calibration_method": "platt_scaling",
+        "platt_a": _median(platt_a_values) if platt_a_values else 1.0,
+        "platt_b": _median(platt_b_values) if platt_b_values else 0.0,
+        "calibration_fold_count": len(calibration_folds),
         "outer_validation_accuracy": summary["challenger"]["correct"] if validation_matches else None,
     }
     draw_threshold_sweep = {}
