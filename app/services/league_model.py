@@ -7,6 +7,7 @@ The model is a fitted multinomial logistic model, not a Poisson score generator.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 import numpy as np
 
@@ -34,6 +35,35 @@ MIN_TRAINING_MATCHES = 100
 MIN_TEAMS = 8
 MODEL_VERSION = "fapro-softmax-1.7-platt-draw-calibration"
 FEATURE_COUNT = 4
+
+
+@dataclass(slots=True)
+class _TrainingRecord:
+    """Compact projection of verified history used by the training pipeline."""
+
+    id: int
+    provider_match_id: str | None
+    kickoff_utc: datetime | None
+    home_team_id: str | None
+    away_team_id: str | None
+    home_score: int | None
+    away_score: int | None
+    observed_at: datetime
+    imported_at: datetime | None
+    half_time_home_score: int | None
+    half_time_away_score: int | None
+
+
+def _coerce_nonnegative_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(numeric) or numeric < 0 or not numeric.is_integer():
+        return None
+    return int(numeric)
 CLASS_NAMES = ["home_win", "draw", "away_win"]
 MARGIN_CLASS_NAMES = ["away_3plus", "away_2", "away_1", "level", "home_1", "home_2", "home_3plus"]
 
@@ -602,9 +632,12 @@ def _build_rows(records: list[HistoricalMatchRecord]) -> tuple[list[tuple[list[f
     return rows, ratings, {key: [[p, gd] for p, gd in values[-5:]] for key, values in form.items()}, teams
 
 
-def _has_half_time_record(record: HistoricalMatchRecord) -> bool:
-    raw = record.raw_record if isinstance(record.raw_record, dict) else {}
-    home, away = raw.get("half_time_home_score"), raw.get("half_time_away_score")
+def _has_half_time_record(record: HistoricalMatchRecord | _TrainingRecord) -> bool:
+    if isinstance(record, _TrainingRecord):
+        home, away = record.half_time_home_score, record.half_time_away_score
+    else:
+        raw = record.raw_record if isinstance(record.raw_record, dict) else {}
+        home, away = raw.get("half_time_home_score"), raw.get("half_time_away_score")
     return (
         isinstance(home, int) and not isinstance(home, bool) and home >= 0
         and isinstance(away, int) and not isinstance(away, bool) and away >= 0
@@ -756,19 +789,43 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             "model_created": False,
         }
 
-    records = list(db.scalars(
-        select(HistoricalMatchRecord)
-        .where(
-            HistoricalMatchRecord.league_key == key,
-            # A league_key alone is not a sufficient adult-competition boundary:
-            # require the exact canonical dataset configured for this senior league.
-            HistoricalMatchRecord.dataset_key == league["dataset"],
-            HistoricalMatchRecord.validation_status == "accepted",
-            HistoricalMatchRecord.evidence_status.in_(["official_confirmed", "user_screenshot_confirmed", "independently_cross_checked"]),
-            HistoricalMatchRecord.match_status.in_(["closed", "ended", "finished"]),
+    history_query = select(
+        HistoricalMatchRecord.id.label("id"),
+        HistoricalMatchRecord.provider_match_id.label("provider_match_id"),
+        HistoricalMatchRecord.kickoff_utc.label("kickoff_utc"),
+        HistoricalMatchRecord.home_team_id.label("home_team_id"),
+        HistoricalMatchRecord.away_team_id.label("away_team_id"),
+        HistoricalMatchRecord.home_score.label("home_score"),
+        HistoricalMatchRecord.away_score.label("away_score"),
+        HistoricalMatchRecord.observed_at.label("observed_at"),
+        HistoricalMatchRecord.imported_at.label("imported_at"),
+        HistoricalMatchRecord.raw_record["half_time_home_score"].as_string().label("half_time_home_score_raw"),
+        HistoricalMatchRecord.raw_record["half_time_away_score"].as_string().label("half_time_away_score_raw"),
+    ).where(
+        HistoricalMatchRecord.league_key == key,
+        # A league_key alone is not a sufficient adult-competition boundary:
+        # require the exact canonical dataset configured for this senior league.
+        HistoricalMatchRecord.dataset_key == league["dataset"],
+        HistoricalMatchRecord.validation_status == "accepted",
+        HistoricalMatchRecord.evidence_status.in_(["official_confirmed", "user_screenshot_confirmed", "independently_cross_checked"]),
+        HistoricalMatchRecord.match_status.in_(["closed", "ended", "finished"]),
+    ).order_by(HistoricalMatchRecord.kickoff_utc.asc(), HistoricalMatchRecord.id.asc())
+    records = [
+        _TrainingRecord(
+            id=row.id,
+            provider_match_id=row.provider_match_id,
+            kickoff_utc=row.kickoff_utc,
+            home_team_id=row.home_team_id,
+            away_team_id=row.away_team_id,
+            home_score=row.home_score,
+            away_score=row.away_score,
+            observed_at=row.observed_at,
+            imported_at=row.imported_at,
+            half_time_home_score=_coerce_nonnegative_int(row.half_time_home_score_raw),
+            half_time_away_score=_coerce_nonnegative_int(row.half_time_away_score_raw),
         )
-        .order_by(HistoricalMatchRecord.kickoff_utc.asc(), HistoricalMatchRecord.id.asc())
-    ))
+        for row in db.execute(history_query)
+    ]
 
     # Keep the append-only audit trail, but use one training row per provider event.
     # Prefer the richest verified revision (with period scores); otherwise keep latest revision.
@@ -789,6 +846,8 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         deduplicated.values(),
         key=lambda item: (item.kickoff_utc or datetime.min.replace(tzinfo=timezone.utc), item.id),
     )
+    del deduplicated
+    last_training_match_at = records[-1].kickoff_utc if records else None
 
     rows, ratings, form, teams = _build_rows(records)
     challenger_rows, challenger_team_state, _ = build_challenger_rows(records)
@@ -808,9 +867,8 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     half_time_full_time_rows = []
     half_time_full_time_group_keys = []
     for (features, full_time_label), record in zip(rows, valid_records):
-        raw = record.raw_record if isinstance(record.raw_record, dict) else {}
-        half_home = raw.get("half_time_home_score")
-        half_away = raw.get("half_time_away_score")
+        half_home = record.half_time_home_score
+        half_away = record.half_time_away_score
         if (
             isinstance(half_home, int) and not isinstance(half_home, bool) and half_home >= 0
             and isinstance(half_away, int) and not isinstance(half_away, bool) and half_away >= 0
@@ -838,12 +896,6 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         record.kickoff_utc if record.kickoff_utc is not None else ("missing", record.id)
         for record in valid_records
     ]
-    challenger_validation = compare_challenger_walk_forward(rows, challenger_rows, time_group_keys)
-    challenger_weights = _fit(challenger_rows) if challenger_rows and len(challenger_rows) == len(rows) else []
-    challenger_draw_weights = (
-        _fit_weighted_draw_head(challenger_rows)
-        if challenger_rows and len(challenger_rows) == len(rows) else []
-    )
     split = _chronological_split_index(time_group_keys, 0.8)
     if split <= 0 or split >= len(rows):
         return {
@@ -857,6 +909,16 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     train_rows, validation_rows = rows[:split], rows[split:]
     draw_data_audit = _draw_data_quality_audit(records, valid_records, challenger_rows)
     draw_feature_diagnostics = _feature_separation_diagnostics(challenger_rows[:split])
+    # Release source/audit records before the repeated nested walk-forward fits.
+    del records, valid_records
+
+    challenger_validation = compare_challenger_walk_forward(rows, challenger_rows, time_group_keys)
+    challenger_weights = _fit(challenger_rows) if challenger_rows and len(challenger_rows) == len(rows) else []
+    challenger_draw_weights = (
+        _fit_weighted_draw_head(challenger_rows)
+        if challenger_rows and len(challenger_rows) == len(rows) else []
+    )
+    del challenger_rows
     weights = _fit(train_rows)
     margin_train_rows = margin_rows[:split]
     margin_validation_rows = margin_rows[split:]
@@ -1018,7 +1080,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             "team_state": challenger_team_state,
             "production_enabled": bool(challenger_validation.get("production_enabled")),
         },
-        "trained_through": records[-1].kickoff_utc.isoformat() if records[-1].kickoff_utc else None,
+        "trained_through": last_training_match_at.isoformat() if last_training_match_at else None,
     }
     existing = db.scalar(select(LeagueModelArtifact).where(LeagueModelArtifact.league_key == key))
     if existing is None:
@@ -1031,7 +1093,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     existing.artifact = artifact
     existing.metrics = metrics
     existing.trained_at = datetime.now(timezone.utc)
-    existing.last_training_match_at = records[-1].kickoff_utc
+    existing.last_training_match_at = last_training_match_at
     db.commit()
     return {
         "status": "trained",
