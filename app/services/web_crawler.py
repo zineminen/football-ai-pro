@@ -114,7 +114,8 @@ def _source_refresh_due(db, league_key: str, source: dict[str, Any], now: dateti
 
 
 def _store_odds_quotes(db, league_key: str, match_key: str, row: dict[str, Any],
-                       source_name: str, observed_at: datetime) -> int:
+                       source_name: str, observed_at: datetime,
+                       snapshot_cache: dict | None = None) -> int:
     kickoff_raw = row.get("kickoff_utc")
     if not kickoff_raw:
         return 0
@@ -165,15 +166,19 @@ def _store_odds_quotes(db, league_key: str, match_key: str, row: dict[str, Any],
         except (TypeError, ValueError):
             continue
         line_key = str(line) if line is not None else ""
-        snapshot = db.scalar(select(OddsMarketSnapshot).where(
-            OddsMarketSnapshot.league_key == league_key,
-            OddsMarketSnapshot.canonical_match_key == match_key,
-            OddsMarketSnapshot.source_name == source_name,
-            OddsMarketSnapshot.bookmaker == bookmaker,
-            OddsMarketSnapshot.market_type == market_type,
-            OddsMarketSnapshot.handicap_line == line_key,
-            OddsMarketSnapshot.snapshot_stage == stage,
-        ))
+        cache_key = (match_key, source_name, bookmaker, str(market_type), line_key, stage)
+        if snapshot_cache is not None:
+            snapshot = snapshot_cache.get(cache_key)
+        else:
+            snapshot = db.scalar(select(OddsMarketSnapshot).where(
+                OddsMarketSnapshot.league_key == league_key,
+                OddsMarketSnapshot.canonical_match_key == match_key,
+                OddsMarketSnapshot.source_name == source_name,
+                OddsMarketSnapshot.bookmaker == bookmaker,
+                OddsMarketSnapshot.market_type == market_type,
+                OddsMarketSnapshot.handicap_line == line_key,
+                OddsMarketSnapshot.snapshot_stage == stage,
+            ))
         if snapshot is None:
             snapshot = OddsMarketSnapshot(
                 league_key=league_key, canonical_match_key=match_key,
@@ -182,6 +187,8 @@ def _store_odds_quotes(db, league_key: str, match_key: str, row: dict[str, Any],
                 snapshot_stage=stage, captured_at=captured, kickoff_utc=kickoff,
             )
             db.add(snapshot)
+            if snapshot_cache is not None:
+                snapshot_cache[cache_key] = snapshot
         snapshot.captured_at = captured
         snapshot.kickoff_utc = kickoff
         snapshot.decimal_odds = normalized["decimal_odds"]
@@ -1742,6 +1749,23 @@ async def collect_registered_sources(
                         if item.canonical_match_key:
                             existing_by_key.setdefault(item.canonical_match_key, item)
 
+                    # Cache existing odds snapshots once per source. The large multi-market
+                    # CSV can contain tens of thousands of quotes; per-quote SELECTs
+                    # made each refresh exceed the collection window.
+                    odds_snapshot_cache: dict[tuple, OddsMarketSnapshot] = {}
+                    if any(row.get("_odds_quotes") for row in rows):
+                        existing_odds = db.scalars(select(OddsMarketSnapshot).where(
+                            OddsMarketSnapshot.league_key == key,
+                            OddsMarketSnapshot.source_name == name,
+                        )).all()
+                        for snapshot in existing_odds:
+                            cache_key = (
+                                snapshot.canonical_match_key, snapshot.source_name,
+                                snapshot.bookmaker, str(snapshot.market_type),
+                                snapshot.handicap_line or "", snapshot.snapshot_stage,
+                            )
+                            odds_snapshot_cache.setdefault(cache_key, snapshot)
+
                     # Resolve bookmaker-only rows from the same preloaded index.
                     external_ids = {str(row.get("openmatchday_match_id")) for row in rows
                                     if row.get("openmatchday_match_id") and not (row.get("home_team") and row.get("away_team"))}
@@ -1822,7 +1846,7 @@ async def collect_registered_sources(
                             existing.payload["_block_payloads"] = build_block_payloads(
                                 existing.payload, existing.source_name, now_utc,
                                 existing.status, "enriched")
-                            odds_stored += _store_odds_quotes(db, key, match_key, row, name, now_utc)
+                            odds_stored += _store_odds_quotes(db, key, match_key, row, name, now_utc, odds_snapshot_cache)
                             continue
                         row["_source_observations"] = [{
                             "source": name, "source_url": record_source_url, "source_record_id": record_id,
