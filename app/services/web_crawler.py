@@ -723,6 +723,14 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
                 "source_time_raw", "source_timezone_status",
             ) if incoming.get(field) not in (None, "", [], {})
         },
+        "data_values": {
+            field: incoming.get(field) for field in (
+                "result_label", "postmatch_team_stats", "postmatch_player_stats",
+                "_odds_quotes", "lineup_confirmed", "lineup_published_at",
+                "formation", "starting_xi", "substitutes", "absent_players",
+                "injury_suspension_list", "expected_starting_xi",
+            ) if incoming.get(field) not in (None, "", [], {})
+        },
         "provider": incoming.get("_source_provider"), "domain": incoming.get("_source_domain"),
     }
     if observation is None:
@@ -1965,6 +1973,14 @@ async def _collect_registered_sources_unlocked(
                                     "match_status", "competition", "competition_category",
                                     "is_adult_competition", "historical_only", "identity_only_date",
                                     "source_time_raw", "source_timezone_status",
+                                ) if row.get(field) not in (None, "", [], {})
+                            },
+                            "data_values": {
+                                field: row.get(field) for field in (
+                                    "result_label", "postmatch_team_stats", "postmatch_player_stats",
+                                    "_odds_quotes", "lineup_confirmed", "lineup_published_at",
+                                    "formation", "starting_xi", "substitutes", "absent_players",
+                                    "injury_suspension_list", "expected_starting_xi",
                                 ) if row.get(field) not in (None, "", [], {})
                             },
                             "provider": str(source.get("provider") or name),
