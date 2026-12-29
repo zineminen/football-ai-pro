@@ -914,12 +914,13 @@ def test_open_matchday_fixture_feed_refreshes_frequently_for_kickoff_cross_check
     registry = load_source_registry()
     for league in ("EPL", "EFL_CHAMPIONSHIP"):
         fixture_source = next(item for item in registry[league] if item["name"] == "open-matchday")
+        results_source = next(item for item in registry[league] if item["name"] == "open-matchday-results")
         assert fixture_source["refresh_interval_minutes"] <= 5
         assert fixture_source["timezone"] == "Etc/GMT-1"
+        assert results_source["timezone"] == "Etc/GMT-1"
 
 
 def test_open_matchday_fixed_utc_plus_one_kickoff_is_normalized_to_utc():
-    import json
     from app.services.source_adapters import parse_source_payload
 
     payload = b"gw,date,time,home,away\n18,2026-12-30,20:30,Man Utd,Sunderland\n"
