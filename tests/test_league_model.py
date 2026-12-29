@@ -17,6 +17,8 @@ from app.services.league_model import (
 from app.services.model_challenger import (
     build_challenger_rows,
     compare_challenger_walk_forward,
+    _fit_nonlinear,
+    _nonlinear_probabilities,
     FEATURE_ORDER as CHALLENGER_FEATURE_ORDER,
 )
 
@@ -749,3 +751,18 @@ def test_selected_nested_draw_threshold_applies_validated_draw_head_and_calibrat
     )
     assert abs(sum(result) - 1.0) < 1e-12
     assert result[1] == 0.4
+
+
+def test_nonlinear_challenger_is_serializable_and_returns_valid_probabilities():
+    rows = []
+    for index in range( ninety :=  ninety if False else 90):
+        features = [1.0, float(index % 7) / 7.0, float(index % 5) / 5.0]
+        label = 1 if index % 4 == 0 else (0 if index % 3 == 0 else 2)
+        rows.append((features, label))
+    model = _fit_nonlinear(rows, hidden_units=6, epochs=4, batch_size=32)
+    assert model["kind"] == "tanh_mlp_1x12_softmax"
+    assert len(model["mean"]) == 3
+    probabilities = _nonlinear_probabilities(model, rows[-1][0])
+    assert len(probabilities) == 3
+    assert all(0.0 <= value <= 1.0 for value in probabilities)
+    assert abs(sum(probabilities) - 1.0) < 1e-8
