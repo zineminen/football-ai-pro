@@ -738,7 +738,15 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
     else:
         observation.update(observation_data)
     already_seen = observation is not None
-    protected = {'_source_observations', '_field_conflicts', '_odds_quotes', '_market_quotes', '_block_payloads', '_data_categories', '_provided_fields', '_source_provider', '_source_domain', 'goal_events', 'event_timeline', 'shot_map', 'postmatch_player_stats', 'postmatch_team_stats', 'odds_opening'}
+    # Supplementary exports (goals/player box scores) are marked historical_only
+    # because their rows are post-match observations. That flag describes the
+    # export, not the canonical fixture. A verified match/results feed must be
+    # allowed to clear it on the merged match record.
+    if (merged.get("historical_only") is True
+            and incoming.get("historical_only") is not True
+            and (incoming.get("result_label") or incoming.get("match_status"))):
+        merged.pop("historical_only", None)
+    protected = {'_source_observations', '_field_conflicts', '_odds_quotes', '_market_quotes', '_block_payloads', '_data_categories', '_provided_fields', '_source_provider', '_source_domain', 'historical_only', 'goal_events', 'event_timeline', 'shot_map', 'postmatch_player_stats', 'postmatch_team_stats', 'odds_opening'}
     incoming_quotes = incoming.get("_odds_quotes") if isinstance(incoming.get("_odds_quotes"), list) else []
     if incoming_quotes:
         retained_quotes = [q for q in (merged.get("_odds_quotes") or [])
