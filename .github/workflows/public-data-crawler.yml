@@ -96,7 +96,7 @@ jobs:
           failed=0
           for league in EPL EFL_CHAMPIONSHIP; do
             code=$(curl --silent --show-error -o "crawler-$league.json" -w "%{http_code}" \
-              --connect-timeout 15 --max-time 120 \
+              --connect-timeout 15 --max-time 360 \
               --request POST \
               --header "X-Collection-Token: $COLLECTION_TOKEN" \
               --header "Accept: application/json" \
