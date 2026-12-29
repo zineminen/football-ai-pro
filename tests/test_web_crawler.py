@@ -52,7 +52,7 @@ def test_finished_scores_are_isolated_as_result_labels():
 
 
 def test_default_registry_uses_independent_public_sites_and_only_enabled_leagues():
-    from app.services.source_adapters import _default_public_registry, EXCLUDED_PROVIDER_MARKERS
+    from app.services.source_adapters import _default_public_registry, EXCLUDED_PUBLIC_CRAWLER_PROVIDER_MARKERS
 
     registry = _default_public_registry()
     assert {"EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A", "BUNDESLIGA",
@@ -68,7 +68,7 @@ def test_default_registry_uses_independent_public_sites_and_only_enabled_leagues
         assert any(item["provider"] == "espn" for item in registry[league])
     assert not any(any(marker.replace("_", "").replace("-", "") in
                        item["provider"].replace("_", "").replace("-", "")
-                       for marker in EXCLUDED_PROVIDER_MARKERS)
+                       for marker in EXCLUDED_PUBLIC_CRAWLER_PROVIDER_MARKERS)
                    for feeds in registry.values() for item in feeds)
 
 
@@ -676,3 +676,14 @@ def test_derived_block_provenance_is_exposed_in_block_payloads():
     assert blocks["06_team_form"]["_data_origin"] == "derived"
     assert blocks["06_team_form"]["_derived_as_of_match_date"] == "2026-12-30"
 
+
+
+def test_fixture_match_date_uses_each_leagues_local_timezone():
+    from datetime import datetime, timezone
+    from app.services.web_crawler import _league_local_match_date
+
+    # The same UTC instant falls on the next calendar day in Tokyo and Sydney.
+    kickoff = datetime(2027, 1, 1, 16, 30, tzinfo=timezone.utc)
+    assert _league_local_match_date("J_LEAGUE", kickoff) == "2027-01-02"
+    assert _league_local_match_date("A_LEAGUE_MEN", kickoff) == "2027-01-02"
+    assert _league_local_match_date("EPL", kickoff) == "2027-01-01"
