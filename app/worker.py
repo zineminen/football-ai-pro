@@ -128,9 +128,19 @@ def _recover_interrupted_jobs() -> None:
             if job.attempts < job.max_attempts:
                 job.status = "queued"
                 job.error = "Worker heartbeat became stale; durable job re-queued."
+            elif not (
+                isinstance(job.result, dict)
+                and job.result.get("recovery_retry_extension_used") is True
+            ):
+                # Grant one bounded recovery-only retry when a worker disappears
+                # at the configured attempt limit. A second stale failure is final.
+                job.max_attempts += 1
+                job.result = {"recovery_retry_extension_used": True}
+                job.status = "queued"
+                job.error = "Worker heartbeat became stale at the attempt limit; one recovery-only retry was granted."
             else:
                 job.status = "failed"
-                job.error = "Worker heartbeat became stale and maximum attempts were exhausted."
+                job.error = "Worker heartbeat became stale after the recovery-only retry was exhausted."
                 job.finished_at = datetime.now(timezone.utc)
         db.commit()
 
