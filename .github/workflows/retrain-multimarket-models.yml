@@ -37,7 +37,7 @@ jobs:
             fi
             sleep 15
           done
-          python -c 'import json,sys; d=json.load(open("readiness.json")); assert d.get("deployment_commit")==sys.argv[1] and d.get("worker_online") is True and d.get("target_model_version")=="fapro-softmax-1.4-draw-recall-gated", d' "$expected_commit"
+          python -c 'import json,sys; d=json.load(open("readiness.json")); assert d.get("deployment_commit")==sys.argv[1] and d.get("worker_online") is True and d.get("target_model_version")=="fapro-softmax-1.7-platt-draw-calibration", d' "$expected_commit"
       - name: Wait for the current-version EPL and EFL jobs independently
         shell: bash
         run: |
@@ -104,7 +104,7 @@ jobs:
             "trained_at":d.get("trained_at"),
             "sample_count":d.get("sample_count"),
           },ensure_ascii=False))
-          assert d.get("model_version")=="fapro-softmax-1.4-draw-recall-gated", "stale model artifact"
+          assert d.get("model_version")=="fapro-softmax-1.7-platt-draw-calibration", "stale model artifact"
           PY
           done
           exit "$failures"
