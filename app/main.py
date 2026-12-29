@@ -817,10 +817,10 @@ def retrain_all_models_status(db: Session = Depends(get_db)):
     )
     return {
         "deployment_ready": True,
-        "deployment_revision": "fapro-3.10-durable-worker-r17",
+        "deployment_revision": "fapro-3.10-durable-worker-r18-draw-gated",
         "deployment_commit": os.getenv("RENDER_GIT_COMMIT"),
         "status": state,
-        "target_model_version": "fapro-softmax-1.3-kickoff-grouped",
+        "target_model_version": "fapro-softmax-1.4-draw-recall-gated",
         "ready_leagues": ready,
         "quality_ready_leagues": quality_ready,
         "multi_market_ready_leagues": sum(1 for item in statuses.values() if item.get("multi_market_ready") is True),
@@ -843,7 +843,7 @@ def retrain_all_models_status(db: Session = Depends(get_db)):
             "finished_at": job.finished_at.isoformat() if job.finished_at else None,
             "error": job.error, "result": job.result,
         } for job in jobs],
-        "training_execution": "independent_render_worker",
+        "training_execution": "free_render_api_in_process_worker",
         "provider_requests_made": 0,
     }
 
