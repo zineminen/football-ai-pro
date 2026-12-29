@@ -710,3 +710,31 @@ def test_platt_draw_calibration_is_monotonic_and_preserves_probability_sum():
     assert all(0.0 <= value <= 1.0 for value in distribution)
     assert abs(sum(distribution) - 1.0) < 1e-9
     assert distribution[1] > 0.0
+
+
+def test_failed_nested_draw_threshold_does_not_apply_unvalidated_platt_collapse():
+    from app.services.model_challenger import _validated_challenger_probabilities
+
+    base = [0.43, 0.29, 0.28]
+    failed_selection = {
+        "status": "draw_recall_targets_not_met",
+        "threshold": None,
+        "platt_a": 0.01,
+        "platt_b": -2.90,
+    }
+    result = _validated_challenger_probabilities(base, 0.65, failed_selection)
+    assert result == base
+    assert result[1] == 0.29
+    assert abs(sum(result) - 1.0) < 1e-12
+
+
+def test_selected_nested_draw_threshold_applies_validated_draw_head_and_calibration():
+    from app.services.model_challenger import _validated_challenger_probabilities
+
+    result = _validated_challenger_probabilities(
+        [0.50, 0.20, 0.30],
+        0.40,
+        {"status": "selected", "threshold": 0.31, "platt_a": 1.0, "platt_b": 0.0},
+    )
+    assert abs(sum(result) - 1.0) < 1e-12
+    assert result[1] == 0.4
