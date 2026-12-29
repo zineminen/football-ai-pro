@@ -70,16 +70,14 @@ class ApiFootballClient:
         self._timeout_seconds = timeout_seconds
 
     def status(self) -> ProviderStatus:
+        configured = bool(self._api_key and self._api_key.strip())
         return ProviderStatus(
-            "api_football", False,
-            "Provider explicitly excluded by Football AI Pro source policy; no requests are permitted.",
+            "api_football", configured,
+            "Authorized API client enabled as a secondary verification source; league, season, fixture and odds coverage must still be checked per request."
+            if configured else "API_FOOTBALL_API_KEY is not configured.",
         )
 
     async def _get_json(self, endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
-        raise ApiFootballAPIError(
-            "provider_excluded",
-            "API-Football is explicitly excluded by Football AI Pro source policy; request blocked before network access.",
-        )
         if not self._api_key or not self._api_key.strip():
             raise ProviderNotConfigured("API-Football API key is missing.")
         if not endpoint or endpoint.startswith("/") or ".." in endpoint:
