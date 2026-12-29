@@ -1,15 +1,8 @@
 name: public-data-crawler
+# Render's in-service scheduler is the single authoritative crawler trigger.
+# Keep this workflow manual-only; GitHub-hosted runners receive edge challenges
+# and must not compete with the production collector.
 on:
-  push:
-    branches:
-      - feature/football-ai-pro-3.10
-    paths:
-      - app/main.py
-      - app/services/web_crawler.py
-      - app/services/source_adapters.py
-      - .github/workflows/public-data-crawler.yml
-  schedule:
-    - cron: "*/5 * * * *"
   workflow_dispatch:
 permissions:
   contents: read
