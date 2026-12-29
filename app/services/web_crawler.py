@@ -1726,16 +1726,23 @@ async def collect_registered_sources(
                 odds_stored = 0
                 identity_rejected = 0
                 with SessionLocal() as db:
-                    # Load odds-fixture identities once; avoid rescanning all records for every bookmaker row.
+                    # Preload this league's quarantine identities once. Per-row SELECTs
+                    # across thousands of source records made schedule collection slow.
+                    existing_records = list(db.scalars(select(CrawlerRecord).where(
+                        CrawlerRecord.league_key == key,
+                        CrawlerRecord.canonical_match_key.is_not(None),
+                    ).order_by(CrawlerRecord.id.asc())).all())
+                    existing_by_key: dict[str, CrawlerRecord] = {}
+                    for item in existing_records:
+                        if item.canonical_match_key:
+                            existing_by_key.setdefault(item.canonical_match_key, item)
+
+                    # Resolve bookmaker-only rows from the same preloaded index.
                     external_ids = {str(row.get("openmatchday_match_id")) for row in rows
                                     if row.get("openmatchday_match_id") and not (row.get("home_team") and row.get("away_team"))}
                     openmatchday_reference_map = {}
                     if external_ids:
-                        references = db.scalars(select(CrawlerRecord).where(
-                            CrawlerRecord.league_key == key,
-                            CrawlerRecord.canonical_match_key.is_not(None),
-                        ).order_by(CrawlerRecord.id.asc())).all()
-                        for item in references:
+                        for item in existing_records:
                             external_id = str((item.payload or {}).get("openmatchday_match_id") or "")
                             if external_id in external_ids:
                                 openmatchday_reference_map.setdefault(external_id, item)
@@ -1797,10 +1804,7 @@ async def collect_registered_sources(
                             continue
                         if not row.get("match_date"):
                             row["match_date"] = match_key.split(":", 2)[1]
-                        existing = reference if reference is not None and reference.canonical_match_key == match_key else db.scalar(select(CrawlerRecord).where(
-                            CrawlerRecord.league_key == key,
-                            CrawlerRecord.canonical_match_key == match_key,
-                        ).order_by(CrawlerRecord.id.asc()).limit(1))
+                        existing = reference if reference is not None and reference.canonical_match_key == match_key else existing_by_key.get(match_key)
                         if existing:
                             existing.payload = _merge_source_observation(
                                 existing.payload or {}, row, name, record_source_url, record_id, key)
@@ -1836,13 +1840,15 @@ async def collect_registered_sources(
                         score, reasons = validate_record(key, row, record_source_url, name)
                         row["_block_payloads"] = build_block_payloads(
                             row, name, now_utc, "quarantined" if not reasons else "rejected", "new")
-                        db.add(CrawlerRecord(
+                        new_record = CrawlerRecord(
                             league_key=key, source_name=name, source_url=record_source_url,
                             source_record_id=record_id, canonical_match_key=match_key,
                             canonical_identity_checked=True,
                             status="quarantined" if not reasons else "rejected",
                             quality_score=score, reasons=reasons, payload=row,
-                        ))
+                        )
+                        db.add(new_record)
+                        existing_by_key.setdefault(match_key, new_record)
                         odds_stored += _store_odds_quotes(db, key, match_key, row, name, now_utc)
                         inserted += 1
                     if dry_run:
