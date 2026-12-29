@@ -1656,8 +1656,15 @@ async def collect_registered_sources(
     try:
         # Collection can parse many full-league pages and ORM records. Do not run
         # it concurrently with the model trainer on the 512 MiB service.
-        await asyncio.to_thread(HEAVY_OPERATION_LOCK.acquire)
-        acquired = True
+        logger.info("crawler waiting for memory gate league=%s", key)
+        acquired = await asyncio.to_thread(HEAVY_OPERATION_LOCK.acquire, True, 90)
+        if not acquired:
+            logger.error("crawler memory gate timeout league=%s", key)
+            return {
+                "status": "memory_gate_timeout", "league_key": key,
+                "sources_attempted": 0, "stored": 0,
+            }
+        logger.info("crawler acquired memory gate league=%s", key)
         return await _collect_registered_sources_unlocked(
             league_key, dry_run=dry_run, x_collection_token=x_collection_token
         )
@@ -1674,6 +1681,7 @@ async def _collect_registered_sources_unlocked(
     x_collection_token: str | None = Header(default=None),
 ):
     """Fetch every explicitly registered source for a league, independently."""
+    logger.info("crawler collection entered league=%s", league_key.upper())
     _authorize(x_collection_token)
     key = league_key.upper()
     if key not in CRAWLER_LEAGUES:
@@ -1683,6 +1691,7 @@ async def _collect_registered_sources_unlocked(
     except SourceConfigError as exc:
         raise HTTPException(status_code=503, detail={"status": "invalid_source_registry", "reason": str(exc)})
     sources = registry.get(key, [])
+    logger.info("crawler source registry loaded league=%s sources=%s", key, len(sources))
     if not sources:
         return {"status": "no_sources_registered", "league_key": key, "sources_attempted": 0,
                 "stored": 0, "note": "No verified multi-source feed is registered for this league; no single-site fallback is presented as multi-source."}
@@ -1787,6 +1796,10 @@ async def _collect_registered_sources_unlocked(
                 source_results.append(result)
                 continue
             if not due:
+                logger.info(
+                    "crawler source skipped fresh league=%s source=%s reason=%s",
+                    key, name, due_reason,
+                )
                 result.update({"status": "skipped_fresh", "skip_reason": due_reason})
                 source_results.append(result)
                 continue
