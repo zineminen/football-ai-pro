@@ -1420,7 +1420,7 @@ def predict_from_league_model(
             away_team_id,
             kickoff_utc,
         )
-        one_x_two_weights = challenger_artifact["weights"]
+        one_x_two_weights = []
         active_feature_order = CHALLENGER_FEATURE_ORDER
         one_x_two_model_source = "expanded_feature_challenger"
     probabilities = (
