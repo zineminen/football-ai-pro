@@ -922,7 +922,7 @@ def test_open_matchday_fixed_utc_plus_one_kickoff_is_normalized_to_utc():
     import json
     from app.services.source_adapters import parse_source_payload
 
-    payload = b"gw,date,time,home,away\\n18,2026-12-30,20:30,Man Utd,Sunderland\\n"
+    payload = b"gw,date,time,home,away\n18,2026-12-30,20:30,Man Utd,Sunderland\n"
     rows = parse_source_payload(
         payload, "text/csv", "csv",
         source_config={
