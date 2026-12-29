@@ -58,6 +58,8 @@ app = FastAPI(title="Football AI Pro", version="3.10.0")
 app.include_router(odds_fusion_experiment_router)
 app.include_router(public_efl_import_router)
 app.include_router(web_crawler_router)
+# API-Football is the authorized secondary verification API; it is never scraped as a public website.
+app.include_router(api_football_checks_router)
 
 
 # Run the registered public-source crawler inside the existing API service.
