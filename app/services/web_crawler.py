@@ -463,8 +463,8 @@ def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
                 Match.league_key == key,
                 Match.provider_match_id.like("crawler:%"),
                 DataSnapshot.source == "public_multi_source_crawler",
-            )
-        ).all()
+            ).execution_options(stream_results=True, yield_per=25)
+        ).yield_per(25)
         verified_snapshot_match_ids = {
             item.match_id for item in prior_snapshots
             if (item.payload or {}).get("kickoff_verification") in {
@@ -487,7 +487,9 @@ def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
             CrawlerRecord.league_key == key,
             CrawlerRecord.status == "quarantined",
             CrawlerRecord.canonical_match_key.is_not(None),
-        ).order_by(CrawlerRecord.id.asc())).all()
+        ).order_by(CrawlerRecord.id.asc()).execution_options(
+            stream_results=True, yield_per=25,
+        )).yield_per(25)
         for record in records:
             payload = record.payload or {}
             if payload.get("historical_only") is True or payload.get("is_adult_competition") is not True:
