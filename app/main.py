@@ -181,7 +181,7 @@ details{margin-top:12px;color:#52617d;font-size:12px}summary{cursor:pointer;font
 <label>已核验比赛（运行时检查模型资格）</label><select id="readyMatch"><option value="">正在读取已核验比赛…</option></select>
 <div class="grid"><button id="readyRefresh" type="button">刷新比赛列表</button><button id="readyRun" type="button">运行在线模型</button></div>
 <div id="readyResult" class="status" style="margin-top:12px">等待加载。</div><div id="enrichmentResult" class="status" style="margin-top:12px">选择比赛后自动读取伤停、首发和盘口数据状态。</div></section>
-<section class="card"><div class="section-head"><div><span class="eyebrow">MODEL MATCH DATA</span><h2>所选模型比赛实时盘口</h2><p class="muted">仅读取上方已核验比赛对应的自动采集数据，不提供手动盘口录入或换算。</p></div><span class="live-dot">实时源核验</span></div>
+<section class="card"><div class="section-head"><div><span class="eyebrow">MODEL MATCH DATA</span><h2>所选模型比赛实时盘口</h2><p class="muted">仅显示上方已核验比赛对应的自动采集盘口数据。</p></div><span class="live-dot">实时源核验</span></div>
 <div id="liveMarketResult" class="market-result" aria-live="polite"><div class="empty-state">选择已核验比赛后，自动读取最近30分钟内带真实博彩公司报价时间的亚洲让球数据。</div></div>
 <div class="market-actions"><button type="button" id="refreshLiveMarkets">刷新本场实时赔率</button><span class="fine-print">仅展示真实报价时间可核验的数据；缺失时明确标记，不进行人工补录。</span></div></section>
 
@@ -280,7 +280,7 @@ async function loadMarketComparison(matchId){
   const rows=quotes.map(q=>'<tr><td>'+esc(q.bookmaker)+'</td><td>'+esc(q.handicap_line)+'</td><td>'+esc(q.home_odds??'—')+' / '+esc(q.away_odds??'—')+'</td><td>'+esc(q.age_minutes)+'分钟</td><td>'+esc(new Date(q.source_quote_timestamp).toLocaleString())+'</td></tr>').join('');
   panel.innerHTML='<div class="market-summary"><div class="market-chip"><b>有效博彩公司</b><strong>'+esc(data.bookmaker_count??0)+'</strong></div></div>'+
    (rows?'<table class="market-table"><tr><td>博彩公司</td><td>主队让球</td><td>主 / 客赔率</td><td>报价年龄</td><td>报价时间</td></tr>'+rows+'</table>':'<div class="empty-state">当前比赛没有通过时间戳与新鲜度验收的实时亚洲让球报价。历史赔率和爬虫抓取时间不会冒充实时赔率。</div>')+
-   '<p class="fine-print">这里只显示已选模型比赛自动采集并通过报价时间与新鲜度核验的数据；不提供手动录入、换算或跨盘差异比较。</p>';
+   '<p class="fine-print">这里只显示已选模型比赛自动采集并通过报价时间与新鲜度核验的数据。</p>';
  }catch(e){panel.innerHTML='<div class="empty-state">实时盘口读取失败：'+esc(e.message)+'</div>';}
 }
 document.getElementById('refreshLiveMarkets').addEventListener('click',()=>{if(activeMarketMatchId)loadMarketComparison(activeMarketMatchId);});
