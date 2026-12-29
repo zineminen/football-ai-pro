@@ -94,11 +94,16 @@ def _source_refresh_due(db, league_key: str, source: dict[str, Any], now: dateti
     if last.tzinfo is None:
         last = last.replace(tzinfo=timezone.utc)
     elapsed_minutes = (now - last.astimezone(timezone.utc)).total_seconds() / 60
-    payloads = db.scalars(select(CrawlerRecord.payload).where(
-        CrawlerRecord.league_key == league_key,
-        CrawlerRecord.canonical_match_key.is_not(None),
-        CrawlerRecord.status == "quarantined",
-    )).all()
+    # Source refresh checks only need a few scalar fields from each JSON row.
+    # Stream them rather than materializing every full payload (which also
+    # contains duplicated audit blocks and source observations) for every feed.
+    payloads = db.scalars(
+        select(CrawlerRecord.payload).where(
+            CrawlerRecord.league_key == league_key,
+            CrawlerRecord.canonical_match_key.is_not(None),
+            CrawlerRecord.status == "quarantined",
+        ).execution_options(stream_results=True, yield_per=128)
+    )
     has_gaps = False
     required = source.get("required_fields") or []
     for payload in payloads:
