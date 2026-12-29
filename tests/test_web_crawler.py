@@ -940,24 +940,23 @@ def test_fixture_promotion_requires_two_agreeing_kickoff_sources_and_rejects_con
     ) is None
 
 
-def test_fixture_identity_sources_are_collected_before_large_optional_feeds():
+def test_fixture_identity_then_public_website_odds_precede_provider_apis():
     from app.services.web_crawler import _prioritize_fixture_identity_sources
 
     sources = [
-        {"name": "open-matchday-odds-markets"},
-        {"name": "ESPN"},
-        {"name": "openfootball"},
-        {"name": "open-matchday"},
-        {"name": "Odds History Pinnacle"},
-        {"name": "Understat shot locations"},
+        {"name": "SportMonks odds and match detail", "provider": "sportmonks", "data_categories": ["14_odds"]},
+        {"name": "open-matchday-odds-markets", "provider": "open-matchday", "data_categories": ["14_odds"]},
+        {"name": "ESPN", "provider": "espn"},
+        {"name": "openfootball", "provider": "openfootball"},
+        {"name": "open-matchday", "provider": "open-matchday"},
+        {"name": "Odds History Pinnacle", "provider": "oddshistory", "data_categories": ["14_odds"]},
+        {"name": "Understat shot locations", "provider": "understat"},
     ]
     ordered = _prioritize_fixture_identity_sources(sources)
-    assert [item["name"] for item in ordered[:4]] == [
-        "open-matchday", "openfootball", "ESPN", "Odds History Pinnacle",
-    ]
-    assert [item["name"] for item in ordered[4:]] == [
-        "open-matchday-odds-markets", "Understat shot locations",
-    ]
+    names = [item["name"] for item in ordered]
+    assert names[:4] == ["open-matchday", "openfootball", "ESPN", "Odds History Pinnacle"]
+    assert names[4:6] == ["open-matchday-odds-markets", "Understat shot locations"]
+    assert names[-1] == "SportMonks odds and match detail"
 
 
 def test_open_matchday_sources_follow_documented_daily_refresh_cadence():
