@@ -530,9 +530,10 @@ def _pre_match_feature_context(raw_record: dict[str, Any], kickoff: datetime | N
                         "cards": ("yellow", "red"), "saves": ("saves",),
                     }
                     for metric, source_fields in fields.items():
-                        values = []
-                        for item in valid_rows:
-                            for source in source_fields:
+                        field_means = []
+                        for source in source_fields:
+                            values = []
+                            for item in valid_rows:
                                 value = item.get(source)
                                 if isinstance(value, bool):
                                     value = int(value)
@@ -542,8 +543,16 @@ def _pre_match_feature_context(raw_record: dict[str, Any], kickoff: datetime | N
                                     continue
                                 if math.isfinite(number):
                                     values.append(number)
-                        if values:
-                            metrics[metric] = sum(values) / len(values)
+                            if values:
+                                field_means.append(sum(values) / len(values))
+                        if field_means:
+                            # Count additive production/defensive actions by summing
+                            # each field's per-appearance mean; ratings remain a mean.
+                            metrics[metric] = (
+                                sum(field_means) if metric in {"goals_assists", "defensive_actions", "cards"}
+                                else field_means[0] if metric != "rating"
+                                else sum(field_means) / len(field_means)
+                            )
                     if metrics:
                         per_player.append(metrics)
             target = context.setdefault(side, {})
