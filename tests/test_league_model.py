@@ -47,7 +47,23 @@ def add_history(db, count=120, include_half_time=False, league_key="EPL", eviden
             home_score=hs, away_score=aws, match_status="closed",
             source="cross-checked public history", evidence_status=evidence_status,
             validation_status="accepted", quarantine_reasons=[],
-            record_fingerprint=f"{i:064x}", raw_record=({"half_time_home_score": max(0, hs - 1), "half_time_away_score": min(aws, max(0, hs - 1))} if include_half_time else {}),
+            record_fingerprint=f"{i:064x}", raw_record={
+                **({"half_time_home_score": max(0, hs - 1), "half_time_away_score": min(aws, max(0, hs - 1))} if include_half_time else {}),
+                "postmatch_team_stats": {
+                    "shots": {"home": 12 + i % 4, "away": 9 + i % 3},
+                    "shots_on_target": {"home": 5 + i % 2, "away": 3 + i % 2},
+                    "corners": {"home": 6 + i % 3, "away": 4 + i % 2},
+                    "possession": {"home": 54.0, "away": 46.0},
+                },
+                "pre_match_player_form": {
+                    "_derived_as_of_match_date": (start + timedelta(days=i)).date().isoformat(),
+                    "_derived_max_input_match_date": (start + timedelta(days=i - 1)).date().isoformat(),
+                    "player_last10_appearances": {
+                        "home": [[{"goals": i % 2, "assists": 0, "minutes": 90, "starter": True}]],
+                        "away": [[{"goals": 0, "assists": i % 2, "minutes": 85, "starter": True}]],
+                    },
+                },
+            },
             observed_at=start + timedelta(days=i),
         ))
     db.commit()
