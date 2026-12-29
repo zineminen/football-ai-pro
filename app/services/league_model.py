@@ -57,6 +57,79 @@ class _TrainingRecord:
     raw_record: dict[str, Any]
 
 
+def _quality_snapshot(raw: dict[str, Any], field: str, kickoff: datetime | None) -> dict[str, Any]:
+    value = raw.get(field)
+    if not isinstance(value, dict):
+        return {}
+    target = kickoff.date() if kickoff is not None else None
+    try:
+        max_day = datetime.fromisoformat(str(value.get("_derived_max_input_match_date"))).date()
+        as_of_day = datetime.fromisoformat(str(value.get("_derived_as_of_match_date"))).date()
+    except (TypeError, ValueError):
+        return {}
+    if target is None or max_day >= target or as_of_day > target:
+        return {}
+    return value
+
+
+def _training_data_quality(record: Any) -> tuple[bool, int]:
+    """Require bilateral completed-match stats plus a second real evidence family."""
+    raw = getattr(record, "raw_record", {}) or {}
+    raw = raw if isinstance(raw, dict) else {}
+    stats = raw.get("postmatch_team_stats")
+    stats = stats if isinstance(stats, dict) else {}
+    technical_fields = ("shots", "shots_on_target", "corners", "possession")
+    technical_complete = all(
+        isinstance(stats.get(field), dict)
+        and stats[field].get("home") is not None
+        and stats[field].get("away") is not None
+        for field in technical_fields
+    )
+    kickoff = getattr(record, "kickoff_utc", None)
+    if kickoff is not None and kickoff.tzinfo is None:
+        kickoff = kickoff.replace(tzinfo=timezone.utc)
+    player_form = _quality_snapshot(raw, "pre_match_player_form", kickoff)
+    if not player_form:
+        player_form = _quality_snapshot(raw, "derived_player_form", kickoff)
+    appearances = player_form.get("player_last10_appearances") if player_form else None
+    player_form_complete = isinstance(appearances, dict) and all(
+        isinstance(appearances.get(side), list)
+        and any(isinstance(player, list) and any(isinstance(item, dict) for item in player)
+                for player in appearances[side])
+        for side in ("home", "away")
+    )
+    player_stats = raw.get("postmatch_player_stats")
+    player_stats_complete = isinstance(player_stats, list) and len(player_stats) >= 10
+    xg = stats.get("xg")
+    xg_complete = isinstance(xg, dict) and xg.get("home") is not None and xg.get("away") is not None
+    odds_complete = False
+    for quote in raw.get("pre_match_odds_quotes", []) if isinstance(raw.get("pre_match_odds_quotes"), list) else []:
+        if not isinstance(quote, dict):
+            continue
+        odds = quote.get("decimal_odds")
+        if not isinstance(odds, dict) or not all(odds.get(side) for side in ("home", "draw", "away")):
+            continue
+        source_time = quote.get("source_quote_timestamp")
+        if source_time is None and isinstance(quote.get("raw"), dict):
+            source_time = quote["raw"].get("source_quote_timestamp") or quote["raw"].get("source_opening_timestamp")
+        try:
+            observed = datetime.fromisoformat(str(source_time).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            continue
+        if observed.tzinfo is not None and kickoff is not None and observed < kickoff:
+            odds_complete = True
+            break
+    lineup = raw.get("pre_match_lineup")
+    lineup_complete = bool(
+        isinstance(lineup, dict) and lineup.get("lineup_confirmed") is True
+        and isinstance(lineup.get("starting_xi"), (dict, list))
+        and _quality_snapshot(raw, "pre_match_player_form", kickoff) is not None
+    )
+    secondary = any((player_form_complete, player_stats_complete, xg_complete, odds_complete, lineup_complete))
+    score = sum((technical_complete, player_form_complete, player_stats_complete, xg_complete, odds_complete, lineup_complete))
+    return bool(technical_complete and secondary), score
+
+
 def _coerce_nonnegative_int(value: Any) -> int | None:
     if value is None or isinstance(value, bool):
         return None
@@ -841,17 +914,26 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         if previous is None:
             deduplicated[event_key] = record
             continue
-        current_rich = int(_has_half_time_record(record))
-        previous_rich = int(_has_half_time_record(previous))
+        current_quality = _training_data_quality(record)
+        previous_quality = _training_data_quality(previous)
+        current_rich = (int(current_quality[0]), current_quality[1], int(_has_half_time_record(record)))
+        previous_rich = (int(previous_quality[0]), previous_quality[1], int(_has_half_time_record(previous)))
         current_time = record.imported_at or record.observed_at
         previous_time = previous.imported_at or previous.observed_at
         if current_rich > previous_rich or (current_rich == previous_rich and current_time > previous_time):
             deduplicated[event_key] = record
+    deduplicated_records = list(deduplicated.values())
+    quality_results = [_training_data_quality(record) for record in deduplicated_records]
+    excluded_incomplete_count = sum(1 for eligible, _ in quality_results if not eligible)
+    records = [
+        record for record, (eligible, _) in zip(deduplicated_records, quality_results)
+        if eligible
+    ]
     records = sorted(
-        deduplicated.values(),
+        records,
         key=lambda item: (item.kickoff_utc or datetime.min.replace(tzinfo=timezone.utc), item.id),
     )
-    del deduplicated
+    del deduplicated, deduplicated_records, quality_results
     last_training_match_at = records[-1].kickoff_utc if records else None
 
     rows, ratings, form, teams = _build_rows(records)
@@ -890,6 +972,9 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             "league_key": key,
             "dataset_key": league["dataset"],
             "verified_match_count": len(rows),
+            "training_quality_eligible_count": len(rows),
+            "excluded_incomplete_match_count": excluded_incomplete_count,
+            "training_data_quality_gate": "bilateral_team_stats_plus_one_independent_feature_family",
             "team_count": len(teams),
             "minimum_match_count": MIN_TRAINING_MATCHES,
             "minimum_team_count": MIN_TEAMS,
