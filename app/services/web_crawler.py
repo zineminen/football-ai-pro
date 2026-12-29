@@ -2103,9 +2103,10 @@ async def _collect_registered_sources_unlocked(
             "block_quality_counts": block_quality_counts,
             "sources_parsed": sum(1 for x in source_results if x["status"] in {"parsed", "partial"}),
             "sources_skipped_fresh": sum(1 for x in source_results if x["status"] == "skipped_fresh"),
-            "rows_seen": total_seen, "stored": total_stored, "training_imported": 0,
+            "rows_seen": total_seen, "stored": total_stored,
+            "training_imported": int(history_training_summary.get("history_promoted", 0) or 0),
             **promotion_summary, **history_training_summary,
             "availability_collection": availability_summary,
             "baseline_refresh": baseline_refresh,
             "source_results": source_results,
-            "note": "Cross-checked upcoming adult fixtures may be promoted to matches; all unverified records remain quarantined and no training data is modified."}
+            "note": "Only completed adult fixtures with verified identity, corroborated result, and complete bilateral technical-stat plus player/market evidence are promoted into league-local training history; incomplete or conflicting records remain quarantined."}
