@@ -428,7 +428,6 @@ def system_status(db: Session = Depends(get_db)):
 @app.get("/v1/providers/sportradar/test-connection")
 @app.post("/v1/providers/sportradar/test-connection")
 async def test_sportradar_connection():
-    raise HTTPException(status_code=410, detail={"status": "provider_explicitly_excluded"})
     """Run one server-side, authenticated read-only catalog request; throttled to protect quota."""
     global _last_sportradar_test_at
     if not settings.sportradar_api_key:
@@ -466,7 +465,6 @@ async def test_sportradar_connection():
 
 @app.get("/v1/providers/sportradar/coverage-check")
 async def sportradar_coverage_check():
-    raise HTTPException(status_code=410, detail={"status": "provider_explicitly_excluded"})
     """One-request catalog lookup for the seven requested adult competitions."""
     global _last_sportradar_coverage_at
     if not settings.sportradar_api_key:
@@ -1016,7 +1014,6 @@ async def reconcile_official_results(
     x_collection_token: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ):
-    raise HTTPException(status_code=410, detail={"status": "provider_explicitly_excluded"})
     """Import official completed results from bounded adult-league Sportradar schedules."""
     global _last_result_reconcile_at
     expected_token = settings.fap_collection_token or settings.sportradar_test_token
