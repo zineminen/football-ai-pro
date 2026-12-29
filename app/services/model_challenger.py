@@ -318,6 +318,7 @@ def _team_features(
     histories: dict[str, list[dict[str, Any]]],
     kickoff: datetime | None,
     pair_histories: dict[str, list[dict[str, Any]]] | None = None,
+    current_context: dict[str, dict[str, float]] | None = None,
 ) -> list[float]:
     home = histories.get(home_id, [])
     away = histories.get(away_id, [])
@@ -359,7 +360,10 @@ def _team_features(
     home_venue_ga = _avg(home_at_home, "goals_against")
     away_venue_ga = _avg(away_away, "goals_against")
 
-    def recent_metric(rows, field):
+    def recent_metric(rows, field, side=None):
+        current = (current_context or {}).get(side or "", {})
+        if field in current:
+            return float(current[field])
         return _avg(rows[-5:], field)
 
     rest_difference = 0.0
@@ -407,40 +411,40 @@ def _team_features(
         abs(home_points - away_points) / 3.0 * combined_draw_rate,
         abs(home_gd - away_gd) / 3.0 * h2h_draw_rate,
         abs(home_draw_rate - away_draw_rate),
-        recent_metric(home_recent, "xg_for") / 2.0,
-        recent_metric(away_recent, "xg_for") / 2.0,
-        recent_metric(home_recent, "xg_against") / 2.0,
-        recent_metric(away_recent, "xg_against") / 2.0,
-        recent_metric(home_recent, "shots_for") / 20.0,
-        recent_metric(away_recent, "shots_for") / 20.0,
-        recent_metric(home_recent, "shots_against") / 20.0,
-        recent_metric(away_recent, "shots_against") / 20.0,
-        recent_metric(home_recent, "sot_for") / 10.0,
-        recent_metric(away_recent, "sot_for") / 10.0,
-        recent_metric(home_recent, "corners_for") / 12.0,
-        recent_metric(away_recent, "corners_for") / 12.0,
-        recent_metric(home_recent, "possession_for") / 100.0,
-        recent_metric(away_recent, "possession_for") / 100.0,
+        recent_metric(home_recent, "xg_for", "home") / 2.0,
+        recent_metric(away_recent, "xg_for", "away") / 2.0,
+        recent_metric(home_recent, "xg_against", "home") / 2.0,
+        recent_metric(away_recent, "xg_against", "away") / 2.0,
+        recent_metric(home_recent, "shots_for", "home") / 20.0,
+        recent_metric(away_recent, "shots_for", "away") / 20.0,
+        recent_metric(home_recent, "shots_against", "home") / 20.0,
+        recent_metric(away_recent, "shots_against", "away") / 20.0,
+        recent_metric(home_recent, "sot_for", "home") / 10.0,
+        recent_metric(away_recent, "sot_for", "away") / 10.0,
+        recent_metric(home_recent, "corners_for", "home") / 12.0,
+        recent_metric(away_recent, "corners_for", "away") / 12.0,
+        recent_metric(home_recent, "possession_for", "home") / 100.0,
+        recent_metric(away_recent, "possession_for", "away") / 100.0,
         recent_metric(home_recent, "market_team_win_probability"),
         recent_metric(away_recent, "market_team_win_probability"),
         (recent_metric(home_recent, "market_draw_probability")
          + recent_metric(away_recent, "market_draw_probability")) / 2.0,
-        recent_metric(home_recent, "player_xg") / 4.0,
-        recent_metric(away_recent, "player_xg") / 4.0,
-        recent_metric(home_recent, "player_goal_contributions") / 3.0,
-        recent_metric(away_recent, "player_goal_contributions") / 3.0,
-        recent_metric(home_recent, "player_key_passes") / 10.0,
-        recent_metric(away_recent, "player_key_passes") / 10.0,
-        recent_metric(home_recent, "player_defensive_actions") / 30.0,
-        recent_metric(away_recent, "player_defensive_actions") / 30.0,
-        recent_metric(home_recent, "player_rating") / 10.0,
-        recent_metric(away_recent, "player_rating") / 10.0,
-        recent_metric(home_recent, "xg_data_available"),
-        recent_metric(away_recent, "xg_data_available"),
+        recent_metric(home_recent, "player_xg", "home") / 4.0,
+        recent_metric(away_recent, "player_xg", "away") / 4.0,
+        recent_metric(home_recent, "player_goal_contributions", "home") / 3.0,
+        recent_metric(away_recent, "player_goal_contributions", "away") / 3.0,
+        recent_metric(home_recent, "player_key_passes", "home") / 10.0,
+        recent_metric(away_recent, "player_key_passes", "away") / 10.0,
+        recent_metric(home_recent, "player_defensive_actions", "home") / 30.0,
+        recent_metric(away_recent, "player_defensive_actions", "away") / 30.0,
+        recent_metric(home_recent, "player_rating", "home") / 10.0,
+        recent_metric(away_recent, "player_rating", "away") / 10.0,
+        recent_metric(home_recent, "xg_data_available", "home"),
+        recent_metric(away_recent, "xg_data_available", "away"),
         recent_metric(home_recent, "odds_data_available"),
         recent_metric(away_recent, "odds_data_available"),
-        recent_metric(home_recent, "player_data_available"),
-        recent_metric(away_recent, "player_data_available"),
+        recent_metric(home_recent, "player_data_available", "home"),
+        recent_metric(away_recent, "player_data_available", "away"),
         recent_metric(home_recent, "lineup_confirmed"),
         recent_metric(away_recent, "lineup_confirmed"),
         recent_metric(home_recent, "starter_count") / 11.0,
@@ -448,6 +452,98 @@ def _team_features(
         recent_metric(home_recent, "absent_player_count") / 8.0,
         recent_metric(away_recent, "absent_player_count") / 8.0,
     ]
+
+
+def _pre_match_feature_context(raw_record: dict[str, Any], kickoff: datetime | None) -> dict[str, dict[str, float]]:
+    """Extract only pre-kickoff, date-validated technical and player form snapshots."""
+    if not isinstance(raw_record, dict) or kickoff is None:
+        return {}
+    target_day = _utc(kickoff).date()
+    context: dict[str, dict[str, float]] = {}
+
+    def validated_snapshot(field: str) -> dict[str, Any]:
+        value = raw_record.get(field)
+        if not isinstance(value, dict):
+            return {}
+        try:
+            max_day = datetime.fromisoformat(str(value.get("_derived_max_input_match_date"))).date()
+            as_of_day = datetime.fromisoformat(str(value.get("_derived_as_of_match_date"))).date()
+        except (TypeError, ValueError):
+            return {}
+        if max_day >= target_day or as_of_day > target_day:
+            return {}
+        return value
+
+    trends = validated_snapshot("pre_match_team_technical_trends")
+    if trends:
+        for side, team_id in (("home", None), ("away", None)):
+            values: dict[str, float] = {}
+            mapping = {
+                "xg_for": "xg", "shots_for": "shots",
+                "sot_for": "shots_on_target", "corners_for": "corners",
+                "possession_for": "rolling_possession",
+            }
+            for feature, source in mapping.items():
+                pair = trends.get(source)
+                if isinstance(pair, dict):
+                    value = pair.get(side)
+                    if value is not None:
+                        try:
+                            parsed = float(value)
+                            if math.isfinite(parsed):
+                                values[feature] = parsed
+                        except (TypeError, ValueError):
+                            pass
+            context[side] = values
+
+    players = validated_snapshot("pre_match_player_form")
+    appearances = players.get("player_last10_appearances") if players else None
+    if isinstance(appearances, dict):
+        for side in ("home", "away"):
+            player_rows = appearances.get(side)
+            per_player: list[dict[str, float]] = []
+            if isinstance(player_rows, list):
+                for player_history in player_rows:
+                    if not isinstance(player_history, list):
+                        continue
+                    valid_rows = [item for item in player_history if isinstance(item, dict)]
+                    if not valid_rows:
+                        continue
+                    metrics: dict[str, float] = {}
+                    fields = {
+                        "xg": ("xg",), "goals_assists": ("goals", "assists"),
+                        "key_passes": ("key_passes",), "defensive_actions": ("tackles", "interceptions", "clearances", "blocks"),
+                        "rating": ("rating",), "shots": ("shots",),
+                        "minutes": ("minutes",), "starts": ("starter",),
+                        "cards": ("yellow", "red"), "saves": ("saves",),
+                    }
+                    for metric, source_fields in fields.items():
+                        values = []
+                        for item in valid_rows:
+                            for source in source_fields:
+                                value = item.get(source)
+                                if isinstance(value, bool):
+                                    value = int(value)
+                                try:
+                                    number = float(value)
+                                except (TypeError, ValueError):
+                                    continue
+                                if math.isfinite(number):
+                                    values.append(number)
+                        if values:
+                            metrics[metric] = sum(values) / len(values)
+                    if metrics:
+                        per_player.append(metrics)
+            target = context.setdefault(side, {})
+            if per_player:
+                target["player_xg"] = sum(row.get("xg", 0.0) for row in per_player)
+                target["player_goal_contributions"] = sum(row.get("goals_assists", 0.0) for row in per_player)
+                target["player_key_passes"] = sum(row.get("key_passes", 0.0) for row in per_player)
+                target["player_defensive_actions"] = sum(row.get("defensive_actions", 0.0) for row in per_player)
+                ratings = [row["rating"] for row in per_player if "rating" in row]
+                target["player_rating"] = sum(ratings) / len(ratings) if ratings else 0.0
+                target["player_data_available"] = 1.0
+    return context
 
 
 def build_challenger_rows(records: list[Any]) -> tuple[list[tuple[list[float], int]], dict[str, Any], list[Any]]:
@@ -480,7 +576,12 @@ def build_challenger_rows(records: list[Any]) -> tuple[list[tuple[list[float], i
             home_id, away_id = str(record.home_team_id), str(record.away_team_id)
             home_score, away_score = int(record.home_score), int(record.away_score)
             label = 0 if home_score > away_score else 1 if home_score == away_score else 2
-            rows.append((_team_features(home_id, away_id, ratings, histories, kickoff, pair_histories), label))
+            raw_record = getattr(record, "raw_record", {}) or {}
+            current_context = _pre_match_feature_context(raw_record, kickoff)
+            rows.append((_team_features(
+                home_id, away_id, ratings, histories, kickoff, pair_histories,
+                current_context=current_context,
+            ), label))
             group_keys.append(kickoff)
             pending.append((record, label, home_score, away_score, 0))
 
