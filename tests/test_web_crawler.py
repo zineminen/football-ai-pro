@@ -807,6 +807,12 @@ def test_fixture_promotion_requires_two_agreeing_kickoff_sources_and_rejects_con
     ) is None
 
     confirmed = dict(payload)
+    confirmed["_field_conflicts"] = [
+        {
+            "field": "kickoff_utc", "incoming_source": "openfootball",
+            "incoming_value": "2026-12-29T20:00:00+00:00",
+        },
+    ]  # stale conflict from the old parser must not turn date-only into kickoff evidence
     confirmed["_source_observations"] = [
         {"source": "open-matchday", "field_values": {}},  # legacy observation without field values
         *base_observations,
@@ -825,6 +831,7 @@ def test_fixture_promotion_requires_two_agreeing_kickoff_sources_and_rejects_con
     assert evidence is not None
     assert evidence["identity_sources"] == {"open-matchday", "openfootball", "ESPN"}
     assert evidence["kickoff_sources"] == {"open-matchday", "ESPN"}
+    assert "openfootball" not in evidence["kickoff_sources"]
     assert evidence["kickoff_verification"] == "multi_source_within_5m_tolerance"
     assert len(evidence["kickoff_source_times"]) == 2
 
