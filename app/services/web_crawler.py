@@ -360,7 +360,9 @@ def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
         ).all()
         verified_snapshot_match_ids = {
             item.match_id for item in prior_snapshots
-            if (item.payload or {}).get("kickoff_verification") == "multi_source"
+            if (item.payload or {}).get("kickoff_verification") in {
+                "multi_source", "multi_source_within_5m_tolerance"
+            }
         }
         for prior_snapshot in prior_snapshots:
             if prior_snapshot.match_id in verified_snapshot_match_ids:
