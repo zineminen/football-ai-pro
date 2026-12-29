@@ -424,3 +424,68 @@ def test_background_crawler_does_not_overlap_scheduled_epl_and_championship_work
     }
     assert "EPL" not in main.COLLECTION_LEAGUES
     assert "EFL_CHAMPIONSHIP" not in main.COLLECTION_LEAGUES
+
+
+def test_public_efl_import_persists_in_bounded_chunks(monkeypatch):
+    import app.services.public_efl_import as importer
+
+    monkeypatch.setattr(importer.settings, "fap_collection_token", "unit-test-collection-token")
+    monkeypatch.setattr(
+        importer,
+        "validate_historical_batch",
+        lambda rows: [{"status": "accepted", "reasons": [], "record": {}} for _ in rows],
+    )
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setattr(importer, "SessionLocal", FakeSession)
+    persisted_chunk_sizes = []
+
+    def fake_persist(_db, outcomes):
+        persisted_chunk_sizes.append(len(outcomes))
+        return {
+            "inserted": len(outcomes),
+            "already_present": 0,
+            "deduplication": {
+                "duplicate_groups_merged": 0,
+                "duplicate_rows_removed": 0,
+                "conflict_groups_quarantined": 0,
+            },
+        }
+
+    monkeypatch.setattr(importer, "persist_historical_import", fake_persist)
+    valid_record = {
+        "league_key": "EFL_CHAMPIONSHIP",
+        "evidence_status": "independently_cross_checked",
+        "raw_record": {
+            "tier": 2,
+            "expunged": 0,
+            "kickoff_precision": "date_only",
+            "cross_check": {
+                "matched": True,
+                "date_and_home_away_match": True,
+                "home_score_match": True,
+                "away_score_match": True,
+                "secondary_source_count": 1,
+            },
+            "source_urls": {
+                "primary": "https://raw.githubusercontent.com/seanelvidge/archive/",
+                "secondary": "https://raw.githubusercontent.com/openfootball/england/",
+            },
+        },
+    }
+    response = client.post(
+        "/v1/history/public-import/efl-championship",
+        headers={"X-Collection-Token": "unit-test-collection-token"},
+        json={"records": [valid_record for _ in range(120)]},
+    )
+
+    assert response.status_code == 200
+    assert persisted_chunk_sizes == [50, 50, 20]
+    assert response.json()["accepted"] == 120
+    assert response.json()["persistence"]["inserted"] == 120
