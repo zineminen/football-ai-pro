@@ -577,15 +577,20 @@ def validate_record(league_key: str, row: dict[str, Any], source_url: str, sourc
 
 
 def _date_key(value: Any) -> str | None:
+    """Normalize supported source date formats to ISO YYYY-MM-DD; reject unknown formats."""
     if not value:
         return None
+    raw = str(value).strip()
     try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).date().isoformat()
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).date().isoformat()
     except (TypeError, ValueError):
+        pass
+    for date_format in ("%d/%m/%Y", "%d/%m/%y", "%Y/%m/%d"):
         try:
-            return str(value)[:10]
-        except Exception:
-            return None
+            return datetime.strptime(raw, date_format).date().isoformat()
+        except (TypeError, ValueError):
+            continue
+    return None
 
 
 def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict[str, Any]]) -> dict[str, Any]:
