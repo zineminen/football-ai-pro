@@ -35,26 +35,18 @@ def test_only_championship_is_enabled_for_the_new_strict_history_pipeline():
     assert leagues["EFL_CHAMPIONSHIP"]["provider_collection_enabled"] is True
     assert "activation_status" not in leagues["EFL_CHAMPIONSHIP"]
 
-def test_prediction_is_not_fabricated():
-    match = client.post("/v1/matches", json={"league_key": "EPL", "home_team": "Test Home", "away_team": "Test Away", "is_adult_competition": True})
-    assert match.status_code == 200
-    response = client.post("/v1/predictions", json={"match_id": match.json()["id"]})
-    assert response.status_code == 503
-    assert "blocked" in str(response.json()).lower()
+def test_manual_match_registration_is_removed():
+    response = client.post("/v1/matches", json={"league_key": "EPL", "home_team": "Test Home", "away_team": "Test Away", "is_adult_competition": True})
+    assert response.status_code == 404
 
 
-def test_new_league_predictions_are_blocked_without_verified_model_artifacts():
+def test_manual_match_registration_is_removed_for_every_league():
     for league_key in ("PRIMEIRA_LIGA", "EFL_CHAMPIONSHIP"):
-        match = client.post("/v1/matches", json={
-            "league_key": league_key,
-            "home_team": "Test Home",
-            "away_team": "Test Away",
+        response = client.post("/v1/matches", json={
+            "league_key": league_key, "home_team": "Test Home", "away_team": "Test Away",
             "is_adult_competition": True,
         })
-        assert match.status_code == 200
-        response = client.post("/v1/predictions", json={"match_id": match.json()["id"]})
-        assert response.status_code == 503
-        assert "blocked" in str(response.json()).lower()
+        assert response.status_code == 404
 
 
 def test_sportradar_connection_check_requires_server_side_key(monkeypatch):
@@ -295,27 +287,22 @@ def test_retrain_all_requires_server_token(monkeypatch):
     assert response.json()["detail"]["status"] == "unauthorized"
 
 
-def test_retrain_all_returns_only_after_synchronous_training(monkeypatch):
+def test_retrain_all_enqueues_epl_and_efl_independently(monkeypatch):
     import app.main as main
+    from types import SimpleNamespace
 
     monkeypatch.setattr(main.settings, "sportradar_test_token", "expected-secret")
+    monkeypatch.setattr(main, "_training_worker_state", lambda _db: (True, None))
     calls = []
-    monkeypatch.setattr(main, "_run_all_models_synchronously", lambda: calls.append("trained") or {
-        "status": "completed",
-        "multi_market_ready_leagues": 7,
-        "quality_ready_leagues": 7,
-        "market_quality_ready_leagues": 7,
-        "total_leagues": 7,
-        "training_errors": [],
-    })
-    response = client.post(
-        "/v1/models/retrain-all",
-        headers={"X-Collection-Token": "expected-secret"},
-    )
-    assert response.status_code == 200
-    assert response.json()["status"] == "completed"
-    assert calls == ["trained"]
-    assert main._model_retrain_all_running is False
+    def enqueue(_db, league_key):
+        calls.append(league_key)
+        return SimpleNamespace(id=len(calls), league_key=league_key, status="queued")
+    monkeypatch.setattr(main, "_enqueue_training_job", enqueue)
+    response = client.post("/v1/models/retrain-all", headers={"X-Collection-Token": "expected-secret"})
+    assert response.status_code == 202
+    assert calls == ["EPL", "EFL_CHAMPIONSHIP"]
+    assert [job["league_key"] for job in response.json()["jobs"]] == ["EPL", "EFL_CHAMPIONSHIP"]
+    assert all(job["status"] == "queued" for job in response.json()["jobs"])
 
 
 
@@ -328,19 +315,19 @@ def test_retrain_one_league_requires_server_token(monkeypatch):
     assert response.json()["detail"]["status"] == "unauthorized"
 
 
-def test_retrain_one_league_returns_after_training(monkeypatch):
+def test_retrain_one_league_enqueues_without_training_in_http_request(monkeypatch):
     import app.main as main
+    from types import SimpleNamespace
 
     monkeypatch.setattr(main.settings, "sportradar_test_token", "expected-secret")
-    monkeypatch.setattr(main, "_train_single_league_synchronously", lambda key: {
-        "status": "trained", "league_key": key, "model": {"model_ready": True}
-    })
-    response = client.post(
-        "/v1/models/retrain/EPL",
-        headers={"X-Collection-Token": "expected-secret"},
-    )
-    assert response.status_code == 200
-    assert response.json()["status"] == "trained"
+    monkeypatch.setattr(main, "_training_worker_state", lambda _db: (True, None))
+    monkeypatch.setattr(main, "_enqueue_training_job", lambda _db, key: SimpleNamespace(
+        id=41, league_key=key, status="queued"
+    ))
+    response = client.post("/v1/models/retrain/EPL", headers={"X-Collection-Token": "expected-secret"})
+    assert response.status_code == 202
+    assert response.json()["status"] == "queued"
+    assert response.json()["job_id"] == 41
     assert response.json()["league_key"] == "EPL"
 
 
@@ -383,9 +370,10 @@ def test_retrain_all_status_does_not_count_unvalidated_models_as_quality_ready(m
     response = client.get("/v1/models/retrain-all")
     assert response.status_code == 200
     body = response.json()
-    assert body["multi_market_ready_leagues"] == 9
-    assert body["quality_ready_leagues"] == 8
-    assert body["market_quality_ready_leagues"] == 8
+    assert body["multi_market_ready_leagues"] == 8
+    assert body["quality_ready_leagues"] == 7
+    assert body["market_quality_ready_leagues"] == 7
+    assert body["total_leagues"] == 8
     assert body["status"] == "partial"
 
 
