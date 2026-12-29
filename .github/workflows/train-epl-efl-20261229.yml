@@ -1,0 +1,84 @@
+name: One-time EPL and EFL Championship training
+
+on:
+  push:
+    branches:
+      - ops/train-epl-efl-20261229
+    paths:
+      - .github/workflows/train-epl-efl-20261229.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  train-isolated-league-models:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Wait for the existing production API
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 90); do
+            if curl --silent --show-error --fail --max-time 20 \
+              https://football-ai-pro-api.onrender.com/v1/models/status/EPL >/tmp/epl-status.json; then
+              echo "Production API is responding."
+              cat /tmp/epl-status.json
+              exit 0
+            fi
+            echo "API not ready yet; retry $attempt/90."
+            sleep 10
+          done
+          echo "Production API did not become healthy within 15 minutes."
+          exit 1
+
+      - name: Train EPL model
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --silent --show-error --fail --max-time 2400 \
+            -X POST https://football-ai-pro-api.onrender.com/v1/models/EPL/train \
+            -H "Content-Type: application/json" \
+            -o /tmp/epl-training.json
+          cat /tmp/epl-training.json
+          python - <<'PY'
+          import json
+          with open("/tmp/epl-training.json", encoding="utf-8") as f:
+              result = json.load(f)
+          print("EPL training status:", result.get("status"))
+          if result.get("status") != "trained":
+              raise SystemExit("EPL model training did not complete successfully")
+          PY
+
+      - name: Respect the API training cooldown
+        run: sleep 310
+
+      - name: Train EFL Championship model
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --silent --show-error --fail --max-time 3600 \
+            -X POST https://football-ai-pro-api.onrender.com/v1/models/EFL_CHAMPIONSHIP/train \
+            -H "Content-Type: application/json" \
+            -o /tmp/efl-training.json
+          cat /tmp/efl-training.json
+          python - <<'PY'
+          import json
+          with open("/tmp/efl-training.json", encoding="utf-8") as f:
+              result = json.load(f)
+          print("EFL Championship training status:", result.get("status"))
+          if result.get("status") != "trained":
+              raise SystemExit("EFL Championship model training did not complete successfully")
+          PY
+
+      - name: Verify both production model records
+        shell: bash
+        run: |
+          set -euo pipefail
+          for league in EPL EFL_CHAMPIONSHIP; do
+            echo "Checking $league"
+            curl --silent --show-error --fail --max-time 30 \
+              "https://football-ai-pro-api.onrender.com/v1/models/status/$league"
+            echo
+          done
