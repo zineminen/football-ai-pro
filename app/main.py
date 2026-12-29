@@ -211,8 +211,9 @@ async function loadReadyMatches(){readyOut.textContent='正在从数据库读取
 function showSelectedMatch(){const o=readySel.options[readySel.selectedIndex];if(o&&o.value){const existing=readyOut.innerHTML;readyOut.innerHTML=existing+'<p><b>当前选择：</b>'+esc(o.textContent)+'</p>';loadEnrichment(o.value);}}
 function esc(v){return String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function pct(v){return Number.isFinite(Number(v))?Number(v).toFixed(2)+'%':'未提供';}
-function qualityZh(v){const m={validated_better_than_prevalence_baseline:'已优于简单基准，通过独立验证',below_or_not_proven_better_than_prevalence_baseline:'尚未证明优于简单基准',draw_validation_blocked:'平局专项未通过',no_nested_threshold_candidate:'未找到符合要求的平局阈值',research_only:'仅供研究',champion:'当前基准模型',challenger:'候选模型',production:'正式环境',development:'开发环境'};return m[v]||v||'未提供';}
-function reasonZh(v){const m={'No sufficient verified half-time score history; this league requires at least 100 verified HT/FT records.':'缺少足够的已核验半场比分历史；该联赛至少需要100场已核验半全场记录。','No sufficient verified half-time score history':'缺少足够的已核验半场比分历史','No verified corner history':'缺少已核验的角球历史','No verified set-piece history':'缺少已核验的定位球历史'};return m[v]||v||'该模块当前不可用';}
+function qualityZh(v){const m={validated_better_than_prevalence_baseline:'已优于简单基准，通过独立验证',below_or_not_proven_better_than_prevalence_baseline:'尚未证明优于简单基准',draw_validation_blocked:'平局专项未通过',blocked_draw_validation:'平局专项验证未通过，暂不具备正式推荐资格',no_nested_threshold_candidate:'未找到符合要求的平局阈值',research_only:'仅供研究',champion:'当前基准模型',challenger:'候选模型',production:'正式环境',development:'开发环境',completed:'已完成',partial:'部分完成',blocked:'已阻止',passed:'通过',failed:'未通过',trained:'已完成训练',unavailable:'暂不可用',not_evaluated:'尚未评估'};return m[v]||v||'未提供';}
+function reasonZh(v){const m={'No sufficient verified half-time score history; this league requires at least 100 verified HT/FT records.':'缺少足够的已核验半场比分历史；该联赛至少需要100场已核验半全场记录。','No sufficient verified half-time score history':'缺少足够的已核验半场比分历史','No verified corner history':'缺少已核验的角球历史','No verified set-piece history':'缺少已核验的定位球历史','Draw-specific chronological validation has not passed.':'平局专项时间序列验证尚未通过。','Draw validation has not passed':'平局专项验证尚未通过','blocked_draw_validation':'平局专项验证未通过，暂不具备正式推荐资格'};const s=String(v||'');if(m[s])return m[s];if(/draw.*validation.*(not passed|blocked)/i.test(s))return '平局专项验证尚未通过，暂不具备正式推荐资格';if(/insufficient.*(sample|history|records)/i.test(s))return '已核验历史样本不足';return s||'该模块当前不可用';}
+function htftLabelZh(k){const m={home_home:'胜胜',home_draw:'胜平',home_away:'胜负',draw_home:'平胜',draw_draw:'平平',draw_away:'平负',away_home:'负胜',away_draw:'负平',away_away:'负负'};return m[k]||k;}
 
 async function loadEnrichment(matchId){
  loadMarketComparison(matchId);
@@ -271,7 +272,7 @@ function renderPrediction(data,matchLabel){
  const scoreRows=(score.top_scorelines||[]).map(s=>'<div class="metric"><b>'+esc(s.home_goals)+':'+esc(s.away_goals)+'</b><strong>'+pct(s.probability)+'</strong></div>').join('');
  const totalDist=totals.distribution||{};
  const totalRows=Object.entries(totalDist).map(([k,v])=>'<div class="metric"><b>总进球 '+esc(k)+'</b><strong>'+pct(v)+'</strong></div>').join('');
- const htftRows=Object.entries(htft.distribution||{}).map(([k,v])=>'<div class="metric"><b>'+esc(k)+'</b><strong>'+pct(v)+'</strong></div>').join('');
+ const htftRows=Object.entries(htft.distribution||{}).map(([k,v])=>'<div class="metric"><b>'+esc(htftLabelZh(k))+'</b><strong>'+pct(v)+'</strong></div>').join('');
  const partialNotice=(p.draw_validation||{}).status!=='passed'?'<p class="notice"><b>平局专项状态：研究观察，非正式推荐。</b>胜平负及其他已训练模块照常输出；平局专项未通过独立验证，不阻塞数据采集、训练或其他市场模块，也不作为正式推荐。'+esc((p.draw_validation||{}).reason||oneX.quality_warning||'')+'</p>':'';
  readyOut.innerHTML='<div class="report"><h3>'+(p.status==='partial'?'模型已运行（研究结果）':'模型运行完成')+'</h3><p><b>比赛：</b>'+esc(name)+'</p><p><b>运行编号：</b>'+esc(runId)+'　<b>模型：</b>'+esc(model)+'</p>'+partialNotice+'<h4>一、胜平负概率</h4><div class="report-grid">'+items.map(a=>'<div class="metric"><b>'+a[0]+'</b><strong>'+a[1]+'</strong></div>').join('')+'</div><h4>二、让球胜平负（模型情景线，非博彩公司盘口）</h4><p>让球方向：'+(hs==='home'?(Number(line)>0?'主队受让':'主队让'):'客队让')+'，让球数：'+esc(line)+'</p><div class="report-grid">'+handicapItems.map(a=>'<div class="metric"><b>'+a[0]+'</b><strong>'+a[1]+'</strong></div>').join('')+'</div><p><b>让球模型验证：</b>'+esc(qualityZh(h.validation_quality))+'；'+(h.recommendation_eligible===true?'已通过独立验证，可作为候选方向。':'尚未通过独立验证，不作为可靠推荐。')+'</p>'+(h.quality_warning?'<p class="notice">'+esc(reasonZh(h.quality_warning))+'</p>':'')+'<h4>三、比分预测（训练模型）</h4>'+(score.status==='completed'?'<p>联合比分分布由主客队进球边际模型独立近似，4+为进球区间，不冒充精确比分。</p><div class="report-grid">'+scoreRows+'</div>':'<p class="notice">暂不可用：'+esc(reasonZh(score.reason||'该联赛模型尚未完成多市场重新训练'))+'</p>')+'<h4>四、总进球数预测</h4>'+(totals.status==='completed'?'<div class="report-grid">'+totalRows+'</div><p>独立验证：'+esc(totals.validation_quality||'未提供')+'；'+(totals.validation_quality==='validated_better_than_prevalence_baseline'?'已通过历史验证。':'尚未通过历史验证，结果仅供参考。')+'</p>'+(totals.quality_warning?'<p class="notice">'+esc(totals.quality_warning)+'</p>':''):'<p class="notice">暂不可用：'+esc(reasonZh(totals.reason||'该联赛模型尚未完成多市场重新训练'))+'</p>')+'<h4>五、半全场九种结果</h4>'+(htft.status==='completed'?'<p>训练样本：'+esc(htft.sample_count)+'场半场比分已核验比赛。</p><div class="report-grid">'+htftRows+'</div>':'<p class="notice">暂不可用：'+esc(reasonZh(htft.reason||'没有足够的经核验半场比分历史。'))+'</p>')+'<h4>六、其他模块真实状态</h4><div class="report-grid">'+moduleRows+'</div><h4>七、模型验证与数据范围</h4><p>训练样本：'+esc(sample)+'场；历史验证准确率：'+esc(validation)+'</p><p>'+esc(scope)+'</p><p class="notice">比分联合分布采用独立边际近似；半全场、角球、定位球、实时赔率和阵容尚未形成可验证的独立预测模型，不输出虚构概率。</p></div>';
 }
@@ -290,10 +291,16 @@ async function loadMarketComparison(matchId){
  try{
   const data=await fetchJson('/v1/matches/'+encodeURIComponent(matchId)+'/market-comparison');
   const quotes=Array.isArray(data.quotes)?data.quotes:[];
-  const rows=quotes.map(q=>'<tr><td>'+esc(q.bookmaker)+'</td><td>'+esc(q.handicap_line)+'</td><td>'+esc(q.home_odds??'—')+' / '+esc(q.away_odds??'—')+'</td><td>'+esc(q.age_minutes)+'分钟</td><td>'+esc(new Date(q.source_quote_timestamp).toLocaleString())+'</td></tr>').join('');
-  panel.innerHTML='<div class="market-summary"><div class="market-chip"><b>有效报价来源</b><strong>'+esc(data.bookmaker_count??0)+'</strong></div></div>'+
-   (rows?'<table class="market-table"><tr><td>博彩公司</td><td>主队让球</td><td>主队 / 客队赔率</td><td>报价时效</td><td>来源报价时间</td></tr>'+rows+'</table>':'<div class="empty-state">当前比赛没有通过时间戳与新鲜度验收的实时亚洲让球报价。历史赔率和爬虫抓取时间不会冒充实时赔率。</div>')+
-   '<p class="fine-print">这里只显示已选模型比赛自动采集并通过来源报价时间与新鲜度核验的数据。</p>';
+  const asian=quotes.filter(q=>q.market_type==='asian_handicap');
+  const oneX=quotes.filter(q=>q.market_type==='european_1x2'&&q.no_vig_probabilities&&Object.keys(q.no_vig_probabilities).length===3);
+  const pctMarket=v=>{const n=Number(v);return Number.isFinite(n)?(n<=1?n*100:n).toFixed(2)+'%':'—';};
+  const comparisonRows=oneX.map(q=>{const p=q.no_vig_probabilities||{};const model=data.model_probabilities||{};return '<tr><td>'+esc(q.bookmaker)+'</td><td>'+pctMarket(p.home??p.home_win)+'</td><td>'+pctMarket(p.draw)+'</td><td>'+pctMarket(p.away??p.away_win)+'</td><td>'+pctMarket(model.home_win)+'</td><td>'+pctMarket(model.draw)+'</td><td>'+pctMarket(model.away_win)+'</td><td>'+esc(q.age_minutes)+'分钟</td></tr>';}).join('');
+  const asianRows=asian.map(q=>'<tr><td>'+esc(q.bookmaker)+'</td><td>'+esc(q.handicap_line??'—')+'</td><td>'+esc(q.home_odds??'—')+' / '+esc(q.away_odds??'—')+'</td><td>'+esc(q.age_minutes)+'分钟</td><td>'+esc(new Date(q.source_quote_timestamp).toLocaleString())+'</td></tr>').join('');
+  const modelState=data.model_probabilities?'已读取本场最近一次在线模型运行（运行编号 '+esc(data.model_run_id??'—')+'）':'尚无本场在线模型概率，模型栏暂不显示';
+  panel.innerHTML='<div class="market-summary"><div class="market-chip"><b>有效报价来源</b><strong>'+esc(data.bookmaker_count??0)+'</strong></div><div class="market-chip"><b>独立采集来源</b><strong>'+esc(data.independent_source_count??0)+'</strong></div></div><p>'+modelState+'</p>'+
+   '<h4>欧洲赔率去水概率 vs 模型胜平负概率</h4>'+(comparisonRows?'<table class="market-table"><tr><td>博彩公司</td><td>赔率主胜</td><td>赔率平局</td><td>赔率客胜</td><td>模型主胜</td><td>模型平局</td><td>模型客胜</td><td>报价时效</td></tr>'+comparisonRows+'</table>':'<div class="empty-state">当前没有通过比赛身份、来源报价时间和30分钟新鲜度核验的欧洲1X2赔率，暂不能进行去水概率对比。</div>')+
+   '<h4>亚洲让球实时盘口</h4>'+(asianRows?'<table class="market-table"><tr><td>博彩公司</td><td>让球线</td><td>主队 / 客队赔率</td><td>报价时效</td><td>来源报价时间</td></tr>'+asianRows+'</table>':'<div class="empty-state">当前没有通过时间戳与新鲜度验收的亚洲让球报价。</div>')+
+   '<p class="fine-print">去水概率采用比例去除超额水位法；仅使用真实博彩公司报价及来源报价时间，不以抓取时间代替报价时间。相同上游的多个博彩公司名称不视为独立来源。</p>';
  }catch(e){panel.innerHTML='<div class="empty-state">实时盘口读取失败：'+esc(e.message)+'</div>';}
 }
 document.getElementById('refreshLiveMarkets').addEventListener('click',()=>{if(activeMarketMatchId)loadMarketComparison(activeMarketMatchId);});
@@ -1409,6 +1416,19 @@ def match_market_comparison(match_id: int, db: Session = Depends(get_db)):
             "age_minutes": round(max(0, age_minutes), 1),
             "quality_status": row.quality_status,
         })
+    latest_model_run = db.query(ModelRun).filter(
+        ModelRun.match_id == match_id,
+        ModelRun.status.in_(["completed", "partial"]),
+        ModelRun.result.isnot(None),
+    ).order_by(ModelRun.completed_at.desc(), ModelRun.id.desc()).first()
+    model_probabilities = None
+    model_run_id = None
+    if latest_model_run and isinstance(latest_model_run.result, dict):
+        one_x_two = latest_model_run.result.get("one_x_two_prediction") or {}
+        candidate = one_x_two.get("probabilities") or {}
+        if all(key in candidate for key in ("home_win", "draw", "away_win")):
+            model_probabilities = candidate
+            model_run_id = latest_model_run.id
     quotes.sort(key=lambda item: (item["bookmaker"].casefold(), float(item["handicap_line"] or 0)))
     bet365 = [item for item in quotes if item["bookmaker"].casefold().replace(" ", "") == "bet365"]
     independent_sources = sorted({item["source"] for item in quotes})
@@ -1421,6 +1441,8 @@ def match_market_comparison(match_id: int, db: Session = Depends(get_db)):
         "bookmaker_count": len({item["bookmaker"] for item in quotes}),
         "independent_source_count": len(independent_sources),
         "independent_sources": independent_sources,
+        "model_run_id": model_run_id,
+        "model_probabilities": model_probabilities,
         "quotes": quotes,
         "plates": {
             "jingcai": {"status": "not_connected", "detail": "竞彩官方赔率源尚未通过线上访问与比赛身份匹配验收。"},
