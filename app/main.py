@@ -811,6 +811,33 @@ def _enqueue_training_job(db: Session, league_key: str) -> TrainingJob:
     ).order_by(TrainingJob.id.desc()).first()
     if active:
         return active
+
+    # A failed zero-eligible-history run must not be re-enqueued every few
+    # seconds by multiple internal callers. Retry only after accepted history
+    # has actually been imported or enriched since that run finished.
+    latest = db.query(TrainingJob).filter(
+        TrainingJob.league_key == league_key,
+    ).order_by(TrainingJob.id.desc()).first()
+    if (
+        latest is not None
+        and latest.status == "failed"
+        and isinstance(latest.result, dict)
+        and latest.result.get("status") == "insufficient_verified_history"
+    ):
+        latest_observed_at = db.query(func.max(HistoricalMatchRecord.observed_at)).filter(
+            HistoricalMatchRecord.league_key == league_key,
+            HistoricalMatchRecord.validation_status == "accepted",
+        ).scalar()
+        finished_at = latest.finished_at
+        if finished_at is not None and finished_at.tzinfo is None:
+            finished_at = finished_at.replace(tzinfo=timezone.utc)
+        if latest_observed_at is not None and latest_observed_at.tzinfo is None:
+            latest_observed_at = latest_observed_at.replace(tzinfo=timezone.utc)
+        if latest_observed_at is None or (
+            finished_at is not None and latest_observed_at <= finished_at
+        ):
+            return latest
+
     job = TrainingJob(league_key=league_key, status="queued", attempts=0, max_attempts=4)
     db.add(job)
     db.commit()
