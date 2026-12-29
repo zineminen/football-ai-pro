@@ -31,8 +31,8 @@ jobs:
           expected_revision="fapro-3.10-durable-worker-r17"
           for attempt in {1..60}; do
             code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") and d.get("deployment_revision")==sys.argv[1] and d.get("deployment_commit") else 1)' "$expected_revision"; then
-              echo "Durable worker API revision is live."
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") and d.get("deployment_revision")==sys.argv[1] and d.get("deployment_commit") and d.get("worker_online") is True else 1)' "$expected_revision"; then
+              echo "Durable worker API revision and independent worker heartbeat are live."
               exit 0
             fi
             sleep 15
