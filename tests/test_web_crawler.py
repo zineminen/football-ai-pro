@@ -109,7 +109,7 @@ def test_football_data_default_feed_is_low_frequency_historical_only():
 
     registry = _default_public_registry()
     for league, code in {
-        "EPL": "E0", "EFL_CHAMPIONSHIP": "E1", "LALIGA": "SP",
+        "EPL": "E0", "EFL_CHAMPIONSHIP": "E1", "LALIGA": "SP1",
         "SERIE_A": "I1", "BUNDESLIGA": "D1", "LIGUE_1": "F1",
     }.items():
         source = next(item for item in registry[league] if item["name"] == "football-data.co.uk")
@@ -117,6 +117,29 @@ def test_football_data_default_feed_is_low_frequency_historical_only():
         assert source["refresh_interval_minutes"] == 10080
         assert source["url"].endswith(f"/2627/{code}.csv")
         assert source["data_categories"] == ["05_result_labels"]
+
+
+def test_football_data_csv_parser_handles_cp1252_and_keeps_historical_labels_isolated():
+    from app.services.source_adapters import parse_source_payload
+
+    payload = (
+        "Date,Time,HomeTeam,AwayTeam,FTHG,FTAG,HTHG,HTAG\n"
+        "27/12/26,15:00,Atlético Madrid,Real Madrid,2,1,1,0\n"
+    ).encode("cp1252")
+    source = {
+        "timezone": "Europe/Madrid", "competition_scope": "adult_men_first_team",
+        "historical_only": True, "season_code": "2627",
+        "date_field": "Date", "time_field": "Time", "home_field": "HomeTeam",
+        "away_field": "AwayTeam", "full_time_home_field": "FTHG",
+        "full_time_away_field": "FTAG", "half_time_home_field": "HTHG",
+        "half_time_away_field": "HTAG",
+    }
+    rows = parse_source_payload(payload, "text/csv", "csv", source_config=source, league_key="LALIGA")
+    assert len(rows) == 1
+    assert rows[0]["home_team"] == "Atlético Madrid"
+    assert rows[0]["historical_only"] is True
+    assert rows[0]["result_label"]["home_score"] == 2
+    assert rows[0]["result_label"]["half_away_score"] == 0
 
 
 def test_football_data_csv_parser_maps_date_teams_and_score_labels():
