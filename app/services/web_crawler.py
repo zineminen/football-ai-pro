@@ -259,6 +259,11 @@ def _fixture_identity_evidence(
     identity_sources: set[str] = set()
     kickoff_candidates: dict[datetime, set[str]] = {}
     observations = payload.get("_source_observations") or []
+    sources_with_field_values = {
+        str(item.get("source")) for item in observations
+        if isinstance(item, dict) and isinstance(item.get("field_values"), dict)
+        and item.get("field_values")
+    }
     for observation in observations:
         if not isinstance(observation, dict):
             continue
@@ -268,7 +273,8 @@ def _fixture_identity_evidence(
         values = observation.get("field_values") or {}
         # Older quarantine rows did not persist field_values. Their primary
         # source can be reconstructed from the row only for that source.
-        if not values and source == record_source_name:
+        if (not values and source == record_source_name
+                and str(source) not in sources_with_field_values):
             values = {
                 field: payload.get(field) for field in (
                     "home_team", "away_team", "match_date", "kickoff_utc",
