@@ -63,7 +63,9 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
             "required_fields": ["home_team", "away_team", "kickoff_utc"],
             "url": f"{_PUBLIC_SOURCE_BASE}/{folder}/fixtures_2627.csv",
             "format": "csv",
-            "timezone": tz,
+            # The dataset documents fixture clocks as fixed UTC+1 (CET-1),
+            # independent of the venue's seasonal timezone.
+            "timezone": "Etc/GMT-1",
             "competition_scope": "adult_men_first_team",
         }, {
             "name": "open-matchday-results",
