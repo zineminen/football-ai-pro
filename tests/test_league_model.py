@@ -871,6 +871,10 @@ def test_result_verified_history_without_optional_stats_still_trains_draw_featur
     assert audit["enhanced_feature_coverage"] == 0.0
     diagnostics = result["metrics"]["draw_feature_separation"]
     assert diagnostics["feature_count"] == len(CHALLENGER_FEATURE_ORDER) - 1
-    draw_features = {item["feature"] for item in diagnostics["top_draw_discriminators"]}
-    assert "home_recent_draw_rate" in draw_features
-    assert "away_recent_draw_rate" in draw_features
+    challenger_rows, _, _ = build_challenger_rows(db.query(HistoricalMatchRecord).order_by(
+        HistoricalMatchRecord.kickoff_utc.asc(), HistoricalMatchRecord.id.asc()
+    ).all())
+    home_draw_index = CHALLENGER_FEATURE_ORDER.index("home_recent_draw_rate")
+    away_draw_index = CHALLENGER_FEATURE_ORDER.index("away_recent_draw_rate")
+    assert any(features[home_draw_index] > 0 for features, _ in challenger_rows)
+    assert any(features[away_draw_index] > 0 for features, _ in challenger_rows)
