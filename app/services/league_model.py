@@ -1430,7 +1430,9 @@ def predict_from_league_model(
             for class_weights in one_x_two_weights
         ])
     )
-    if challenger_enabled:
+    draw_decision_threshold = challenger_artifact.get("draw_decision_threshold")
+    draw_head_applied = False
+    if challenger_enabled and draw_decision_threshold is not None:
         draw_weights = challenger_artifact.get("draw_weights", [])
         if len(draw_weights) == 2 and all(len(row) == len(one_x_two_features) for row in draw_weights):
             draw_probability = _weighted_draw_probability(
@@ -1446,7 +1448,7 @@ def predict_from_league_model(
                 float(calibration.get("b", 0.0)),
             )
             one_x_two_model_source = "expanded_feature_challenger_draw_hybrid_platt"
-    draw_decision_threshold = challenger_artifact.get("draw_decision_threshold")
+            draw_head_applied = True
     # The draw threshold is a separate recommendation gate, not a class-mapping
     # override. When no validated threshold exists, report the true 3-way argmax
     # rather than silently forcing every non-home/away result into those two classes.
