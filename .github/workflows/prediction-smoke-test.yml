@@ -45,8 +45,8 @@ jobs:
                   raise SystemExit(f"No eligible {league} match was returned.")
               selected[league]=rows[0]
           with open(os.environ["GITHUB_OUTPUT"],"a") as f:
-              f.write(f"epl_match={selected['EPL']['id']}\n")
-              f.write(f"efl_match={selected['EFL_CHAMPIONSHIP']['id']}\n")
+              f.write(f"epl_match={selected['EPL']['match_id']}\n")
+              f.write(f"efl_match={selected['EFL_CHAMPIONSHIP']['match_id']}\n")
           print(json.dumps(selected,ensure_ascii=False,indent=2))
           PY
       - name: Execute real online predictions for both leagues
