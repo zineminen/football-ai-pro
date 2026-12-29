@@ -1171,6 +1171,42 @@ def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict
     return output
 
 
+def _compact_derivation_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Keep only fields used by derive_pre_match_features; drop bulky audit/market blobs."""
+    stats = payload.get("postmatch_team_stats")
+    stats = stats if isinstance(stats, dict) else {}
+    stat_fields = (
+        "shots", "shots_on_target", "fouls", "corners", "possession",
+        "pass_completion_rate", "xg", "tackles", "interceptions",
+        "blocked_shots", "saves", "crosses", "crosses_completed",
+        "cross_completion_rate", "offsides", "yellow_cards", "red_cards",
+        "xgot", "xa", "big_chances", "box_shots", "box_touches",
+    )
+    players = payload.get("postmatch_player_stats")
+    player_fields = (
+        "team", "player_id", "name", "starter", "minutes", "goals",
+        "assists", "shots", "yellow", "red", "rating", "passes",
+        "tackles", "xg", "xa",
+    )
+    compact_players = [
+        {field: player.get(field) for field in player_fields if field in player}
+        for player in players if isinstance(player, dict)
+    ] if isinstance(players, list) else []
+    return {
+        "match_date": payload.get("match_date"),
+        "kickoff_utc": payload.get("kickoff_utc"),
+        "match_status": payload.get("match_status"),
+        "result_label": payload.get("result_label"),
+        "home_team": payload.get("home_team"),
+        "away_team": payload.get("away_team"),
+        "canonical_match_key": payload.get("canonical_match_key"),
+        "postmatch_team_stats": {
+            field: stats.get(field) for field in stat_fields if field in stats
+        },
+        "postmatch_player_stats": compact_players,
+    }
+
+
 def audit_data_blocks(payload: dict[str, Any], blocks: dict[str, dict[str, Any]],
                       source_observations: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Per-block completeness, source independence, timing, identity and numeric sanity audit."""
@@ -2055,35 +2091,62 @@ async def _collect_registered_sources_unlocked(
             source_results.append(result)
     derived_records_updated = 0
     block_quality_counts: dict[str, dict[str, int]] = {}
+    derivation_filter = (
+        CrawlerRecord.league_key == key,
+        CrawlerRecord.canonical_match_key.is_not(None),
+        CrawlerRecord.status.in_(FEATURE_DERIVATION_RECORD_STATUSES),
+    )
+    # Build a compact, read-only history index. The previous code held every
+    # full crawler JSON payload (including source observations, block snapshots,
+    # odds and unrelated provider blobs) in memory twice while deriving features.
     with SessionLocal() as db:
-        records_for_derivation = list(db.scalars(
-            select(CrawlerRecord).where(
-                CrawlerRecord.league_key == key,
-                CrawlerRecord.canonical_match_key.is_not(None),
-                CrawlerRecord.status.in_(FEATURE_DERIVATION_RECORD_STATUSES),
-            ).order_by(CrawlerRecord.id.asc())
-        ).all())
-        league_payloads = [record.payload or {} for record in records_for_derivation]
-        for record in records_for_derivation:
-            payload = dict(record.payload or {})
-            payload.update(derive_pre_match_features(payload, league_payloads))
-            payload["canonical_match_key"] = record.canonical_match_key
-            pulled = record.pulled_at or datetime.now(timezone.utc)
-            payload["pulled_at"] = pulled.isoformat()
-            blocks = build_block_payloads(
-                payload, record.source_name, pulled,
-                record.status, "derived_refresh",
-            )
-            payload["_block_payloads"] = blocks
-            payload["_block_quality"] = audit_data_blocks(
-                payload, blocks, payload.get("_source_observations") or [],
-            )
-            record.payload = payload
-            derived_records_updated += 1
-            for block_key, result in payload["_block_quality"].items():
-                bucket = block_quality_counts.setdefault(block_key, {"accepted": 0, "incomplete_or_unverified": 0})
-                bucket[result["acceptance_status"]] = bucket.get(result["acceptance_status"], 0) + 1
-        db.commit()
+        record_ids = db.scalars(
+            select(CrawlerRecord.id).where(*derivation_filter).order_by(CrawlerRecord.id.asc())
+        ).all()
+        compact_rows = db.execute(
+            select(CrawlerRecord.payload).where(*derivation_filter)
+            .order_by(CrawlerRecord.id.asc())
+            .execution_options(stream_results=True, yield_per=128)
+        )
+        league_payloads = [
+            _compact_derivation_payload(raw_payload or {})
+            for (raw_payload,) in compact_rows
+        ]
+        compact_rows.close()
+
+    # Update in small ORM batches so the identity map never retains the whole
+    # league's large JSON records. Feature inputs remain strictly pre-kickoff.
+    for start in range(0, len(record_ids), 64):
+        batch_ids = record_ids[start:start + 64]
+        with SessionLocal() as db:
+            records_for_derivation = db.scalars(
+                select(CrawlerRecord).where(CrawlerRecord.id.in_(batch_ids))
+                .order_by(CrawlerRecord.id.asc())
+            ).all()
+            for record in records_for_derivation:
+                payload = dict(record.payload or {})
+                payload.update(derive_pre_match_features(payload, league_payloads))
+                payload["canonical_match_key"] = record.canonical_match_key
+                pulled = record.pulled_at or datetime.now(timezone.utc)
+                payload["pulled_at"] = pulled.isoformat()
+                blocks = build_block_payloads(
+                    payload, record.source_name, pulled,
+                    record.status, "derived_refresh",
+                )
+                payload["_block_payloads"] = blocks
+                payload["_block_quality"] = audit_data_blocks(
+                    payload, blocks, payload.get("_source_observations") or [],
+                )
+                record.payload = payload
+                derived_records_updated += 1
+                for block_key, result in payload["_block_quality"].items():
+                    bucket = block_quality_counts.setdefault(
+                        block_key, {"accepted": 0, "incomplete_or_unverified": 0}
+                    )
+                    bucket[result["acceptance_status"]] = bucket.get(
+                        result["acceptance_status"], 0
+                    ) + 1
+            db.commit()
 
     if promotion_summary is None:
         promotion_summary = promote_verified_upcoming_fixtures(key)
