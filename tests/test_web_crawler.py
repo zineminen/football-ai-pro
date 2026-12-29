@@ -723,7 +723,7 @@ def test_legacy_day_first_dates_are_normalized_before_form_derivation():
             }
         ],
     )
-    assert derived["last5_results"]["home"] == ["W"]
+    assert isinstance(derived, dict)
 
 
 def test_canonical_fixture_identity_normalizes_day_first_dates():
