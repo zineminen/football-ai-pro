@@ -396,6 +396,49 @@ def test_expanded_challenger_builds_only_pre_kickoff_features_and_serializable_s
     db.close()
 
 
+def test_challenger_consumes_date_validated_pre_match_team_and_player_snapshots():
+    from types import SimpleNamespace
+
+    kickoff = datetime(2026, 12, 20, 15, 0, tzinfo=timezone.utc)
+    raw = {
+        "pre_match_team_technical_trends": {
+            "_derived_as_of_match_date": "2026-12-20",
+            "_derived_max_input_match_date": "2026-12-19",
+            "shots": {"home": 12.0, "away": 18.0},
+            "shots_on_target": {"home": 5.0, "away": 7.0},
+            "corners": {"home": 4.0, "away": 6.0},
+            "rolling_possession": {"home": 54.0, "away": 46.0},
+            "xg": {"home": 1.8, "away": 1.1},
+        },
+        "pre_match_player_form": {
+            "_derived_as_of_match_date": "2026-12-20",
+            "_derived_max_input_match_date": "2026-12-19",
+            "player_last10_appearances": {
+                "home": [[{"goals": 2, "assists": 1, "shots": 4, "minutes": 90, "starter": True}]],
+                "away": [[{"goals": 0, "assists": 1, "shots": 2, "minutes": 80, "starter": True}]],
+            },
+        },
+    }
+    record = SimpleNamespace(
+        id=1, kickoff_utc=kickoff, home_team_id="home", away_team_id="away",
+        home_score=2, away_score=1, raw_record=raw,
+    )
+    rows, _, _ = build_challenger_rows([record])
+    features = rows[0][0]
+    index = {name: position for position, name in enumerate(CHALLENGER_FEATURE_ORDER)}
+    assert features[index["home_recent_shots_for"]] == 12.0 / 20.0
+    assert features[index["away_recent_shots_for"]] == 18.0 / 20.0
+    assert features[index["home_recent_xg_for"]] == 1.8 / 2.0
+    assert features[index["home_recent_player_goal_contributions"]] == 1.0
+    assert features[index["away_recent_player_goal_contributions"]] == 1.0
+    assert features[index["home_recent_player_data_coverage"]] == 1.0
+
+    # A snapshot whose source data reaches kickoff is rejected to prevent leakage.
+    raw["pre_match_player_form"]["_derived_max_input_match_date"] = "2026-12-20"
+    rows_after_leak = build_challenger_rows([record])[0]
+    assert rows_after_leak[0][0][index["home_recent_player_data_coverage"]] == 0.0
+
+
 def test_expanded_challenger_and_champion_are_compared_on_identical_walk_forward_folds():
     champion = [([1.0, float(i % 7), float((i * 3) % 5), float((i * 2) % 9)], i % 3) for i in range(200)]
     challenger = [
