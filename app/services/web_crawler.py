@@ -1576,9 +1576,8 @@ async def collect_registered_sources(
             # fresh skips and source errors), promote before slower optional feeds.
             if promotion_summary is None and source_index >= identity_source_count:
                 promotion_summary = promote_verified_upcoming_fixtures(key)
-            if str(source.get("provider", "")).strip().lower() in {"sportradar", "api_football", "api-football"}:
-                source_results.append({"source": source.get("name", "blocked_provider"), "status": "blocked", "reason": "provider_explicitly_excluded"})
-                continue
+            # Authorized provider APIs are permitted. Public-site crawler
+            # registration remains restricted separately in source_adapters.
             name, fmt = source["name"], source["format"]
             provider = str(source.get("provider") or name).strip().lower()
             now_utc = datetime.now(timezone.utc)
