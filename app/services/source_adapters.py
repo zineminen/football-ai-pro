@@ -1028,7 +1028,8 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
             bucket["odds"][selection] = price
             stamp = _sm_timestamp(odd.get("latest_bookmaker_update") or odd.get("updated_at") or odd.get("created_at"))
             if stamp: bucket["timestamps"].append(stamp)
-            raw_market_quotes.append({"bookmaker": bookmaker, "bookmaker_id": bookmaker_id, "market": market_type, "scope": "full_time", "line": line or None, "selection": selection, "odds": price, "captured_at": stamp})        odds_quotes = []
+            raw_market_quotes.append({"bookmaker": bookmaker, "bookmaker_id": bookmaker_id, "market": market_type, "scope": "full_time", "line": line or None, "selection": selection, "odds": price, "captured_at": stamp})
+        odds_quotes = []
         for (bookmaker, market_type, line), bucket in groups.items():
             required = {"home", "draw", "away"} if market_type == "european_1x2" else {"over", "under"} if market_type == "over_under" else {"home", "away"}
             if not bookmaker or not required.issubset(bucket["odds"]):
