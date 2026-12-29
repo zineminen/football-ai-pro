@@ -28,7 +28,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.config import settings
 from app.database import Base, SessionLocal
 from app.leagues import LEAGUES
-from app.models import utcnow, OddsMarketSnapshot
+from app.models import utcnow, Match, DataSnapshot, OddsMarketSnapshot
 
 router = APIRouter()
 
@@ -209,6 +209,152 @@ def _store_odds_quotes(db, league_key: str, match_key: str, row: dict[str, Any],
     return stored
 
 
+FIXTURE_IDENTITY_SOURCE_ALLOWLIST = {
+    "ESPN", "openfootball", "open-matchday", "open-matchday-odds-fixtures",
+    "Odds History Pinnacle", "football-data.co.uk",
+}
+
+
+def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
+    """Promote only upcoming adult fixtures whose kickoff is corroborated by two independent public sources."""
+    key = league_key.upper()
+    if key not in CRAWLER_LEAGUES:
+        return {"fixtures_promoted": 0, "fixtures_skipped_unverified": 0}
+    now = datetime.now(timezone.utc)
+    promoted = 0
+    skipped = 0
+    with SessionLocal() as db:
+        records = db.scalars(select(CrawlerRecord).where(
+            CrawlerRecord.league_key == key,
+            CrawlerRecord.status == "quarantined",
+            CrawlerRecord.canonical_match_key.is_not(None),
+        ).order_by(CrawlerRecord.id.asc())).all()
+        for record in records:
+            payload = record.payload or {}
+            if payload.get("historical_only") is True or payload.get("is_adult_competition") is not True:
+                continue
+            if str(payload.get("match_status") or "").lower() not in {"scheduled", "not_started"}:
+                continue
+            competition_text = " ".join(str(payload.get(field) or "") for field in ("competition", "home_team", "away_team"))
+            if YOUTH_MARKERS.search(competition_text):
+                continue
+            home = str(payload.get("home_team") or "").strip()
+            away = str(payload.get("away_team") or "").strip()
+            if not home or not away:
+                skipped += 1
+                continue
+            canonical = canonical_match_key(key, payload)
+            if not canonical or canonical != record.canonical_match_key:
+                skipped += 1
+                continue
+            candidates: dict[str, set[str]] = {}
+            observations = payload.get("_source_observations") or []
+            for observation in observations:
+                if not isinstance(observation, dict) or observation.get("source") not in FIXTURE_IDENTITY_SOURCE_ALLOWLIST:
+                    continue
+                values = observation.get("field_values") or {}
+                if values.get("is_adult_competition") is not True or values.get("historical_only") is True:
+                    continue
+                if _identity_team(values.get("home_team")) != _identity_team(home) or _identity_team(values.get("away_team")) != _identity_team(away):
+                    continue
+                if str(values.get("match_status") or "").lower() not in {"scheduled", "not_started"}:
+                    continue
+                raw_kickoff = values.get("kickoff_utc")
+                if not raw_kickoff:
+                    continue
+                try:
+                    parsed = datetime.fromisoformat(str(raw_kickoff).replace("Z", "+00:00"))
+                    if parsed.tzinfo is None:
+                        continue
+                    normalized = parsed.astimezone(timezone.utc).isoformat()
+                except (TypeError, ValueError):
+                    continue
+                candidates.setdefault(normalized, set()).add(str(observation["source"]))
+            # Backfill older staged rows whose source observations predate field_values.
+            base_kickoff = payload.get("kickoff_utc")
+            if base_kickoff and record.source_name in FIXTURE_IDENTITY_SOURCE_ALLOWLIST:
+                try:
+                    parsed = datetime.fromisoformat(str(base_kickoff).replace("Z", "+00:00"))
+                    if parsed.tzinfo is not None:
+                        candidates.setdefault(parsed.astimezone(timezone.utc).isoformat(), set()).add(record.source_name)
+                except (TypeError, ValueError):
+                    pass
+            for conflict in payload.get("_field_conflicts") or []:
+                if not isinstance(conflict, dict) or conflict.get("field") != "kickoff_utc":
+                    continue
+                source = conflict.get("incoming_source")
+                if source not in FIXTURE_IDENTITY_SOURCE_ALLOWLIST:
+                    continue
+                try:
+                    parsed = datetime.fromisoformat(str(conflict.get("incoming_value")).replace("Z", "+00:00"))
+                    if parsed.tzinfo is None:
+                        continue
+                    normalized = parsed.astimezone(timezone.utc).isoformat()
+                except (TypeError, ValueError):
+                    continue
+                candidates.setdefault(normalized, set()).add(str(source))
+            qualified = [(stamp, sources) for stamp, sources in candidates.items() if len(sources) >= 2]
+            if not qualified:
+                skipped += 1
+                continue
+            # If two independent source groups disagree, do not choose one automatically.
+            qualified.sort(key=lambda item: len(item[1]), reverse=True)
+            if len(qualified) > 1 and len(qualified[0][1]) == len(qualified[1][1]):
+                skipped += 1
+                continue
+            kickoff = datetime.fromisoformat(qualified[0][0])
+            if kickoff <= now:
+                continue
+            match_date = str(payload.get("match_date") or canonical.split(":", 2)[1])[:10]
+            if kickoff.astimezone(ZoneInfo("Europe/London")).date().isoformat() != match_date:
+                skipped += 1
+                continue
+            provider_id = "crawler:" + canonical
+            match = db.scalar(select(Match).where(
+                Match.league_key == key,
+                Match.provider_match_id == provider_id,
+            ))
+            if match is None:
+                match = db.scalar(select(Match).where(
+                    Match.league_key == key,
+                    Match.home_team == home,
+                    Match.away_team == away,
+                    Match.kickoff_utc == kickoff,
+                ))
+            is_new = match is None
+            if is_new:
+                match = Match(
+                    provider_match_id=provider_id, league_key=key,
+                    home_team=home, away_team=away, kickoff_utc=kickoff,
+                    status="scheduled", is_adult_competition=True,
+                )
+                db.add(match)
+                db.flush()
+            else:
+                match.kickoff_utc = kickoff
+                match.status = "scheduled"
+                match.is_adult_competition = True
+            if is_new:
+                db.add(DataSnapshot(
+                    match_id=match.id, source="public_multi_source_crawler",
+                    source_status="cross_checked",
+                    payload={
+                        "canonical_match_key": canonical,
+                        "corroborating_sources": sorted(qualified[0][1]),
+                        "source_observations": observations,
+                        "source_field_conflicts": payload.get("_field_conflicts") or [],
+                        "competition": payload.get("competition"),
+                        "competition_category": payload.get("competition_category"),
+                        "kickoff_utc": kickoff.isoformat(),
+                        "captured_at": now.isoformat(),
+                    },
+                    notes="Adult first-team fixture promoted after two independent public sources agreed on team identity, date and kickoff.",
+                ))
+            promoted += 1
+        db.commit()
+    return {"fixtures_promoted": promoted, "fixtures_skipped_unverified": skipped}
+
+
 def _record_source_state(league_key: str, source_name: str, *, status: str,
                          rows_seen: int = 0, error: str | None = None,
                          success: bool = False, attempted_at: datetime | None = None) -> None:
@@ -309,6 +455,13 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
         "observed_at": observed_at,
         "data_categories": list(incoming.get("_data_categories") or []),
         "provided_fields": incoming.get("_provided_fields") or {},
+        "field_values": {
+            field: incoming.get(field) for field in (
+                "home_team", "away_team", "match_date", "kickoff_utc",
+                "match_status", "competition", "competition_category",
+                "is_adult_competition", "historical_only",
+            ) if incoming.get(field) not in (None, "", [], {})
+        },
         "provider": incoming.get("_source_provider"), "domain": incoming.get("_source_domain"),
     }
     if observation is None:
@@ -1519,11 +1672,12 @@ async def collect_registered_sources(
                 bucket[result["acceptance_status"]] = bucket.get(result["acceptance_status"], 0) + 1
         db.commit()
 
+    promotion = promote_verified_upcoming_fixtures(key)
     return {"status": "completed", "league_key": key, "sources_attempted": len(sources),
             "derived_records_updated": derived_records_updated,
             "block_quality_counts": block_quality_counts,
             "sources_parsed": sum(1 for x in source_results if x["status"] in {"parsed", "partial"}),
             "sources_skipped_fresh": sum(1 for x in source_results if x["status"] == "skipped_fresh"),
             "rows_seen": total_seen, "stored": total_stored, "training_imported": 0,
-            "source_results": source_results,
-            "note": "All records remain quarantined; source failures are isolated; no training data was modified."}
+            **promotion, "source_results": source_results,
+            "note": "Cross-checked upcoming adult fixtures may be promoted to matches; all unverified records remain quarantined and no training data is modified."}
