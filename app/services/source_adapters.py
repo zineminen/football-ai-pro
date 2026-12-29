@@ -1278,7 +1278,8 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
                 ("venue_capacity", venue.get("capacity")),
             ):
                 if value not in (None, ""):
-                    row[field] = value            if record.get("neutralSite") is not None:
+                    row[field] = value
+            if record.get("neutralSite") is not None:
                 row["neutral_venue"] = bool(record.get("neutralSite"))
             officials = espn_competition.get("officials") or record.get("officials") or []
             if isinstance(officials, list):
