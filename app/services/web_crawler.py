@@ -30,7 +30,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.config import settings
 from app.database import Base, SessionLocal
-from app.services.resource_gate import HEAVY_OPERATION_LOCK
+from app.services.resource_gate import acquire_heavy_operation, release_heavy_operation, heavy_operation_owner
 from app.leagues import LEAGUES
 from app.models import utcnow, Match, DataSnapshot, OddsMarketSnapshot
 from app.services.prediction_snapshot_builder import build_recent_baseline_snapshots
@@ -1659,8 +1659,8 @@ async def collect_registered_sources(
     try:
         # Collection can parse many full-league pages and ORM records. Do not run
         # it concurrently with the model trainer on the 512 MiB service.
-        logger.info("crawler waiting for memory gate league=%s", key)
-        acquired = await asyncio.to_thread(HEAVY_OPERATION_LOCK.acquire, True, 90)
+        logger.info("crawler waiting for memory gate league=%s owner=%s", key, heavy_operation_owner())
+        acquired = await asyncio.to_thread(acquire_heavy_operation, f"crawler:{key}", 90)
         if not acquired:
             logger.error("crawler memory gate timeout league=%s", key)
             return {
@@ -1673,7 +1673,7 @@ async def collect_registered_sources(
         )
     finally:
         if acquired:
-            HEAVY_OPERATION_LOCK.release()
+            release_heavy_operation(f"crawler:{key}")
         with _collection_state_lock:
             _collections_in_progress.discard(key)
 
