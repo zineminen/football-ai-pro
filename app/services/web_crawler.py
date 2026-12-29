@@ -56,6 +56,11 @@ LEAGUE_TIMEZONES = {
     "PRIMEIRA_LIGA": "Europe/Lisbon", "J_LEAGUE": "Asia/Tokyo",
     "A_LEAGUE_MEN": "Australia/Sydney",
 }
+# Completed crawler records remain eligible as lagged inputs after promotion.
+# Moving a row out of quarantine must not erase it from future pre-match derivation.
+FEATURE_DERIVATION_RECORD_STATUSES = ("quarantined", "review_accepted", "training_promoted")
+
+
 FOOTBALL_DATA_CODES = {
     "EPL": "E0", "EFL_CHAMPIONSHIP": "E1", "LALIGA": "SP1",
     "SERIE_A": "I1", "BUNDESLIGA": "D1", "LIGUE_1": "F1",
@@ -2055,7 +2060,7 @@ async def _collect_registered_sources_unlocked(
             select(CrawlerRecord).where(
                 CrawlerRecord.league_key == key,
                 CrawlerRecord.canonical_match_key.is_not(None),
-                CrawlerRecord.status.in_(["quarantined", "review_accepted"]),
+                CrawlerRecord.status.in_(FEATURE_DERIVATION_RECORD_STATUSES),
             ).order_by(CrawlerRecord.id.asc())
         ).all())
         league_payloads = [record.payload or {} for record in records_for_derivation]
