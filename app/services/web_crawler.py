@@ -1659,14 +1659,17 @@ async def collect_registered_sources(
     try:
         # Collection can parse many full-league pages and ORM records. Do not run
         # it concurrently with the model trainer on the 512 MiB service.
-        logger.info("crawler waiting for memory gate league=%s owner=%s", key, heavy_operation_owner())
-        acquired = await asyncio.to_thread(acquire_heavy_operation, f"crawler:{key}", 90)
+        owner_before_wait = heavy_operation_owner()
+        acquired = await asyncio.to_thread(acquire_heavy_operation, f"crawler:{key}", 0)
         if not acquired:
-            logger.error("crawler memory gate timeout league=%s", key)
+            owner = heavy_operation_owner() or owner_before_wait
+            logger.info("crawler memory gate busy league=%s owner=%s", key, owner)
             return {
-                "status": "memory_gate_timeout", "league_key": key,
+                "status": "memory_gate_busy", "league_key": key,
+                "memory_gate_owner": owner,
                 "sources_attempted": 0, "stored": 0,
             }
+        logger.info("crawler acquired memory gate league=%s", key)
         logger.info("crawler acquired memory gate league=%s", key)
         return await _collect_registered_sources_unlocked(
             league_key, dry_run=dry_run, x_collection_token=x_collection_token
