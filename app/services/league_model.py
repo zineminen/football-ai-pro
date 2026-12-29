@@ -7,7 +7,7 @@ The model is a fitted multinomial logistic model, not a Poisson score generator.
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import numpy as np
 
 from typing import Any
@@ -610,6 +610,136 @@ def _has_half_time_record(record: HistoricalMatchRecord) -> bool:
     )
 
 
+
+def _draw_stratum_summary(items: list[tuple[Any, int]]) -> dict[str, Any]:
+    count = len(items)
+    draws = sum(label == 1 for _, label in items)
+    return {
+        "matches": count,
+        "draws": draws,
+        "draw_rate": draws / count if count else None,
+        "meets_minimum_5_percent": bool(count and draws / count >= 0.05),
+    }
+
+
+def _draw_data_quality_audit(
+    records: list[HistoricalMatchRecord],
+    valid_records: list[HistoricalMatchRecord],
+    challenger_rows: list[tuple[list[float], int]],
+) -> dict[str, Any]:
+    """Describe verified-label coverage and natural time/strength strata without synthetic labels."""
+    score_labeled = [
+        record for record in records
+        if record.home_score is not None and record.away_score is not None
+    ]
+    usable = len(valid_records)
+    denominator = len(records)
+    dated = [
+        (record, 0 if record.home_score > record.away_score else 1 if record.home_score == record.away_score else 2)
+        for record in valid_records if record.kickoff_utc is not None
+    ]
+    latest = max((record.kickoff_utc for record, _ in dated), default=None)
+    time_strata: dict[str, Any] = {}
+    for months, days in ((3, 90), (6, 180), (12, 365)):
+        cutoff = latest - timedelta(days=days) if latest is not None else None
+        selected = [
+            (record.kickoff_utc, label) for record, label in dated
+            if cutoff is not None and record.kickoff_utc >= cutoff
+        ]
+        time_strata[f"last_{months}_months"] = _draw_stratum_summary(selected)
+
+    strength_strata: dict[str, list[tuple[Any, int]]] = {
+        "balanced_strength": [], "home_favored": [], "away_favored": [],
+    }
+    if len(challenger_rows) == len(valid_records):
+        for (features, label), record in zip(challenger_rows, valid_records):
+            elo_difference = float(features[1]) if len(features) > 1 else 0.0
+            group = "home_favored" if elo_difference >= 0.5 else (
+                "away_favored" if elo_difference <= -0.5 else "balanced_strength"
+            )
+            strength_strata[group].append((record.kickoff_utc, label))
+    return {
+        "accepted_verified_records_after_deduplication": denominator,
+        "score_label_coverage": len(score_labeled) / denominator if denominator else 0.0,
+        "model_feature_row_coverage": usable / denominator if denominator else 0.0,
+        "score_labeled_records": len(score_labeled),
+        "usable_model_rows": usable,
+        "draw_count": sum(record.home_score == record.away_score for record in valid_records),
+        "label_source_policy": "accepted records with official_confirmed, user_screenshot_confirmed or independently_cross_checked evidence only",
+        "label_derivation": "deterministic full_time_home_score == full_time_away_score",
+        "label_accuracy_claim": None,
+        "label_accuracy_note": "100% source accuracy is not inferred from deterministic label derivation; independent score-source adjudication is required to claim it.",
+        "target_model_row_coverage": 0.95,
+        "coverage_target_met": bool(denominator and usable / denominator >= 0.95),
+        "time_strata": time_strata,
+        "strength_scenario_strata": {
+            name: _draw_stratum_summary(values)
+            for name, values in strength_strata.items()
+        },
+        "synthetic_or_weak_labels_added": 0,
+        "sampling_policy": "chronological natural-prevalence rows retained; no fabricated/cluster-inferred match outcomes",
+    }
+
+
+def _discrete_mutual_information(values: list[float], labels: list[int], bins: int = 5) -> float:
+    if not values or len(values) != len(labels) or len(set(labels)) < 2:
+        return 0.0
+    low, high = min(values), max(values)
+    if high <= low:
+        return 0.0
+    edges = [low + (high - low) * index / bins for index in range(1, bins)]
+    joint: dict[tuple[int, int], int] = {}
+    value_counts: dict[int, int] = {}
+    label_counts: dict[int, int] = {}
+    for value, label in zip(values, labels):
+        bucket = sum(value > edge for edge in edges)
+        joint[(bucket, label)] = joint.get((bucket, label), 0) + 1
+        value_counts[bucket] = value_counts.get(bucket, 0) + 1
+        label_counts[label] = label_counts.get(label, 0) + 1
+    total = len(values)
+    result = 0.0
+    for (bucket, label), count in joint.items():
+        probability = count / total
+        result += probability * math.log(
+            probability / ((value_counts[bucket] / total) * (label_counts[label] / total))
+        )
+    return result
+
+
+def _feature_separation_diagnostics(rows: list[tuple[list[float], int]]) -> dict[str, Any]:
+    if not rows:
+        return {"status": "insufficient_training_rows", "features": []}
+    labels = [label for _, label in rows]
+    draw_binary = [int(label == 1) for label in labels]
+    non_draw_indices = [index for index, label in enumerate(labels) if label != 1]
+    non_draw_binary = [int(labels[index] == 0) for index in non_draw_indices]
+    feature_results = []
+    for feature_index in range(1, len(rows[0][0])):
+        values = [float(features[feature_index]) for features, _ in rows]
+        mean = sum(values) / len(values)
+        variance = sum((value - mean) ** 2 for value in values) / len(values)
+        draw_mi = _discrete_mutual_information(values, draw_binary)
+        non_draw_mi = _discrete_mutual_information(
+            [values[index] for index in non_draw_indices], non_draw_binary
+        )
+        feature_results.append({
+            "feature": CHALLENGER_FEATURE_ORDER[feature_index],
+            "variance": variance,
+            "draw_mutual_information": draw_mi,
+            "win_loss_mutual_information": non_draw_mi,
+            "draw_signal_mi_advantage": draw_mi - non_draw_mi,
+        })
+    feature_results.sort(key=lambda item: item["draw_signal_mi_advantage"], reverse=True)
+    return {
+        "status": "diagnostic_only",
+        "method": "five equal-width bins; chronological training-window rows only; natural class prevalence",
+        "max_draw_signal_mi_advantage": feature_results[0]["draw_signal_mi_advantage"] if feature_results else None,
+        "top_draw_discriminators": feature_results[:10],
+        "features_with_variance_below_0_05": sum(item["variance"] < 0.05 for item in feature_results),
+        "feature_count": len(feature_results),
+    }
+
+
 def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     key = league_key.upper()
     league = get_league(key)
@@ -723,6 +853,8 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             "reason": "At least two distinct kickoff-time groups are required for a leakage-safe chronological holdout.",
         }
     train_rows, validation_rows = rows[:split], rows[split:]
+    draw_data_audit = _draw_data_quality_audit(records, valid_records, challenger_rows)
+    draw_feature_diagnostics = _feature_separation_diagnostics(challenger_rows[:split])
     weights = _fit(train_rows)
     margin_train_rows = margin_rows[:split]
     margin_validation_rows = margin_rows[split:]
@@ -805,6 +937,8 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     )
     metrics["quality_status"] = walk_forward_metrics["quality_status"]
     metrics["expanded_feature_challenger"] = challenger_validation
+    metrics["draw_data_quality_audit"] = draw_data_audit
+    metrics["draw_feature_separation"] = draw_feature_diagnostics
 
     def add_prevalence_baseline(
         metric: dict[str, Any],
