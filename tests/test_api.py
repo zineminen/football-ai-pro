@@ -57,7 +57,6 @@ def test_new_league_predictions_are_blocked_without_verified_model_artifacts():
         assert "blocked" in str(response.json()).lower()
 
 
-@pytest.mark.skip(reason="Sportradar explicitly excluded; use public-site crawler tests.")
 def test_sportradar_connection_check_requires_server_side_key(monkeypatch):
     import app.main as main
 
@@ -67,7 +66,6 @@ def test_sportradar_connection_check_requires_server_side_key(monkeypatch):
     assert response.json()["detail"]["status"] == "not_configured"
 
 
-@pytest.mark.skip(reason="Sportradar explicitly excluded; use public-site crawler tests.")
 def test_sportradar_connection_check_returns_catalog_result(monkeypatch):
     import app.main as main
 
@@ -92,7 +90,6 @@ def test_sportradar_connection_check_returns_catalog_result(monkeypatch):
     assert "unit-test-only" not in response.text
 
 
-@pytest.mark.skip(reason="Sportradar explicitly excluded; use public-site crawler tests.")
 def test_sportradar_catalog_matches_only_exact_country_and_mens_gender():
     from app.providers.sportradar import SportradarClient
 
@@ -111,7 +108,6 @@ def test_sportradar_catalog_matches_only_exact_country_and_mens_gender():
     assert result["leagues"]["LALIGA"]["catalog_match"] is False
 
 
-@pytest.mark.skip(reason="Sportradar explicitly excluded; use public-site crawler tests.")
 def test_sportradar_seasons_check_requires_server_side_key(monkeypatch):
     import app.main as main
 
@@ -121,7 +117,6 @@ def test_sportradar_seasons_check_requires_server_side_key(monkeypatch):
     assert response.json()["detail"]["status"] == "not_configured"
 
 
-@pytest.mark.skip(reason="Sportradar explicitly excluded; use public-site crawler tests.")
 def test_sportradar_seasons_check_queries_all_seven_competitions(monkeypatch):
     import app.main as main
 
@@ -151,7 +146,6 @@ def test_sportradar_seasons_check_queries_all_seven_competitions(monkeypatch):
     assert "unit-test-only" not in response.text
 
 
-@pytest.mark.skip(reason="Sportradar explicitly excluded; use public-site crawler tests.")
 def test_sportradar_seasons_check_stops_after_rate_limit(monkeypatch):
     import app.main as main
     from app.providers.sportradar import SportradarAPIError
@@ -175,7 +169,6 @@ def test_sportradar_seasons_check_stops_after_rate_limit(monkeypatch):
 
 
 
-@pytest.mark.skip(reason="Sportradar explicitly excluded; use public-site crawler tests.")
 def test_sportradar_single_league_season_check_uses_one_upstream_request(monkeypatch):
     import app.main as main
 
@@ -204,7 +197,6 @@ def test_sportradar_single_league_season_check_uses_one_upstream_request(monkeyp
     assert "unit-test-only" not in response.text
 
 
-@pytest.mark.skip(reason="Sportradar explicitly excluded; use public-site crawler tests.")
 def test_sportradar_single_league_season_check_rejects_unknown_league(monkeypatch):
     import app.main as main
 
@@ -215,7 +207,6 @@ def test_sportradar_single_league_season_check_rejects_unknown_league(monkeypatc
 
 
 
-@pytest.mark.skip(reason="Sportradar explicitly excluded; use public-site crawler tests.")
 def test_sportradar_schedule_check_uses_one_bounded_feed_request(monkeypatch):
     import app.main as main
 
@@ -242,7 +233,6 @@ def test_sportradar_schedule_check_uses_one_bounded_feed_request(monkeypatch):
     assert "unit-test-only" not in response.text
 
 
-@pytest.mark.skip(reason="Sportradar explicitly excluded; use public-site crawler tests.")
 def test_sportradar_schedule_check_rejects_unknown_league(monkeypatch):
     import app.main as main
 
@@ -253,7 +243,6 @@ def test_sportradar_schedule_check_rejects_unknown_league(monkeypatch):
 
 
 
-@pytest.mark.skip(reason="Sportradar explicitly excluded; use public-site crawler tests.")
 def test_sportradar_upcoming_check_filters_status_time_and_duplicates(monkeypatch):
     import app.main as main
 
@@ -287,7 +276,6 @@ def test_sportradar_upcoming_check_filters_status_time_and_duplicates(monkeypatc
     assert "unit-test-only" not in response.text
 
 
-@pytest.mark.skip(reason="Sportradar explicitly excluded; use public-site crawler tests.")
 def test_sportradar_upcoming_check_rejects_unknown_league(monkeypatch):
     import app.main as main
 
