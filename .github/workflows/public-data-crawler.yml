@@ -94,7 +94,7 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
-          for league in EPL EFL_CHAMPIONSHIP LALIGA SERIE_A BUNDESLIGA LIGUE_1 J_LEAGUE A_LEAGUE_MEN; do
+          for league in EPL EFL_CHAMPIONSHIP; do
             code=$(curl --silent --show-error -o "crawler-$league.json" -w "%{http_code}" \
               --connect-timeout 15 --max-time 120 \
               --request POST \
@@ -137,10 +137,10 @@ jobs:
           fi
 
   train-models:
-    name: Train isolated league models
+    name: Train isolated Premier League and Championship models
     runs-on: ubuntu-latest
     needs: crawl
-    if: always() && github.ref == 'refs/heads/feature/football-ai-pro-3.10'
+    if: needs.crawl.result == 'success' && github.ref == 'refs/heads/feature/football-ai-pro-3.10'
     timeout-minutes: 30
     steps:
       - name: Wait for current Render deployment
@@ -161,7 +161,7 @@ jobs:
           cat readiness.json || true
           exit 1
 
-      - name: Retrain all eight enabled adult men's league models
+      - name: Retrain only EPL and Championship with isolated artifacts
         env:
           COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
         shell: bash
@@ -171,24 +171,34 @@ jobs:
             echo "::error::Missing FAP_COLLECTION_TOKEN."
             exit 1
           fi
-          code=$(curl --silent --show-error -o training.json -w "%{http_code}" \
-            --connect-timeout 15 --max-time 1500 \
-            --request POST \
-            --header "X-Collection-Token: $COLLECTION_TOKEN" \
-            --header "Accept: application/json" \
-            https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-          echo "League model retraining HTTP $code"
-          cat training.json
-          if [ "$code" != "200" ]; then
-            echo "::error::League model retraining request failed."
-            exit 1
-          fi
-          python - <<'PY'
-          import json
-          d=json.load(open("training.json", encoding="utf-8"))
-          if d.get("total_leagues") != 8:
-              raise SystemExit("Training scope is not exactly eight enabled leagues.")
-          if d.get("status") not in ("completed", "partial"):
-              raise SystemExit(f"Unexpected training status: {d.get('status')}")
-          print("Training report:", d.get("status"), "ready:", d.get("multi_market_ready_leagues"), "/", d.get("total_leagues"))
+          for league in EPL EFL_CHAMPIONSHIP; do
+            code=$(curl --silent --show-error -o "training-$league.json" -w "%{http_code}" \
+              --connect-timeout 15 --max-time 1200 \
+              --request POST \
+              --header "X-Collection-Token: $COLLECTION_TOKEN" \
+              --header "Accept: application/json" \
+              "https://football-ai-pro-api.onrender.com/v1/models/retrain/$league" || true)
+            echo "Isolated model training $league HTTP $code"
+            cat "training-$league.json"
+            if [ "$code" != "200" ]; then
+              echo "::error::Training failed for $league."
+              exit 1
+            fi
+            python - "$league" "training-$league.json" <<'PY'
+          import json, sys
+          league, path = sys.argv[1:]
+          d=json.load(open(path, encoding="utf-8"))
+          model=d.get("model") or {}
+          if d.get("league_key") != league or d.get("status") != "trained":
+              raise SystemExit(f"{league}: training did not complete: {d.get('status')}")
+          if model.get("status") != "ready":
+              raise SystemExit(f"{league}: trained artifact is not ready")
+          print(json.dumps({
+              "league": league,
+              "status": d.get("status"),
+              "sample_count": model.get("sample_count"),
+              "trained_at": model.get("trained_at"),
+              "quality_status": model.get("quality_status"),
+          }, ensure_ascii=False))
           PY
+          done
