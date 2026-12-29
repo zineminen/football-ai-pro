@@ -336,9 +336,12 @@ def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
                 DataSnapshot.source == "public_multi_source_crawler",
             )
         ).all()
+        verified_snapshot_match_ids = {
+            item.match_id for item in prior_snapshots
+            if (item.payload or {}).get("kickoff_verification") == "multi_source"
+        }
         for prior_snapshot in prior_snapshots:
-            prior_payload = prior_snapshot.payload or {}
-            if prior_payload.get("kickoff_verification") == "multi_source":
+            if prior_snapshot.match_id in verified_snapshot_match_ids:
                 continue
             prior_match = db.get(Match, prior_snapshot.match_id)
             if prior_match and prior_match.status in {"scheduled", "not_started"}:
