@@ -411,17 +411,37 @@ def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
                 skipped += 1
                 continue
             provider_id = "crawler:" + canonical
-            match = db.scalar(select(Match).where(
+            crawler_match = db.scalar(select(Match).where(
                 Match.league_key == key,
                 Match.provider_match_id == provider_id,
             ))
-            if match is None:
-                match = db.scalar(select(Match).where(
-                    Match.league_key == key,
-                    Match.home_team == home,
-                    Match.away_team == away,
-                    Match.kickoff_utc == kickoff,
-                ))
+            nearby_matches = db.scalars(select(Match).where(
+                Match.league_key == key,
+                Match.is_adult_competition.is_(True),
+                Match.status.in_(["scheduled", "not_started", "pending_verification"]),
+                Match.kickoff_utc >= kickoff - timedelta(minutes=5),
+                Match.kickoff_utc <= kickoff + timedelta(minutes=5),
+            )).all()
+            identity_matches = [
+                candidate for candidate in nearby_matches
+                if (_identity_team(candidate.home_team, key) == _identity_team(home, key)
+                    and _identity_team(candidate.away_team, key) == _identity_team(away, key))
+            ]
+            primary_matches = [
+                candidate for candidate in identity_matches
+                if not str(candidate.provider_match_id or "").startswith("crawler:")
+            ]
+            primary_matches.sort(key=lambda candidate: (
+                0 if str(candidate.provider_match_id or "").startswith("sr:") else 1,
+                candidate.id,
+            ))
+            if primary_matches:
+                match = primary_matches[0]
+            elif crawler_match and crawler_match.status != "duplicate":
+                match = crawler_match
+            else:
+                match = identity_matches[0] if identity_matches else None
+
             is_new = match is None
             if is_new:
                 match = Match(
@@ -432,9 +452,33 @@ def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
                 db.add(match)
                 db.flush()
             else:
-                match.kickoff_utc = kickoff
-                match.status = "scheduled"
+                if match.kickoff_utc is None:
+                    match.kickoff_utc = kickoff
+                if match.status not in {"not_started", "in_progress", "closed"}:
+                    match.status = "scheduled"
                 match.is_adult_competition = True
+
+            # Keep an existing provider/API match as the canonical row and
+            # deactivate any earlier crawler-created duplicate for this fixture.
+            crawler_duplicates = [
+                candidate for candidate in identity_matches
+                if candidate.id != match.id
+                and str(candidate.provider_match_id or "").startswith("crawler:")
+            ]
+            for duplicate in crawler_duplicates:
+                duplicate.status = "duplicate"
+                duplicate_snapshots = db.scalars(select(DataSnapshot).where(
+                    DataSnapshot.match_id == duplicate.id,
+                    DataSnapshot.source == "public_multi_source_crawler",
+                )).all()
+                for duplicate_snapshot in duplicate_snapshots:
+                    duplicate_payload = dict(duplicate_snapshot.payload or {})
+                    duplicate_payload["duplicate_of_match_id"] = match.id
+                    duplicate_snapshot.payload = duplicate_payload
+                    duplicate_snapshot.source_status = "duplicate_merged"
+                    duplicate_snapshot.notes = (
+                        f"Duplicate crawler match merged into canonical provider match {match.id}."
+                    )
             snapshot_payload = {
                 "canonical_match_key": canonical,
                 "corroborating_sources": sorted(evidence["identity_sources"]),
@@ -446,7 +490,9 @@ def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
                 "source_field_conflicts": payload.get("_field_conflicts") or [],
                 "competition": payload.get("competition"),
                 "competition_category": payload.get("competition_category"),
-                "kickoff_utc": kickoff.isoformat(),
+                "kickoff_utc": (match.kickoff_utc or kickoff).isoformat(),
+                "canonical_match_id": match.id,
+                "canonical_provider_match_id": match.provider_match_id,
                 "captured_at": now.isoformat(),
             }
             verification_snapshot = db.scalar(
