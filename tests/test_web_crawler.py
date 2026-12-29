@@ -831,3 +831,23 @@ def test_fixture_promotion_accepts_independent_date_only_corroboration_but_not_d
     assert _fixture_identity_evidence(
         "EPL", conflicting, "open-matchday", "EPL:2026-12-29:wrexham:blackburnrovers"
     ) is None
+
+
+def test_fixture_identity_sources_are_collected_before_large_optional_feeds():
+    from app.services.web_crawler import _prioritize_fixture_identity_sources
+
+    sources = [
+        {"name": "open-matchday-odds-markets"},
+        {"name": "ESPN"},
+        {"name": "openfootball"},
+        {"name": "open-matchday"},
+        {"name": "Odds History Pinnacle"},
+        {"name": "Understat shot locations"},
+    ]
+    ordered = _prioritize_fixture_identity_sources(sources)
+    assert [item["name"] for item in ordered[:4]] == [
+        "open-matchday", "openfootball", "ESPN", "Odds History Pinnacle",
+    ]
+    assert [item["name"] for item in ordered[4:]] == [
+        "open-matchday-odds-markets", "Understat shot locations",
+    ]
