@@ -12,7 +12,6 @@ on:
       - app/services/espn_availability.py
       - app/services/web_crawler.py
       - app/services/source_adapters.py
-      - app/providers/api_football.py
       - app/services/data_catalog.py
       - tests/test_web_crawler.py
       - .github/workflows/public-data-crawler.yml
@@ -45,33 +44,6 @@ jobs:
           done
           cat readiness.json || true
           exit 1
-      - name: Verify API-Football authorized API access on code pushes
-        if: github.event_name == 'push'
-        env:
-          TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
-        run: |
-          set -euo pipefail
-          test -n "$TOKEN"
-          code=$(curl -sS -o api-football-check.json -w "%{http_code}" --connect-timeout 10 --max-time 30 -X POST -H "X-Collection-Token: $TOKEN" https://football-ai-pro-api.onrender.com/v1/providers/api-football/coverage-check || true)
-          if [ "$code" = "200" ]; then
-            python - <<'PY'
-          import json
-          d=json.load(open("api-football-check.json"))
-          p=d.get("probe") or {}
-          print(json.dumps({"status":d.get("status"),"probe_status":p.get("status"),"league_id":p.get("league_id"),"season":p.get("season"),"coverage_odds":(p.get("coverage") or {}).get("odds")},ensure_ascii=False))
-          PY
-          else
-            echo "API-Football connectivity check returned HTTP $code"
-            python - <<'PY'
-          import json
-          try:
-              d=json.load(open("api-football-check.json"))
-              detail=d.get("detail") or {}
-              print(json.dumps({"status":detail.get("status"),"category":detail.get("category"),"upstream_status":detail.get("upstream_status"),"diagnostics":detail.get("diagnostics")},ensure_ascii=False))
-          except Exception:
-              print("No structured diagnostic response.")
-          PY
-          fi
       - name: Verify public source registry
         env:
           TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
