@@ -132,6 +132,34 @@ label{display:block;margin:12px 0 6px}input,select,button{box-sizing:border-box;
 button{background:#2563eb;border:0;font-weight:700;margin-top:16px}.status{padding:10px;background:#0c1729;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:600px){.grid{grid-template-columns:1fr}}.report h3{margin:4px 0 12px;color:#86efac}.report h4{margin:18px 0 8px}.report-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.metric{background:#0c1729;border:1px solid #344762;border-radius:9px;padding:10px}.metric b,.metric strong{display:block}.metric strong{font-size:20px;margin-top:5px}.notice{color:#fbbf24}.report pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}@media(max-width:600px){.report-grid{grid-template-columns:1fr 1fr}}
 small{color:#aebbd0}
+body{max-width:1040px;padding:clamp(14px,3vw,30px);background:radial-gradient(ellipse at 12% 0%,#142743 0%,#0b1220 45%);letter-spacing:.01em}
+h1{font-size:clamp(25px,5vw,36px);letter-spacing:-.04em;margin:8px 0}
+.card{background:linear-gradient(145deg,rgba(22,35,56,.96),rgba(15,25,42,.98));border:1px solid rgba(120,153,194,.2);border-radius:18px;padding:clamp(16px,3vw,24px);box-shadow:0 14px 34px rgba(0,0,0,.18)}
+input,select{background:#0b1728;border-color:#334963;min-height:46px}
+button{min-height:46px;border-radius:11px;cursor:pointer;transition:transform .15s ease,filter .15s ease}
+button:active{transform:scale(.985)}button:disabled{opacity:.55;cursor:wait}
+.odds-converter{border-color:rgba(90,155,255,.38);background:linear-gradient(145deg,#16263d,#111d30)}
+.section-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.eyebrow{font-size:10px;letter-spacing:.16em;color:#82b7ff;font-weight:800}
+.section-head h2{margin:5px 0}.muted,.fine-print{color:#9eafc5;font-size:13px;line-height:1.6}
+.live-dot{font-size:11px;border:1px solid #3c886f;color:#81e3b6;border-radius:99px;padding:5px 9px;white-space:nowrap}
+.market-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:18px}
+.market-panel{background:rgba(5,14,26,.42);border:1px solid #30445f;border-radius:13px;padding:13px;min-width:0}
+.market-panel label{font-size:13px;font-weight:700;margin:3px 0 8px}
+.market-panel small{display:block;font-size:11px;line-height:1.5;margin:7px 0 12px;color:#92a5bf}
+.triple-input{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}.triple-input input{min-width:0;padding:8px;font-size:13px}
+.market-actions{display:grid;grid-template-columns:1fr 120px;gap:10px;margin-top:14px}
+.market-actions .secondary{background:#26374e;border:1px solid #435a78}
+.market-result{margin-top:14px;background:#0a1627;border:1px solid #2b405d;border-radius:13px;padding:14px;min-height:56px}
+.empty-state{color:#8fa2bb;font-size:13px}
+.market-summary{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.market-chip{border:1px solid #39516f;border-radius:10px;padding:9px 12px;background:#13243a;flex:1;min-width:110px}
+.market-chip b,.market-chip strong{display:block}.market-chip strong{font-size:21px;margin-top:4px}
+.alert-a{color:#ffc66e}.alert-s{color:#ff7777}.alert-ok{color:#8de2b3}
+.market-table{width:100%;border-collapse:collapse;font-size:13px}.market-table td{padding:9px 6px;border-top:1px solid #293d57}.market-table td:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.fine-print{font-size:11px;margin:12px 0 0}
+@media(max-width:700px){.market-grid{grid-template-columns:1fr}.section-head{align-items:center}.market-actions{grid-template-columns:1fr 100px}}
+
 </style></head><body>
 <h1>Football AI Pro 3.10</h1><p>九个成年职业联赛 · 葡超和英冠待完成数据接入与验证</p>
 <section class="card"><h2>系统状态</h2><div id="status" class="status">新版页面已加载，正在连接后端…</div><small>采集仅使用独立公开网站的网络爬虫；Sportradar 与 API-Football 已从采集调度中排除。</small></section>
@@ -140,6 +168,15 @@ small{color:#aebbd0}
 <label>已核验比赛（运行时检查模型资格）</label><select id="readyMatch"><option value="">正在读取已核验比赛…</option></select>
 <div class="grid"><button id="readyRefresh" type="button">刷新比赛列表</button><button id="readyRun" type="button">运行在线模型</button></div>
 <div id="readyResult" class="status" style="margin-top:12px">等待加载。</div><div id="enrichmentResult" class="status" style="margin-top:12px">选择比赛后自动读取伤停、首发和盘口数据状态。</div></section>
+<section class="card odds-converter"><div class="section-head"><div><span class="eyebrow">MARKET ALIGNMENT</span><h2>三盘换算与盘口差异</h2><p class="muted">竞彩折算 · 北单折算 · 365实盘；统一主队让球口径</p></div><span class="live-dot">本地计算</span></div>
+<div class="market-grid">
+<div class="market-panel"><label>竞彩折算盘口（主队视角）</label><input id="lotteryLine" type="number" step="0.25" value="-0.75"><small>负数＝主队让球；正数＝主队受让</small></div>
+<div class="market-panel"><label>北单官方让球数</label><input id="northHandicap" type="number" step="1" value="-1"><small>录入北单官方让球数，按主队视角</small><label>北单胜 / 平 / 负赔率</label><div class="triple-input"><input id="northWin" type="number" step="0.01" placeholder="胜"><input id="northDraw" type="number" step="0.01" placeholder="平"><input id="northLose" type="number" step="0.01" placeholder="负"></div></div>
+<div class="market-panel"><label>365实盘盘口（主队视角）</label><input id="market365Line" type="number" step="0.25" value="-0.5"><small>必须填入实际采集或人工核实的盘口</small><label>365报价时间（可选）</label><input id="market365Time" type="datetime-local"></div>
+</div>
+<div class="market-actions"><button type="button" id="convertMarkets">换算并比较</button><button type="button" class="secondary" id="resetMarkets">重置</button></div>
+<div id="marketResult" class="market-result" aria-live="polite"><div class="empty-state">填写三方盘口后，计算盘级差与预警等级。</div></div>
+<p class="fine-print">每相差0.25球计1级。A级：差异≥1级；S级：差异≥2级。北单官方让球数与竞彩/365盘口分别显示，不把缺失报价补成实时数据。盘口差异不等于资金流向证据。</p></section>
 <section class="card"><h2>手动登记比赛（备用）</h2><form id="matchForm">
 <label>联赛</label><select id="league"></select>
 <div class="grid"><div><label>主队</label><input id="home" required maxlength="160" placeholder="主队名称"></div><div><label>客队</label><input id="away" required maxlength="160" placeholder="客队名称"></div></div>
@@ -235,6 +272,28 @@ const pr=await fetch('/v1/predictions',{method:'POST',headers:{'Content-Type':'a
 out.textContent='比赛记录：'+JSON.stringify(m,null,2)+'\\n预测资格检查（HTTP '+pr.status+'）：\\n'+JSON.stringify(r,null,2);
 }catch(err){out.textContent='操作失败：'+err.message}finally{btn.disabled=false}});
 function connectionText(data,status){const s=data.status||data.detail?.status||'';let heading='连接检查未完成',desc='服务器未返回可识别的连接状态。';if(status>=200&&status<300&&(s==='connected'||data.accessible===true)){heading='Sportradar 连接成功';desc='服务器已使用已配置的密钥访问 Sportradar 数据目录。';}else if(s==='not_configured'){heading='尚未配置 Sportradar 密钥';desc='请在 Render 环境变量中配置 SPORTRADAR_API_KEY 后再测试。';}else if(s==='failed'||status>=400){heading='Sportradar 连接失败';desc=data.detail?.message||data.message||'上游服务暂时不可用、请求受限或连接超时。';}else if(s==='cooldown'){heading='连接检查请求过于频繁';desc='请等待服务器提示的冷却时间后再试。';}return '<b>'+esc(heading)+'</b><p>'+esc(desc)+'</p><p>HTTP 状态：'+status+'；连接状态：'+esc(s||'未知')+'</p><details><summary>查看技术返回详情</summary><pre>'+esc(JSON.stringify(data,null,2))+'</pre></details>';}
+function quarterLine(value){const n=Number(value);if(!Number.isFinite(n))return null;return Math.round(n*4)/4;}
+function lineText(value){const n=quarterLine(value);if(n===null)return '缺失';return (n>0?'+':'')+n.toFixed(2).replace(/0+$/,'').replace(/\\.$/,'');}
+function renderMarketConversion(){
+ const lot=quarterLine(document.getElementById('lotteryLine').value);
+ const north=quarterLine(document.getElementById('northHandicap').value);
+ const live=quarterLine(document.getElementById('market365Line').value);
+ const result=document.getElementById('marketResult');
+ if([lot,north,live].some(v=>v===null)){result.innerHTML='<div class="empty-state">请完整填写竞彩、北单和365三方盘口。暂不进行缺失值推算。</div>';return;}
+ const northOdds=['northWin','northDraw','northLose'].map(id=>Number(document.getElementById(id).value));
+ const oddsValid=northOdds.every(v=>Number.isFinite(v)&&v>1);
+ const diffLottery=Math.round(Math.abs(lot-live)*4);
+ const diffNorth=Math.round(Math.abs(north-live)*4);
+ const maxDiff=Math.max(diffLottery,diffNorth);
+ const level=maxDiff>=2?'S级':maxDiff>=1?'A级':'一致';
+ const cls=maxDiff>=2?'alert-s':maxDiff>=1?'alert-a':'alert-ok';
+ const northOddsText=oddsValid?'<tr><td>北单官方胜/平/负赔率</td><td>'+northOdds.map(v=>v.toFixed(2)).join(' / ')+'</td></tr>':'<tr><td>北单胜/平/负赔率</td><td>未提供（不参与换算）</td></tr>';
+ const quoteTime=document.getElementById('market365Time').value;
+ const timeText=quoteTime?new Date(quoteTime).toLocaleString():'未提供';
+ result.innerHTML='<div class="market-summary"><div class="market-chip"><b>最高盘级差</b><strong class="'+cls+'">'+maxDiff+'级</strong></div><div class="market-chip"><b>预警等级</b><strong class="'+cls+'">'+level+'</strong></div><div class="market-chip"><b>统一比较基准</b><strong>主队视角</strong></div></div><table class="market-table"><tr><td>竞彩折算盘口</td><td>'+lineText(lot)+'</td></tr><tr><td>北单官方让球（主队视角）</td><td>'+lineText(north)+'</td></tr><tr><td>365实盘盘口</td><td>'+lineText(live)+'</td></tr><tr><td>竞彩 vs 365</td><td>'+diffLottery+'级</td></tr><tr><td>北单 vs 365</td><td>'+diffNorth+'级</td></tr>'+northOddsText+'<tr><td>365盘口时间</td><td>'+esc(timeText)+'</td></tr></table><p class="'+cls+'"><b>'+level+'预警：</b>'+(maxDiff>=2?'三方盘口差异达到2级或以上，盘口指数明显背离。':maxDiff>=1?'三方盘口存在1级差异，需留意盘口差异。':'三方盘口当前一致。')+'</p><p class="fine-print">本结果只计算盘口级差；未接入或未填写的资金流、成交量及报价来源不会被推断。</p>';
+}
+document.getElementById('convertMarkets').addEventListener('click',renderMarketConversion);
+document.getElementById('resetMarkets').addEventListener('click',()=>{document.getElementById('lotteryLine').value='';document.getElementById('northHandicap').value='';document.getElementById('market365Line').value='';document.getElementById('northWin').value='';document.getElementById('northDraw').value='';document.getElementById('northLose').value='';document.getElementById('market365Time').value='';document.getElementById('marketResult').innerHTML='<div class="empty-state">已清空。录入真实盘口后再执行换算。</div>';});
 init();loadReadyMatches();
 </script></body></html>"""
 
