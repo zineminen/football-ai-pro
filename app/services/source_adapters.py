@@ -225,7 +225,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
         # Football-Data.co.uk historical CSVs are fetched at a low frequency only.
         # They are outcome-label/history inputs, never live odds or confirmed current fixtures.
         football_data_codes = {
-            "EPL": "E0", "EFL_CHAMPIONSHIP": "E1", "LALIGA": "SP",
+            "EPL": "E0", "EFL_CHAMPIONSHIP": "E1", "LALIGA": "SP1",
             "SERIE_A": "I1", "BUNDESLIGA": "D1", "LIGUE_1": "F1",
             "PRIMEIRA_LIGA": "P1",
         }
@@ -1229,7 +1229,11 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
     if fmt == "footballtxt":
         records = _footballtxt_records(payload, source_config.get("season_code"))
     elif fmt == "csv":
-        text = payload.decode("utf-8-sig")
+        try:
+            text = payload.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            # Football-Data CSVs may contain Windows-1252 team names.
+            text = payload.decode("cp1252")
         records = list(csv.DictReader(io.StringIO(text)))
     elif fmt == "json":
         obj = json.loads(payload.decode("utf-8-sig"))
