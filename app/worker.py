@@ -1,6 +1,114 @@
-"""Worker scaffold; a durable queue consumer is not configured."""
-def main():
-    print("Football AI Pro worker scaffold started; no queue consumer is configured.")
+"""Durable PostgreSQL-backed model-training worker, independent of the API process."""
+from __future__ import annotations
+
+import os
+import socket
+import time
+import logging
+from datetime import datetime, timezone, timedelta
+
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
+
+from app.database import Base, engine, SessionLocal
+from app.models import TrainingJob
+from app.models_history import HistoricalMatchRecord  # register all tables
+from app.models_trained import LeagueModelArtifact
+from app.services.league_model import train_league_model, get_league_model_status
+
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+log = logging.getLogger("fapro.worker")
+WORKER_ID = f"{socket.gethostname()}:{os.getpid()}"
+POLL_SECONDS = int(os.getenv("TRAINING_WORKER_POLL_SECONDS", "5"))
+
+
+def _claim_job() -> int | None:
+    with SessionLocal() as db:
+        if db.bind.dialect.name == "postgresql":
+            row = db.execute(text("""
+                UPDATE training_jobs
+                   SET status='running', attempts=attempts+1,
+                       started_at=:now, lease_owner=:owner, error=NULL
+                 WHERE id = (
+                    SELECT id FROM training_jobs
+                     WHERE status='queued'
+                     ORDER BY created_at, id
+                     FOR UPDATE SKIP LOCKED LIMIT 1
+                 )
+                RETURNING id
+            """), {"now": datetime.now(timezone.utc), "owner": WORKER_ID}).first()
+            db.commit()
+            return int(row[0]) if row else None
+        job = db.scalar(select(TrainingJob).where(TrainingJob.status == "queued").order_by(TrainingJob.created_at, TrainingJob.id).limit(1))
+        if not job:
+            return None
+        job.status, job.attempts, job.started_at, job.lease_owner = "running", job.attempts + 1, datetime.now(timezone.utc), WORKER_ID
+        db.commit()
+        return job.id
+
+
+def _execute(job_id: int) -> None:
+    with SessionLocal() as db:
+        job = db.get(TrainingJob, job_id)
+        if not job or job.status != "running" or job.lease_owner != WORKER_ID:
+            return
+        league = job.league_key
+        try:
+            result = train_league_model(db, league)
+            db.refresh(job)
+            job.result = result if isinstance(result, dict) else {"result": str(result)}
+            if result.get("status") == "trained":
+                job.status = "completed"
+                job.error = None
+            else:
+                job.status = "failed"
+                job.error = f"Training returned {result.get('status', 'unknown_status')}"
+            job.finished_at = datetime.now(timezone.utc)
+            db.commit()
+            log.info("training job=%s league=%s status=%s", job_id, league, job.status)
+        except Exception as exc:
+            db.rollback()
+            job = db.get(TrainingJob, job_id)
+            if job:
+                job.error = f"{type(exc).__name__}: {exc}"[:4000]
+                job.lease_owner = None
+                if job.attempts < job.max_attempts:
+                    job.status = "queued"
+                else:
+                    job.status = "failed"
+                    job.finished_at = datetime.now(timezone.utc)
+                db.commit()
+            log.exception("training job failed job=%s league=%s", job_id, league)
+
+
+def _recover_interrupted_jobs() -> None:
+    # A worker restart/deploy may terminate a running process. Re-queue its durable
+    # job rows; attempt limits prevent infinite retry loops.
+    with SessionLocal() as db:
+        rows = db.scalars(select(TrainingJob).where(TrainingJob.status == "running")).all()
+        for job in rows:
+            job.lease_owner = None
+            if job.attempts < job.max_attempts:
+                job.status = "queued"
+                job.error = "Worker restarted during execution; durable job re-queued."
+            else:
+                job.status = "failed"
+                job.error = "Worker restarted and maximum attempts were exhausted."
+                job.finished_at = datetime.now(timezone.utc)
+        db.commit()
+
+
+def main() -> None:
+    Base.metadata.create_all(bind=engine)
+    _recover_interrupted_jobs()
+    log.info("independent training worker started id=%s", WORKER_ID)
+    while True:
+        job_id = _claim_job()
+        if job_id is None:
+            time.sleep(POLL_SECONDS)
+            continue
+        _execute(job_id)
+
 
 if __name__ == "__main__":
     main()
