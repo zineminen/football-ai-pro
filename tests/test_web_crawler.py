@@ -910,14 +910,17 @@ def test_fixture_identity_sources_are_collected_before_large_optional_feeds():
     ]
 
 
-def test_open_matchday_fixture_feed_refreshes_frequently_for_kickoff_cross_checks():
+def test_open_matchday_sources_follow_documented_daily_refresh_cadence():
     from app.services.source_adapters import load_source_registry
 
     registry = load_source_registry()
     for league in ("EPL", "EFL_CHAMPIONSHIP"):
         fixture_source = next(item for item in registry[league] if item["name"] == "open-matchday")
         results_source = next(item for item in registry[league] if item["name"] == "open-matchday-results")
-        assert fixture_source["refresh_interval_minutes"] <= 5
+        odds_markets_source = next(item for item in registry[league] if item["name"] == "open-matchday-odds-markets")
+        assert fixture_source["refresh_interval_minutes"] == 1440
+        assert results_source["refresh_interval_minutes"] == 1440
+        assert odds_markets_source["refresh_interval_minutes"] == 1440
         assert fixture_source["timezone"] == "Etc/GMT-1"
         assert results_source["timezone"] == "Etc/GMT-1"
 
