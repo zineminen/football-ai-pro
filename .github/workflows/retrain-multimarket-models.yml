@@ -1,178 +1,104 @@
-name: retrain-multimarket-models
+name: independent-epl-efl-training
 on:
   push:
     branches:
       - feature/football-ai-pro-3.10
     paths:
+      - "app/main.py"
+      - "app/models.py"
+      - "app/worker.py"
       - "app/services/league_model.py"
       - "app/services/model_challenger.py"
       - "app/services/historical_dataset.py"
       - "app/services/historical_repository.py"
+      - "app/services/prediction_snapshot_builder.py"
+      - "app/services/web_crawler.py"
+      - ".github/workflows/retrain-multimarket-models.yml"
   workflow_dispatch:
 permissions:
   contents: read
-  actions: write
 concurrency:
-  group: football-ai-pro-multimarket-retraining
-  cancel-in-progress: true
+  group: football-ai-pro-epl-efl-training
+  cancel-in-progress: false
 jobs:
-  retrain:
+  train:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 100
     steps:
-      - name: Wait for latest Render API deployment
+      - name: Wait for durable-worker API deployment
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          expected_revision="fapro-3.10-multimarket-r16"
-          for attempt in {1..40}; do
+          expected_revision="fapro-3.10-durable-worker-r17"
+          for attempt in {1..60}; do
             code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("deployment_revision") == sys.argv[1] and d.get("deployment_commit") else 1)' "$expected_revision"; then
-              deployed_commit=$(python -c 'import json; print(json.load(open("readiness.json"))["deployment_commit"])')
-              comparison=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$deployed_commit" --jq .status)
-              if [ "$comparison" = "ahead" ] || [ "$comparison" = "identical" ]; then
-                echo "Verified deployed commit $deployed_commit includes workflow commit $GITHUB_SHA"
-                exit 0
-              fi
-              echo "Deployment commit $deployed_commit does not yet include $GITHUB_SHA"
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") and d.get("deployment_revision")==sys.argv[1] and d.get("deployment_commit") else 1)' "$expected_revision"; then
+              echo "Durable worker API revision is live."
+              exit 0
             fi
             sleep 15
           done
-          echo "Render API did not deploy this workflow commit or a descendant."
           cat readiness.json || true
+          echo "API revision did not become ready."
           exit 1
-      - name: Merge duplicate canonical match rows before model fitting
-        env:
-          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
-        run: |
-          curl --fail --show-error --silent \
-            -X POST \
-            -H "X-Collection-Token: $COLLECTION_TOKEN" \
-            https://football-ai-pro-api.onrender.com/v1/history/dedupe
-      - name: Retrain all league models without provider API calls
-        env:
-          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+      - name: Queue EPL and EFL as independent durable jobs
+        id: queue
         shell: bash
+        env:
+          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
         run: |
-          if [ -z "$COLLECTION_TOKEN" ]; then
-            echo "Missing GitHub Actions secret FAP_COLLECTION_TOKEN."
-            exit 1
-          fi
-          job_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          export JOB_STARTED_AT="$job_started_at"
-          echo "Require every league artifact to be freshly trained after: $JOB_STARTED_AT"
-          for league in EPL LALIGA SERIE_A BUNDESLIGA LIGUE_1 J_LEAGUE A_LEAGUE_MEN; do
-            echo "Checking model freshness for: $league"
-            status_code=$(curl -sS -o current-status.json -w "%{http_code}" --connect-timeout 10 --max-time 30 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-            if [ "$status_code" = "200" ] && python -c 'import json,sys,os,datetime; d=json.load(open("current-status.json")); m=(d.get("models") or {}).get(sys.argv[1],{}); t=m.get("trained_at"); fresh=bool(t and datetime.datetime.fromisoformat(t.replace("Z","+00:00")) >= datetime.datetime.fromisoformat(os.environ["JOB_STARTED_AT"].replace("Z","+00:00"))); sys.exit(0 if m.get("model_ready") is True and (m.get("metrics") or {}).get("training_epochs") == 350 and fresh else 1)' "$league"; then
-              echo "Skipping $league: already freshly trained after this workflow started."
-              continue
-            fi
-
-            trained=0
-            for attempt in {1..8}; do
-              code=$(curl -sS -o "league-$league.json" -w "%{http_code}" \
-                --connect-timeout 15 --max-time 600 \
-                -X POST \
-                -H "X-Collection-Token: $COLLECTION_TOKEN" \
-                "https://football-ai-pro-api.onrender.com/v1/models/retrain/$league" || true)
-              echo "League $league attempt $attempt HTTP status: $code"
-              if [ "$code" = "200" ] && python -c 'import json,sys,os,datetime; d=json.load(open(sys.argv[1])); m=d.get("model",{}); t=m.get("trained_at"); fresh=bool(t and datetime.datetime.fromisoformat(t.replace("Z","+00:00")) >= datetime.datetime.fromisoformat(os.environ["JOB_STARTED_AT"].replace("Z","+00:00"))); sys.exit(0 if d.get("status") == "trained" and m.get("model_ready") is True and (m.get("metrics") or {}).get("training_epochs") == 350 and fresh else 1)' "league-$league.json"; then
-                trained=1
-                break
-              fi
-              if [ "$code" = "409" ] || [ "$code" = "502" ] || [ "$code" = "503" ] || [ "$code" = "504" ] || [ "$code" = "000" ]; then
-                status_code=$(curl -sS -o current-status.json -w "%{http_code}" --connect-timeout 10 --max-time 30 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-                if [ "$status_code" = "200" ] && python -c 'import json,sys,os,datetime; d=json.load(open("current-status.json")); m=(d.get("models") or {}).get(sys.argv[1],{}); t=m.get("trained_at"); fresh=bool(t and datetime.datetime.fromisoformat(t.replace("Z","+00:00")) >= datetime.datetime.fromisoformat(os.environ["JOB_STARTED_AT"].replace("Z","+00:00"))); sys.exit(0 if m.get("model_ready") is True and (m.get("metrics") or {}).get("training_epochs") == 350 and fresh else 1)' "$league"; then
-                  echo "$league was committed with a fresh timestamp despite a transient HTTP response."
-                  trained=1
-                  break
-                fi
-                sleep 30
-                continue
-              fi
-              cat "league-$league.json" || true
-              echo "League $league training did not complete successfully."
-              exit 1
-            done
-            if [ "$trained" != "1" ]; then
-              echo "League $league did not finish after retries."
-              exit 1
-            fi
-          done
-
-          code=$(curl -sS -o status.json -w "%{http_code}" --connect-timeout 10 --max-time 30 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-          echo "Final model status HTTP: $code"
-          if [ "$code" != "200" ]; then cat status.json || true; exit 1; fi
-          if python - <<'PY'
-          import json, sys, os, datetime
-          try:
-              data = json.load(open("status.json"))
-              models = data.get("models") or {}
-              started = datetime.datetime.fromisoformat(__import__("os").environ["JOB_STARTED_AT"].replace("Z", "+00:00"))
-              expected = {
-                  "EPL", "LALIGA", "SERIE_A",
-                  "BUNDESLIGA", "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN",
-              }
-              all_current = all(
-                  isinstance(models.get(key), dict)
-                  and models[key].get("model_ready") is True
-                  and (models[key].get("metrics") or {}).get("training_epochs") == 350
-                  and models[key].get("trained_at") is not None
-                  and datetime.datetime.fromisoformat(models[key]["trained_at"].replace("Z", "+00:00")) >= started
-                  for key in expected
-              )
-              quality_ready = sum(
-                  1 for key in expected
-                  if (models.get(key) or {}).get("quality_status") == "validated_better_than_prevalence_baseline"
-              )
-              market_quality_ready = sum(
-                  1 for key in expected
-                  if all(
-                      isinstance((models.get(key) or {}).get("metrics", {}).get(field), dict)
-                      and models[key]["metrics"][field].get("prevalence_baseline_brier_score") is not None
-                      and models[key]["metrics"][field].get("quality_status") == "validated_better_than_prevalence_baseline"
-                      for field in (
-                          "goal_margin_validation", "home_goal_validation",
-                          "away_goal_validation", "total_goal_validation",
-                      )
-                  )
-              )
-              passed = data.get("status") in {"completed", "partial"} and all_current
-              print(
-                  "fresh_enabled_leagues=", sum(1 for key in expected if (models.get(key) or {}).get("model_ready") is True),
-                  "quality_ready_leagues=", quality_ready,
-                  "market_quality_ready_leagues=", market_quality_ready,
-              )
-              sys.exit(0 if passed else 1)
-          except Exception as exc:
-              print(f"Invalid retraining report: {exc}")
-              sys.exit(1)
+          test -n "$COLLECTION_TOKEN" || { echo "FAP_COLLECTION_TOKEN secret is missing."; exit 1; }
+          code=$(curl -sS -o queue.json -w "%{http_code}" --connect-timeout 10 --max-time 30 \
+            -X POST -H "X-Collection-Token: $COLLECTION_TOKEN" \
+            https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+          echo "Queue HTTP status: $code"
+          cat queue.json
+          test "$code" = "202" || exit 1
+          python - <<'PY'
+          import json, os
+          d=json.load(open("queue.json"))
+          jobs={x["league_key"]:x["job_id"] for x in d.get("jobs",[])}
+          assert "EPL" in jobs and "EFL_CHAMPIONSHIP" in jobs, jobs
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+              f.write(f"epl_job={jobs['EPL']}\n")
+              f.write(f"efl_job={jobs['EFL_CHAMPIONSHIP']}\n")
           PY
-          then
-            echo "Fresh model artifacts verified; refreshing fixtures for leagues that pass the live quality gate."
-          else
-            echo "Training artifacts are stale, training failed, or no league passed quality checks."
-            exit 1
-          fi
-      - name: Refresh upcoming predictions after successful retraining
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Wait for each league independently and verify its committed artifact
         shell: bash
+        env:
+          EPL_JOB: ${{ steps.queue.outputs.epl_job }}
+          EFL_JOB: ${{ steps.queue.outputs.efl_job }}
         run: |
-          code=$(curl -sS -o dispatch.json -w "%{http_code}" \
-            --connect-timeout 10 --max-time 30 \
-            -X POST \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            https://api.github.com/repos/zineminen/football-ai-pro/actions/workflows/upcoming-fixture-refresh.yml/dispatches \
-            -d '{"ref":"feature/football-ai-pro-3.10"}')
-          echo "Upcoming prediction refresh dispatch HTTP status: $code"
-          if [ "$code" != "204" ]; then
-            cat dispatch.json || true
-            echo "Failed to queue upcoming prediction refresh after model retraining."
-            exit 1
-          fi
-          echo "Queued upcoming-fixture-refresh.yml; the API will enforce each league and market quality gate."
+          failures=0
+          for league in EPL EFL_CHAMPIONSHIP; do
+            if [ "$league" = "EPL" ]; then job="$EPL_JOB"; else job="$EFL_JOB"; fi
+            echo "Waiting for $league job $job"
+            finished=0
+            for attempt in {1..240}; do
+              code=$(curl -sS -o "job-$league.json" -w "%{http_code}" --connect-timeout 10 --max-time 20 \
+                "https://football-ai-pro-api.onrender.com/v1/models/training-jobs/$job" || true)
+              if [ "$code" = "200" ]; then
+                state=$(python -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status","unknown"))' "job-$league.json")
+                echo "$league status=$state"
+                if [ "$state" = "completed" ]; then finished=1; break; fi
+                if [ "$state" = "failed" ]; then cat "job-$league.json"; break; fi
+              fi
+              sleep 15
+            done
+            if [ "$finished" = "1" ]; then
+              code=$(curl -sS -o "models-$league.json" -w "%{http_code}" --connect-timeout 10 --max-time 20 \
+                "https://football-ai-pro-api.onrender.com/v1/models/status/$league" || true)
+              if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open(sys.argv[1])); m=d.get("metrics") or {}; sys.exit(0 if d.get("model_ready") is True and d.get("trained_at") and d.get("quality_status")=="validated_better_than_prevalence_baseline" else 1)' "models-$league.json"; then
+                echo "$league model artifact and walk-forward quality gate verified."
+              else
+                echo "$league training job completed but model artifact/quality verification failed."
+                cat "models-$league.json" || true
+                failures=1
+              fi
+            else
+              echo "$league did not complete within the polling window."
+              cat "job-$league.json" || true
+              failures=1
+            fi
+            # Never exit inside this loop: the other league must still be checked.
+          done
+          exit "$failures"
