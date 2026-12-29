@@ -28,7 +28,7 @@ from app.services.model_challenger import (
 
 MIN_TRAINING_MATCHES = 100
 MIN_TEAMS = 8
-MODEL_VERSION = "fapro-softmax-1.3-kickoff-grouped"
+MODEL_VERSION = "fapro-softmax-1.4-draw-recall-gated"
 FEATURE_COUNT = 4
 CLASS_NAMES = ["home_win", "draw", "away_win"]
 MARGIN_CLASS_NAMES = ["away_3plus", "away_2", "away_1", "level", "home_1", "home_2", "home_3plus"]
@@ -904,13 +904,12 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
 
 
 def _draw_validation_gate(metrics: dict[str, Any], challenger_enabled: bool) -> dict[str, Any]:
-    """Require meaningful, above-prevalence draw performance before formal forecasts."""
+    """Require high draw recall, useful precision, F1 and calibrated probabilities."""
     expanded = (metrics or {}).get("expanded_feature_challenger") or {}
     diagnostics = expanded.get("class_diagnostics") or {}
     selected_name = "challenger" if challenger_enabled else "champion"
     selected = diagnostics.get(selected_name) or {}
     if not challenger_enabled:
-        # Champion diagnostics are stored on the primary walk-forward report.
         walk = ((metrics or {}).get("walk_forward_validation") or {}).get("class_diagnostics") or {}
         actual = walk.get("validation_class_counts") or {}
         predicted = walk.get("predicted_class_counts") or {}
@@ -935,11 +934,20 @@ def _draw_validation_gate(metrics: dict[str, Any], challenger_enabled: bool) -> 
     precision_value = selected.get("draw_precision", (selected.get("class_precision") or {}).get("draw"))
     draw_recall = float(recall_value or 0.0)
     draw_precision = float(precision_value) if precision_value is not None else None
+    draw_f1_value = selected.get("draw_f1")
+    draw_f1 = float(draw_f1_value) if draw_f1_value is not None else (
+        2 * draw_precision * draw_recall / (draw_precision + draw_recall)
+        if draw_precision is not None and draw_precision + draw_recall > 0 else 0.0
+    )
+    draw_ece_value = selected.get("draw_ece")
+    draw_ece = float(draw_ece_value) if draw_ece_value is not None else None
     passed = (
         draw_policy.get("status") == "nested_threshold_candidate"
         and draw_policy.get("production_threshold") is not None
         and draw_top_picks >= 10
-        and draw_recall >= 0.05
+        and draw_recall >= 0.75
+        and draw_f1 >= 0.85
+        and draw_ece is not None and draw_ece < 0.03
         and draw_precision is not None
         and draw_precision > draw_prevalence
     )
@@ -949,17 +957,23 @@ def _draw_validation_gate(metrics: dict[str, Any], challenger_enabled: bool) -> 
         "draw_top_picks": draw_top_picks,
         "draw_recall": draw_recall,
         "draw_precision": draw_precision,
+        "draw_f1": draw_f1,
+        "draw_ece": draw_ece,
         "draw_prevalence": draw_prevalence,
-        "minimum_draw_top_picks": 10,
-        "minimum_draw_recall": 0.05,
+        "targets": {
+            "minimum_draw_top_picks": 10,
+            "draw_recall": 0.75,
+            "draw_f1": 0.85,
+            "draw_ece_max_exclusive": 0.03,
+            "draw_precision_above_prevalence": True,
+        },
         "decision_threshold": draw_policy.get("production_threshold"),
         "nested_threshold_status": draw_policy.get("status", "missing"),
         "reason": None if passed else (
-            "平局类别尚未达到最低滚动回测门槛：需要至少10次平局首选、"
-            "平局召回率不低于5%，且平局精确率高于样本中的平局基准占比。"
+            "平局专项验证未同时达到目标：召回率≥75%、F1≥0.85、ECE<0.03、"
+            "至少10次平局首选且平局精确率高于样本平局基准占比。当前模型仅保留研究状态。"
         ),
     }
-
 
 def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
     key = league_key.upper()
