@@ -515,7 +515,9 @@ def test_open_matchday_market_csv_groups_bookmaker_market_and_handicap_line():
     quotes = rows[0]["_odds_quotes"]
     assert len(quotes) == 4
     assert {quote["market_type"] for quote in quotes} == {"asian_handicap", "over_under"}
-    assert len(rows[0]["_market_quotes"]) == 4
+    assert "_market_quotes" not in rows[0]
+    assert {quote["raw"]["market"] for quote in quotes} == {"asian_handicap", "over_under"}
+    assert {quote["raw"]["price_role"] for quote in quotes} == {"opening", "current"}
     for market in ("asian_handicap", "over_under"):
         market_quotes = [quote for quote in quotes if quote["market_type"] == market]
         assert len(market_quotes) == 2
