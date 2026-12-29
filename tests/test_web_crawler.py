@@ -823,7 +823,8 @@ def test_fixture_promotion_requires_two_agreeing_kickoff_sources_and_rejects_con
     assert evidence is not None
     assert evidence["identity_sources"] == {"open-matchday", "openfootball", "ESPN"}
     assert evidence["kickoff_sources"] == {"open-matchday", "ESPN"}
-    assert evidence["kickoff_verification"] == "multi_source"
+    assert evidence["kickoff_verification"] == "multi_source_within_5m_tolerance"
+    assert len(evidence["kickoff_source_times"]) == 2
 
     duplicate_only = dict(payload)
     duplicate_only["_source_observations"] = [
@@ -848,6 +849,42 @@ def test_fixture_promotion_requires_two_agreeing_kickoff_sources_and_rejects_con
     ]
     assert _fixture_identity_evidence(
         "EPL", conflicting, "open-matchday", "EPL:2026-12-29:wrexham:blackburnrovers"
+    ) is None
+
+    within_tolerance = dict(confirmed)
+    within_tolerance["_source_observations"] = [
+        base_observations[0],
+        {
+            "source": "ESPN",
+            "field_values": {
+                "home_team": "Wrexham", "away_team": "Blackburn Rovers",
+                "match_date": "2026-12-29", "kickoff_utc": "2026-12-29T19:04:00+00:00",
+                "match_status": "scheduled", "is_adult_competition": True,
+            },
+        },
+        base_observations[1],
+    ]
+    tolerance_evidence = _fixture_identity_evidence(
+        "EPL", within_tolerance, "open-matchday", "EPL:2026-12-29:wrexham:blackburnrovers"
+    )
+    assert tolerance_evidence is not None
+    assert tolerance_evidence["kickoff_sources"] == {"open-matchday", "ESPN"}
+
+    outside_tolerance = dict(confirmed)
+    outside_tolerance["_source_observations"] = [
+        base_observations[0],
+        {
+            "source": "ESPN",
+            "field_values": {
+                "home_team": "Wrexham", "away_team": "Blackburn Rovers",
+                "match_date": "2026-12-29", "kickoff_utc": "2026-12-29T19:06:00+00:00",
+                "match_status": "scheduled", "is_adult_competition": True,
+            },
+        },
+        base_observations[1],
+    ]
+    assert _fixture_identity_evidence(
+        "EPL", outside_tolerance, "open-matchday", "EPL:2026-12-29:wrexham:blackburnrovers"
     ) is None
 
 
