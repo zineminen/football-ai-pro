@@ -1923,6 +1923,10 @@ async def _collect_registered_sources_unlocked(
                                                 fmt, source.get("field_map", {}),
                                                 source_config=source, league_key=key)
                 result["rows_seen"] = len(rows)
+                logger.info(
+                    "crawler source parsed league=%s source=%s rows=%s",
+                    key, name, len(rows),
+                )
                 total_seen += len(rows)
                 inserted = 0
                 odds_stored = 0
@@ -2157,6 +2161,12 @@ async def _collect_registered_sources_unlocked(
             for (raw_payload,) in compact_rows
         ]
         compact_rows.close()
+        del compact_rows
+    gc.collect()
+    logger.info(
+        "crawler derivation start league=%s records=%s history_rows=%s",
+        key, len(record_ids), len(league_payloads),
+    )
 
     # Update in small ORM batches so the identity map never retains the whole
     # league's large JSON records. Feature inputs remain strictly pre-kickoff.
@@ -2193,12 +2203,24 @@ async def _collect_registered_sources_unlocked(
             db.commit()
         # Release decoded JSON and derived player arrays before the next small batch.
         gc.collect()
+    logger.info(
+        "crawler derivation complete league=%s updated=%s",
+        key, derived_records_updated,
+    )
 
     if promotion_summary is None:
         promotion_summary = promote_verified_upcoming_fixtures(key)
     try:
+        logger.info("crawler training promotion start league=%s", key)
         from app.services.crawler_training_bridge import promote_completed_crawler_history
         history_training_summary = promote_completed_crawler_history(key)
+        logger.info(
+            "crawler training promotion complete league=%s promoted=%s skipped_quality=%s skipped_identity=%s",
+            key,
+            history_training_summary.get("history_promoted", 0),
+            history_training_summary.get("history_skipped_quality", 0),
+            history_training_summary.get("history_skipped_identity", 0),
+        )
     except Exception as exc:
         logger.exception("crawler-to-training promotion failed for league=%s", key)
         history_training_summary = {
