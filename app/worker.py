@@ -1,10 +1,11 @@
-"""Durable PostgreSQL-backed model-training worker, independent of the API process."""
+"""Durable PostgreSQL-backed training worker hosted inside the existing API process."""
 from __future__ import annotations
 
 import os
 import socket
 import time
 import logging
+import threading
 from datetime import datetime, timezone, timedelta
 
 from sqlalchemy import select, text
@@ -147,14 +148,29 @@ def _enqueue_stale_target_models() -> None:
         db.commit()
 
 
+
+def _heartbeat_loop() -> None:
+    """Keep the worker lease alive while a long model fit is running."""
+    while True:
+        try:
+            _touch_heartbeat()
+        except Exception:
+            log.exception("training worker heartbeat update failed")
+        time.sleep(5)
+
+
 def main() -> None:
     Base.metadata.create_all(bind=engine)
     _recover_interrupted_jobs()
     _enqueue_stale_target_models()
     log.info("in-process training worker started id=%s", WORKER_ID)
+    threading.Thread(
+        target=_heartbeat_loop,
+        name="fapro-worker-heartbeat",
+        daemon=True,
+    ).start()
     last_recovery = time.monotonic()
     while True:
-        _touch_heartbeat()
         if time.monotonic() - last_recovery >= 60:
             _recover_interrupted_jobs()
             last_recovery = time.monotonic()
