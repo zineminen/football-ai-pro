@@ -152,19 +152,18 @@ def _training_data_quality(record: Any) -> tuple[bool, int]:
         and lineup_time is not None and lineup_time.tzinfo is not None
         and kickoff is not None and lineup_time < kickoff
     )
-    # xG is part of the technical family when it comes from the same pre-match
-    # trend snapshot; count it as a separate family only with the post-match
-    # lagged stats package. Odds and player data are independent families.
-    secondary = any((
-        player_form_complete, player_stats_complete, odds_complete,
-        lineup_complete, xg_complete and postmatch_technical_complete,
-    ))
+    # Strict training admission: all three required evidence families must
+    # be present for the same historical match. Player information must be
+    # genuinely pre-match (player form plus a confirmed starting XI); post-match
+    # player statistics alone cannot be used as a pre-match predictor.
+    player_information_complete = player_form_complete and lineup_complete
     score = sum((
-        technical_complete, prematch_technical_complete,
-        player_form_complete, player_stats_complete, xg_complete,
-        odds_complete, lineup_complete,
+        technical_complete, player_information_complete, odds_complete,
+        player_stats_complete, xg_complete,
     ))
-    return bool(technical_complete and secondary), score
+    return bool(
+        technical_complete and player_information_complete and odds_complete
+    ), score
 
 
 def _coerce_nonnegative_int(value: Any) -> int | None:
@@ -952,18 +951,12 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         event_key = record.provider_match_id or f"row:{record.id}"
         seen_event_keys.add(event_key)
         current_quality = _training_data_quality(record)
-        if current_quality[0]:
-            enhanced_feature_event_keys.add(event_key)
-        else:
-            # Keep result/half-time labels and identifiers, but release bulky
-            # optional JSON for rows that cannot contribute enhanced features.
-            # Their draw-rate history is reconstructed from verified scores.
-            record.raw_record = {}
+        if not current_quality[0]:
+            # Missing any required evidence family: exclude this match from all
+            # training, calibration, and validation datasets.
+            continue
+        enhanced_feature_event_keys.add(event_key)
 
-        # Result-verified matches must remain in the champion's chronological
-        # history even when optional technical/player/odds snapshots are absent.
-        # Those richer snapshots qualify a row for challenger feature coverage;
-        # they are not prerequisites for learning the draw label or prior draw rates.
         previous = deduplicated.get(event_key)
         if previous is None:
             deduplicated[event_key] = record
@@ -1034,7 +1027,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             "verified_match_count": len(rows),
             "training_quality_eligible_count": enhanced_feature_eligible_count,
             "excluded_incomplete_match_count": excluded_incomplete_count,
-            "training_data_quality_gate": "verified_result_labels_for_champion; rich_pre_match_features_for_challenger",
+            "training_data_quality_gate": "complete_technical_statistics_and_pre_match_player_information_and_pre_match_odds_required",
             "team_count": len(teams),
             "minimum_match_count": MIN_TRAINING_MATCHES,
             "minimum_team_count": MIN_TEAMS,
@@ -1058,11 +1051,14 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         }
     train_rows, validation_rows = rows[:split], rows[split:]
     draw_data_audit = _draw_data_quality_audit(records, valid_records, challenger_rows)
-    draw_data_audit["enhanced_feature_eligible_matches"] = enhanced_feature_eligible_count
-    draw_data_audit["enhanced_feature_coverage"] = (
+    draw_data_audit["strict_training_eligible_matches"] = enhanced_feature_eligible_count
+    draw_data_audit["strict_training_eligible_coverage"] = (
         enhanced_feature_eligible_count / len(valid_records) if valid_records else 0.0
     )
     draw_data_audit["result_verified_matches_retained"] = len(valid_records)
+    draw_data_audit["training_admission_policy"] = (
+        "technical_statistics AND pre_match_player_form AND confirmed_starting_xi AND pre_match_1x2_odds"
+    )
     draw_feature_diagnostics = _feature_separation_diagnostics(challenger_rows[:split])
     # Release source/audit records before the repeated nested walk-forward fits.
     del records, valid_records
