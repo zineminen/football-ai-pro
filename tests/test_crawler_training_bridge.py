@@ -58,3 +58,39 @@ def test_unmatched_team_identity_is_rejected():
     assert _has_material_identity_conflict(
         conflicts, observations, "EFL_CHAMPIONSHIP", False
     ) is True
+
+
+def test_derived_pre_match_snapshot_reads_root_dates_and_stamps_snapshot():
+    from datetime import datetime, timezone
+    from app.services.crawler_training_bridge import _validated_pre_match_derived
+
+    payload = {
+        "derived_as_of_match_date": "2026-12-20",
+        "derived_max_input_match_date": "2026-12-18",
+        "derived_team_technical_trends": {
+            "xg": {"home": 1.42, "away": 0.91},
+            "shots": {"home": 14.0, "away": 10.0},
+        },
+    }
+    result = _validated_pre_match_derived(
+        payload, "derived_team_technical_trends", "07_team_technical_trends",
+        datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc),
+    )
+    assert result["xg"]["home"] == 1.42
+    assert result["_derived_max_input_match_date"] == "2026-12-18"
+    assert result["_derived_as_of_match_date"] == "2026-12-20"
+
+
+def test_derived_pre_match_snapshot_rejects_same_day_or_future_inputs():
+    from datetime import datetime, timezone
+    from app.services.crawler_training_bridge import _validated_pre_match_derived
+
+    payload = {
+        "derived_as_of_match_date": "2026-12-21",
+        "derived_max_input_match_date": "2026-12-21",
+        "derived_team_technical_trends": {"xg": {"home": 1.42, "away": 0.91}},
+    }
+    assert _validated_pre_match_derived(
+        payload, "derived_team_technical_trends", "07_team_technical_trends",
+        datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc),
+    ) == {}
