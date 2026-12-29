@@ -217,8 +217,97 @@ FIXTURE_IDENTITY_SOURCE_ALLOWLIST = {
 }
 
 
+def _parse_aware_utc(value: Any) -> datetime | None:
+    """Parse an explicitly timezone-aware source timestamp and normalize it to UTC."""
+    if value in (None, ""):
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def _fixture_identity_evidence(
+    league_key: str, payload: dict[str, Any], record_source_name: str,
+    canonical: str,
+) -> dict[str, Any] | None:
+    """Require two independent sources for fixture identity, not duplicate feeds.
+
+    At least one identity source must supply a timezone-aware kickoff. A second
+    source may corroborate the teams and local match date without a time; its
+    undocumented local-time string is never interpreted as UTC.
+    """
+    parts = canonical.split(":", 2)
+    target_date = _date_key(payload.get("match_date") or (parts[1] if len(parts) > 1 else None))
+    home = _identity_team(payload.get("home_team"))
+    away = _identity_team(payload.get("away_team"))
+    if not target_date or not home or not away:
+        return None
+
+    identity_sources: set[str] = set()
+    kickoff_candidates: dict[datetime, set[str]] = {}
+    observations = payload.get("_source_observations") or []
+    for observation in observations:
+        if not isinstance(observation, dict):
+            continue
+        source = observation.get("source")
+        if source not in FIXTURE_IDENTITY_SOURCE_ALLOWLIST:
+            continue
+        values = observation.get("field_values") or {}
+        # Older quarantine rows did not persist field_values. Their primary
+        # source can be reconstructed from the row only for that source.
+        if not values and source == record_source_name:
+            values = {
+                field: payload.get(field) for field in (
+                    "home_team", "away_team", "match_date", "kickoff_utc",
+                    "match_status", "is_adult_competition", "historical_only",
+                ) if payload.get(field) not in (None, "", [], {})
+            }
+        if values.get("is_adult_competition") is not True or values.get("historical_only") is True:
+            continue
+        if (_identity_team(values.get("home_team")) != home
+                or _identity_team(values.get("away_team")) != away):
+            continue
+        if str(values.get("match_status") or "").lower() not in {"scheduled", "not_started"}:
+            continue
+        parsed_kickoff = _parse_aware_utc(values.get("kickoff_utc"))
+        observed_date = _date_key(values.get("match_date"))
+        if not observed_date and parsed_kickoff:
+            observed_date = _league_local_match_date(league_key, parsed_kickoff)
+        if observed_date != target_date:
+            continue
+        identity_sources.add(str(source))
+        if parsed_kickoff:
+            kickoff_candidates.setdefault(parsed_kickoff, set()).add(str(source))
+
+    # Explicit time disagreements are retained as conflicts and block promotion.
+    for conflict in payload.get("_field_conflicts") or []:
+        if not isinstance(conflict, dict) or conflict.get("field") != "kickoff_utc":
+            continue
+        source = conflict.get("incoming_source")
+        if source not in identity_sources:
+            continue
+        parsed_kickoff = _parse_aware_utc(conflict.get("incoming_value"))
+        if parsed_kickoff:
+            kickoff_candidates.setdefault(parsed_kickoff, set()).add(str(source))
+
+    if len(identity_sources) < 2 or len(kickoff_candidates) != 1:
+        return None
+    kickoff, kickoff_sources = next(iter(kickoff_candidates.items()))
+    return {
+        "match_date": target_date,
+        "identity_sources": identity_sources,
+        "kickoff_sources": kickoff_sources,
+        "kickoff": kickoff,
+        "kickoff_verification": "multi_source" if len(kickoff_sources) >= 2 else "single_source_with_independent_date_corroboration",
+    }
+
+
 def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
-    """Promote only upcoming adult fixtures whose kickoff is corroborated by two independent public sources."""
+    """Promote upcoming adult fixtures after independent identity/date checks and a verified UTC kickoff."""
     key = league_key.upper()
     if key not in CRAWLER_LEAGUES:
         return {"fixtures_promoted": 0, "fixtures_skipped_unverified": 0}
@@ -249,66 +338,15 @@ def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
             if not canonical or canonical != record.canonical_match_key:
                 skipped += 1
                 continue
-            candidates: dict[str, set[str]] = {}
-            observations = payload.get("_source_observations") or []
-            for observation in observations:
-                if not isinstance(observation, dict) or observation.get("source") not in FIXTURE_IDENTITY_SOURCE_ALLOWLIST:
-                    continue
-                values = observation.get("field_values") or {}
-                if values.get("is_adult_competition") is not True or values.get("historical_only") is True:
-                    continue
-                if _identity_team(values.get("home_team")) != _identity_team(home) or _identity_team(values.get("away_team")) != _identity_team(away):
-                    continue
-                if str(values.get("match_status") or "").lower() not in {"scheduled", "not_started"}:
-                    continue
-                raw_kickoff = values.get("kickoff_utc")
-                if not raw_kickoff:
-                    continue
-                try:
-                    parsed = datetime.fromisoformat(str(raw_kickoff).replace("Z", "+00:00"))
-                    if parsed.tzinfo is None:
-                        continue
-                    normalized = parsed.astimezone(timezone.utc).isoformat()
-                except (TypeError, ValueError):
-                    continue
-                candidates.setdefault(normalized, set()).add(str(observation["source"]))
-            # Backfill older staged rows whose source observations predate field_values.
-            base_kickoff = payload.get("kickoff_utc")
-            if base_kickoff and record.source_name in FIXTURE_IDENTITY_SOURCE_ALLOWLIST:
-                try:
-                    parsed = datetime.fromisoformat(str(base_kickoff).replace("Z", "+00:00"))
-                    if parsed.tzinfo is not None:
-                        candidates.setdefault(parsed.astimezone(timezone.utc).isoformat(), set()).add(record.source_name)
-                except (TypeError, ValueError):
-                    pass
-            for conflict in payload.get("_field_conflicts") or []:
-                if not isinstance(conflict, dict) or conflict.get("field") != "kickoff_utc":
-                    continue
-                source = conflict.get("incoming_source")
-                if source not in FIXTURE_IDENTITY_SOURCE_ALLOWLIST:
-                    continue
-                try:
-                    parsed = datetime.fromisoformat(str(conflict.get("incoming_value")).replace("Z", "+00:00"))
-                    if parsed.tzinfo is None:
-                        continue
-                    normalized = parsed.astimezone(timezone.utc).isoformat()
-                except (TypeError, ValueError):
-                    continue
-                candidates.setdefault(normalized, set()).add(str(source))
-            qualified = [(stamp, sources) for stamp, sources in candidates.items() if len(sources) >= 2]
-            if not qualified:
+            evidence = _fixture_identity_evidence(key, payload, record.source_name, canonical)
+            if evidence is None:
                 skipped += 1
                 continue
-            # If two independent source groups disagree, do not choose one automatically.
-            qualified.sort(key=lambda item: len(item[1]), reverse=True)
-            if len(qualified) > 1 and len(qualified[0][1]) == len(qualified[1][1]):
-                skipped += 1
-                continue
-            kickoff = datetime.fromisoformat(qualified[0][0])
+            kickoff = evidence["kickoff"]
             if kickoff <= now:
                 continue
-            match_date = _date_key(payload.get("match_date") or canonical.split(":", 2)[1])
-            if not match_date or _league_local_match_date(key, kickoff) != match_date:
+            match_date = evidence["match_date"]
+            if _league_local_match_date(key, kickoff) != match_date:
                 skipped += 1
                 continue
             provider_id = "crawler:" + canonical
@@ -342,7 +380,9 @@ def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
                     source_status="cross_checked",
                     payload={
                         "canonical_match_key": canonical,
-                        "corroborating_sources": sorted(qualified[0][1]),
+                        "corroborating_sources": sorted(evidence["identity_sources"]),
+                        "kickoff_sources": sorted(evidence["kickoff_sources"]),
+                        "kickoff_verification": evidence["kickoff_verification"],
                         "source_observations": observations,
                         "source_field_conflicts": payload.get("_field_conflicts") or [],
                         "competition": payload.get("competition"),
@@ -350,11 +390,12 @@ def promote_verified_upcoming_fixtures(league_key: str) -> dict[str, int]:
                         "kickoff_utc": kickoff.isoformat(),
                         "captured_at": now.isoformat(),
                     },
-                    notes="Adult first-team fixture promoted after two independent public sources agreed on team identity, date and kickoff.",
+                    notes="Adult first-team fixture identity and local date corroborated by two independent sources; kickoff retained only from timezone-aware source observations.",
                 ))
             promoted += 1
         db.commit()
     return {"fixtures_promoted": promoted, "fixtures_skipped_unverified": skipped}
+
 
 
 def _record_source_state(league_key: str, source_name: str, *, status: str,
@@ -468,7 +509,8 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
             field: incoming.get(field) for field in (
                 "home_team", "away_team", "match_date", "kickoff_utc",
                 "match_status", "competition", "competition_category",
-                "is_adult_competition", "historical_only",
+                "is_adult_competition", "historical_only", "identity_only_date",
+                "source_time_raw", "source_timezone_status",
             ) if incoming.get(field) not in (None, "", [], {})
         },
         "provider": incoming.get("_source_provider"), "domain": incoming.get("_source_domain"),
@@ -549,7 +591,7 @@ def validate_record(league_key: str, row: dict[str, Any], source_url: str, sourc
     for field in ("source_record_id", "home_team", "away_team"):
         if not row.get(field):
             reasons.append(f"missing_{field}")
-    if row.get("historical_only") is True:
+    if row.get("historical_only") is True or row.get("identity_only_date") is True:
         if not row.get("match_date"):
             reasons.append("missing_match_date")
     elif not row.get("kickoff_utc"):
@@ -1618,6 +1660,14 @@ async def collect_registered_sources(
                             "observed_at": datetime.now(timezone.utc).isoformat(),
                             "data_categories": observed_categories,
                             "provided_fields": source.get("provided_fields") or {},
+                            "field_values": {
+                                field: row.get(field) for field in (
+                                    "home_team", "away_team", "match_date", "kickoff_utc",
+                                    "match_status", "competition", "competition_category",
+                                    "is_adult_competition", "historical_only", "identity_only_date",
+                                    "source_time_raw", "source_timezone_status",
+                                ) if row.get(field) not in (None, "", [], {})
+                            },
                             "provider": str(source.get("provider") or name),
                             "domain": urlparse(record_source_url).netloc,
                         }]
