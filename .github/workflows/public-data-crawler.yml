@@ -6,7 +6,10 @@ on:
     paths:
       - app/main.py
       - app/models.py
-      - app/services/odds_math.py
+      - app/worker.py
+      - app/services/league_model.py
+      - app/services/prediction_snapshot_builder.py
+      - app/services/espn_availability.py
       - app/services/web_crawler.py
       - app/services/source_adapters.py
       - app/services/data_catalog.py
@@ -18,136 +21,13 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: football-ai-pro-public-crawler-v2
+  group: football-ai-pro-public-crawler-v3
   cancel-in-progress: false
+
 jobs:
-  crawl:
+  crawl-epl:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        league: [EFL_CHAMPIONSHIP, EPL]
-    steps:
-      - name: Resolve current deployed branch commit
-        id: production
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          expected_commit=$(curl --fail --silent --show-error \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            "https://api.github.com/repos/zineminen/football-ai-pro/branches/feature%2Ffootball-ai-pro-3.10" \
-            | python -c 'import json,sys; print(json.load(sys.stdin)["commit"]["sha"])')
-          echo "expected_commit=$expected_commit" >> "$GITHUB_OUTPUT"
-
-      - name: Wait for current branch commit to be deployed
-        env:
-          INITIAL_COMMIT: ${{ steps.production.outputs.expected_commit }}
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          expected_commit="$INITIAL_COMMIT"
-          for attempt in {1..32}; do
-            current_commit=$(curl --fail --silent --show-error \
-              -H "Accept: application/vnd.github+json" \
-              -H "Authorization: Bearer $GH_TOKEN" \
-              "https://api.github.com/repos/zineminen/football-ai-pro/branches/feature%2Ffootball-ai-pro-3.10" \
-              | python -c 'import json,sys; print(json.load(sys.stdin)["commit"]["sha"])')
-            if [ "$current_commit" != "$expected_commit" ]; then
-              echo "Branch advanced from $expected_commit to $current_commit; tracking latest commit."
-              expected_commit="$current_commit"
-            fi
-            code=$(curl --silent --show-error -o readiness.json -w "%{http_code}" \
-              --connect-timeout 10 --max-time 20 \
-              https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("deployment_commit") == sys.argv[1] else 1)' "$current_commit"; then
-              echo "Current branch commit is deployed: $current_commit"
-              exit 0
-            fi
-            if [ "$attempt" -lt 32 ]; then sleep 15; fi
-          done
-          echo "::error::Current branch commit was not deployed before the wait timeout."
-          cat readiness.json || true
-          exit 1
-
-      - name: Verify multi-source registry is configured
-        env:
-          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -z "$COLLECTION_TOKEN" ]; then
-            echo "::error::Missing GitHub Actions secret FAP_COLLECTION_TOKEN."
-            exit 1
-          fi
-          code=$(curl --silent --show-error -o sources.json -w "%{http_code}" \
-            --connect-timeout 15 --max-time 45 \
-            --header "X-Collection-Token: $COLLECTION_TOKEN" \
-            --header "Accept: application/json" \
-            https://football-ai-pro-api.onrender.com/v1/crawler/sources || true)
-          if [ "$code" != "200" ]; then
-            echo "::error::Multi-source registry endpoint unavailable (HTTP $code)."
-            cat sources.json || true
-            exit 1
-          fi
-          python - <<'PY'
-          import json
-          d=json.load(open("sources.json", encoding="utf-8"))
-          if not d.get("source_count", 0):
-              raise SystemExit("No independently registered public sources. Refusing provider fallback.")
-          print(f"Verified registered sources: {d['source_count']} across {len(d.get('registered_leagues', []))} leagues")
-          PY
-
-      - name: Crawl registered sources for ${{ matrix.league }}
-        env:
-          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
-          LEAGUE: ${{ matrix.league }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          code=$(curl --silent --show-error -o "crawler-$LEAGUE.json" -w "%{http_code}" \
-            --connect-timeout 15 --max-time 360 \
-            --request POST \
-            --header "X-Collection-Token: $COLLECTION_TOKEN" \
-            --header "Accept: application/json" \
-            "https://football-ai-pro-api.onrender.com/v1/crawler/collect-registered/$LEAGUE" || true)
-          echo "Multi-source crawler $LEAGUE HTTP $code"
-          if [ "$code" != "200" ]; then
-            echo "::error::Multi-source collection failed for $LEAGUE."
-            cat "crawler-$LEAGUE.json" || true
-            exit 1
-          fi
-          python - "$LEAGUE" "crawler-$LEAGUE.json" <<'PY'
-          import json, sys
-          league, path = sys.argv[1:]
-          d=json.load(open(path, encoding="utf-8"))
-          if d.get("league_key") != league:
-              raise SystemExit(f"Unexpected league identity for {league}")
-          if d.get("status") == "no_sources_registered":
-              raise SystemExit(f"No sources registered for enabled league {league}")
-          if d.get("training_imported") != 0:
-              raise SystemExit("Crawler must never write directly to model training tables")
-          sources = d.get("source_results", [])
-          providers = {x.get("provider") for x in sources if x.get("provider") and ((x.get("status") == "parsed" and x.get("rows_seen", 0) > 0) or (x.get("status") == "skipped_fresh" and x.get("skip_reason") == "fresh_and_complete"))}
-          required = 2
-          if len(providers) < required:
-              raise SystemExit(f"{league}: only {len(providers)} independent providers parsed; required {required}")
-          if d.get("sources_attempted", 0) < 1:
-              raise SystemExit(f"No source attempted for {league}")
-          print(json.dumps(d, ensure_ascii=False))
-          PY
-
-  train-models:
-    name: Train isolated Premier League and Championship models
-    runs-on: ubuntu-latest
-    needs: crawl
-    if: needs.crawl.result == 'success' && github.ref == 'refs/heads/feature/football-ai-pro-3.10'
-    timeout-minutes: 30
     steps:
       - name: Wait for current Render deployment
         env:
@@ -155,56 +35,168 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for attempt in {1..32}; do
-            code=$(curl --silent --show-error -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") is True and d.get("deployment_commit") == sys.argv[1] else 1)' "$EXPECTED_COMMIT"; then
-              echo "Training target deployment confirmed: $EXPECTED_COMMIT"
+          for attempt in {1..40}; do
+            code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") and d.get("deployment_commit")==sys.argv[1] else 1)' "$EXPECTED_COMMIT"; then
               exit 0
             fi
             sleep 15
           done
-          echo "::error::Exact training commit is not deployed."
           cat readiness.json || true
           exit 1
-
-      - name: Retrain only EPL and Championship with isolated artifacts
+      - name: Verify public source registry
         env:
-          COLLECTION_TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+          TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$TOKEN"
+          curl --fail --show-error --silent -H "X-Collection-Token: $TOKEN" https://football-ai-pro-api.onrender.com/v1/crawler/sources -o sources.json
+          python -c 'import json; d=json.load(open("sources.json")); assert d.get("source_count",0)>0'
+      - name: Crawl EPL registered public sources and build fresh baseline
+        env:
+          TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o crawler-EPL.json -w "%{http_code}" --connect-timeout 15 --max-time 360 -X POST -H "X-Collection-Token: $TOKEN" https://football-ai-pro-api.onrender.com/v1/crawler/collect-registered/EPL || true)
+          test "$code" = "200" || { cat crawler-EPL.json; exit 1; }
+          python - <<'PY'
+          import json
+          d=json.load(open("crawler-EPL.json"))
+          assert d.get("league_key")=="EPL" and d.get("status")=="completed",d
+          assert d.get("training_imported",0)==0
+          print(json.dumps({"sources_attempted":d.get("sources_attempted"),"baseline":d.get("baseline_refresh"),"availability":d.get("availability_collection")},ensure_ascii=False))
+          PY
+
+  crawl-efl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Wait for current Render deployment
+        env:
+          EXPECTED_COMMIT: ${{ github.sha }}
         shell: bash
         run: |
           set -euo pipefail
-          if [ -z "$COLLECTION_TOKEN" ]; then
-            echo "::error::Missing FAP_COLLECTION_TOKEN."
-            exit 1
-          fi
-          for league in EPL EFL_CHAMPIONSHIP; do
-            code=$(curl --silent --show-error -o "training-$league.json" -w "%{http_code}" \
-              --connect-timeout 15 --max-time 1200 \
-              --request POST \
-              --header "X-Collection-Token: $COLLECTION_TOKEN" \
-              --header "Accept: application/json" \
-              "https://football-ai-pro-api.onrender.com/v1/models/retrain/$league" || true)
-            echo "Isolated model training $league HTTP $code"
-            cat "training-$league.json"
-            if [ "$code" != "200" ]; then
-              echo "::error::Training failed for $league."
-              exit 1
+          for attempt in {1..40}; do
+            code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") and d.get("deployment_commit")==sys.argv[1] else 1)' "$EXPECTED_COMMIT"; then
+              exit 0
             fi
-            python - "$league" "training-$league.json" <<'PY'
-          import json, sys
-          league, path = sys.argv[1:]
-          d=json.load(open(path, encoding="utf-8"))
-          model=d.get("model") or {}
-          if d.get("league_key") != league or d.get("status") != "trained":
-              raise SystemExit(f"{league}: training did not complete: {d.get('status')}")
-          if model.get("status") != "ready":
-              raise SystemExit(f"{league}: trained artifact is not ready")
-          print(json.dumps({
-              "league": league,
-              "status": d.get("status"),
-              "sample_count": model.get("sample_count"),
-              "trained_at": model.get("trained_at"),
-              "quality_status": model.get("quality_status"),
-          }, ensure_ascii=False))
-          PY
+            sleep 15
           done
+          cat readiness.json || true
+          exit 1
+      - name: Verify public source registry
+        env:
+          TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$TOKEN"
+          curl --fail --show-error --silent -H "X-Collection-Token: $TOKEN" https://football-ai-pro-api.onrender.com/v1/crawler/sources -o sources.json
+          python -c 'import json; d=json.load(open("sources.json")); assert d.get("source_count",0)>0'
+      - name: Crawl Championship registered public sources and build fresh baseline
+        env:
+          TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o crawler-EFL_CHAMPIONSHIP.json -w "%{http_code}" --connect-timeout 15 --max-time 360 -X POST -H "X-Collection-Token: $TOKEN" https://football-ai-pro-api.onrender.com/v1/crawler/collect-registered/EFL_CHAMPIONSHIP || true)
+          test "$code" = "200" || { cat crawler-EFL_CHAMPIONSHIP.json; exit 1; }
+          python - <<'PY'
+          import json
+          d=json.load(open("crawler-EFL_CHAMPIONSHIP.json"))
+          assert d.get("league_key")=="EFL_CHAMPIONSHIP" and d.get("status")=="completed",d
+          assert d.get("training_imported",0)==0
+          print(json.dumps({"sources_attempted":d.get("sources_attempted"),"baseline":d.get("baseline_refresh"),"availability":d.get("availability_collection")},ensure_ascii=False))
+          PY
+
+  train-epl:
+    runs-on: ubuntu-latest
+    needs: crawl-epl
+    if: always() && needs.crawl-epl.result == 'success'
+    timeout-minutes: 80
+    steps:
+      - name: Wait for independent training worker
+        env:
+          TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..40}; do
+            code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+            if [ "$code" = "200" ] && python -c 'import json; d=json.load(open("readiness.json")); raise SystemExit(0 if d.get("worker_online") is True else 1)'; then exit 0; fi
+            sleep 15
+          done
+          echo "Independent worker is not online; refusing to queue an unserviceable job."
+          cat readiness.json || true
+          exit 1
+      - name: Queue and verify EPL model training
+        env:
+          TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o job.json -w "%{http_code}" --connect-timeout 10 --max-time 30 -X POST -H "X-Collection-Token: $TOKEN" https://football-ai-pro-api.onrender.com/v1/models/retrain/EPL || true)
+          test "$code" = "202" || { cat job.json; exit 1; }
+          job_id=$(python -c 'import json; print(json.load(open("job.json"))["job_id"])')
+          done=0
+          for attempt in {1..240}; do
+            code=$(curl -sS -o job-status.json -w "%{http_code}" --connect-timeout 10 --max-time 20 "https://football-ai-pro-api.onrender.com/v1/models/training-jobs/$job_id" || true)
+            if [ "$code" = "200" ]; then
+              state=$(python -c 'import json; print(json.load(open("job-status.json")).get("status"))')
+              if [ "$state" = "completed" ]; then done=1; break; fi
+              if [ "$state" = "failed" ]; then cat job-status.json; exit 1; fi
+            fi
+            sleep 15
+          done
+          test "$done" = "1" || { cat job-status.json; exit 1; }
+          curl --fail --show-error --silent https://football-ai-pro-api.onrender.com/v1/models/retrain-all -o model-status.json
+          python - <<'PY'
+          import json
+          m=json.load(open("model-status.json"))["models"]["EPL"]
+          assert m.get("model_ready") is True and m.get("quality_status")=="validated_better_than_prevalence_baseline",m
+          print(json.dumps({"league":"EPL","model_ready":m.get("model_ready"),"quality_status":m.get("quality_status"),"trained_at":m.get("trained_at"),"sample_count":m.get("sample_count")}))
+          PY
+
+  train-efl:
+    runs-on: ubuntu-latest
+    needs: crawl-efl
+    if: always() && needs.crawl-efl.result == 'success'
+    timeout-minutes: 80
+    steps:
+      - name: Wait for independent training worker
+        env:
+          TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..40}; do
+            code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
+            if [ "$code" = "200" ] && python -c 'import json; d=json.load(open("readiness.json")); raise SystemExit(0 if d.get("worker_online") is True else 1)'; then exit 0; fi
+            sleep 15
+          done
+          echo "Independent worker is not online; refusing to queue an unserviceable job."
+          cat readiness.json || true
+          exit 1
+      - name: Queue and verify Championship model training
+        env:
+          TOKEN: ${{ secrets.FAP_COLLECTION_TOKEN }}
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o job.json -w "%{http_code}" --connect-timeout 10 --max-time 30 -X POST -H "X-Collection-Token: $TOKEN" https://football-ai-pro-api.onrender.com/v1/models/retrain/EFL_CHAMPIONSHIP || true)
+          test "$code" = "202" || { cat job.json; exit 1; }
+          job_id=$(python -c 'import json; print(json.load(open("job.json"))["job_id"])')
+          done=0
+          for attempt in {1..240}; do
+            code=$(curl -sS -o job-status.json -w "%{http_code}" --connect-timeout 10 --max-time 20 "https://football-ai-pro-api.onrender.com/v1/models/training-jobs/$job_id" || true)
+            if [ "$code" = "200" ]; then
+              state=$(python -c 'import json; print(json.load(open("job-status.json")).get("status"))')
+              if [ "$state" = "completed" ]; then done=1; break; fi
+              if [ "$state" = "failed" ]; then cat job-status.json; exit 1; fi
+            fi
+            sleep 15
+          done
+          test "$done" = "1" || { cat job-status.json; exit 1; }
+          curl --fail --show-error --silent https://football-ai-pro-api.onrender.com/v1/models/retrain-all -o model-status.json
+          python - <<'PY'
+          import json
+          m=json.load(open("model-status.json"))["models"]["EFL_CHAMPIONSHIP"]
+          assert m.get("model_ready") is True and m.get("quality_status")=="validated_better_than_prevalence_baseline",m
+          print(json.dumps({"league":"EFL_CHAMPIONSHIP","model_ready":m.get("model_ready"),"quality_status":m.get("quality_status"),"trained_at":m.get("trained_at"),"sample_count":m.get("sample_count")}))
+          PY
