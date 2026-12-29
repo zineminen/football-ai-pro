@@ -1053,3 +1053,22 @@ def test_training_promoted_matches_remain_available_for_lagged_feature_derivatio
     assert "review_accepted" in FEATURE_DERIVATION_RECORD_STATUSES
     assert "training_promoted" in FEATURE_DERIVATION_RECORD_STATUSES
     assert "rejected" not in FEATURE_DERIVATION_RECORD_STATUSES
+
+def test_render_collection_scheduler_covers_all_eight_active_leagues():
+    # Parse the source instead of importing app.main (which initializes the DB).
+    import ast
+    from pathlib import Path
+
+    source = Path("app/main.py").read_text(encoding="utf-8")
+    module = ast.parse(source)
+    assignment = next(
+        node for node in module.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "COLLECTION_LEAGUES"
+                for target in node.targets)
+    )
+    leagues = ast.literal_eval(assignment.value)
+    assert leagues == (
+        "EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A",
+        "BUNDESLIGA", "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN",
+    )
