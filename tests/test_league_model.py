@@ -691,3 +691,19 @@ def test_draw_validation_gate_blocks_missing_or_low_coverage_strata():
     assert result["status"] == "blocked"
     assert result["data_quality"]["coverage_pass"] is False
     assert result["data_quality"]["time_strata_pass"] is False
+
+
+def test_platt_draw_calibration_is_monotonic_and_preserves_probability_sum():
+    from app.services.model_challenger import (
+        _fit_platt_calibration,
+        _apply_platt_to_distribution,
+    )
+
+    probabilities = [0.08, 0.12, 0.18, 0.24, 0.35, 0.48, 0.62, 0.75]
+    labels = [0, 0, 0, 0, 0, 1, 1, 1]
+    platt_a, platt_b = _fit_platt_calibration(probabilities, labels)
+    assert platt_a > 0
+    distribution = _apply_platt_to_distribution([0.40, 0.30, 0.30], platt_a, platt_b)
+    assert all(0.0 <= value <= 1.0 for value in distribution)
+    assert abs(sum(distribution) - 1.0) < 1e-9
+    assert distribution[1] > 0.0
