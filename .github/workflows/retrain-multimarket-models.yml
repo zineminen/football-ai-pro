@@ -31,13 +31,13 @@ jobs:
           test -n "$expected_commit"
           for attempt in {1..40}; do
             code=$(curl -sS -o readiness.json -w "%{http_code}" --connect-timeout 10 --max-time 20 https://football-ai-pro-api.onrender.com/v1/models/retrain-all || true)
-            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") and d.get("deployment_commit")==sys.argv[1] and d.get("worker_online") is True and d.get("target_model_version")=="fapro-nonlinear-mlp-1.8-enriched-features" else 1)' "$expected_commit"; then
+            if [ "$code" = "200" ] && python -c 'import json,sys; d=json.load(open("readiness.json")); sys.exit(0 if d.get("deployment_ready") and d.get("deployment_commit")==sys.argv[1] and d.get("worker_online") is True and d.get("target_model_version")=="fapro-nonlinear-mlp-1.9-player-lineup-coverage" else 1)' "$expected_commit"; then
               echo "Exact deployment and free in-process worker heartbeat verified."
               break
             fi
             sleep 15
           done
-          python -c 'import json,sys; d=json.load(open("readiness.json")); assert d.get("deployment_commit")==sys.argv[1] and d.get("worker_online") is True and d.get("target_model_version")=="fapro-nonlinear-mlp-1.8-enriched-features", d' "$expected_commit"
+          python -c 'import json,sys; d=json.load(open("readiness.json")); assert d.get("deployment_commit")==sys.argv[1] and d.get("worker_online") is True and d.get("target_model_version")=="fapro-nonlinear-mlp-1.9-player-lineup-coverage", d' "$expected_commit"
       - name: Wait for the current-version EPL and EFL jobs independently
         shell: bash
         run: |
@@ -104,7 +104,7 @@ jobs:
             "trained_at":d.get("trained_at"),
             "sample_count":d.get("sample_count"),
           },ensure_ascii=False))
-          assert d.get("model_version")=="fapro-nonlinear-mlp-1.8-enriched-features", "stale model artifact"
+          assert d.get("model_version")=="fapro-nonlinear-mlp-1.9-player-lineup-coverage", "stale model artifact"
           PY
           done
           exit "$failures"
