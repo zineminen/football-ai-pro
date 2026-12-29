@@ -132,6 +132,25 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                 skipped_identity += 1
                 continue
 
+            existing = db.scalar(select(HistoricalMatchRecord).where(
+                HistoricalMatchRecord.league_key == key,
+                HistoricalMatchRecord.home_team_id == home_id,
+                HistoricalMatchRecord.away_team_id == away_id,
+                HistoricalMatchRecord.kickoff_utc >= kickoff - timedelta(minutes=5),
+                HistoricalMatchRecord.kickoff_utc <= kickoff + timedelta(minutes=5),
+                HistoricalMatchRecord.validation_status == "accepted",
+            ).order_by(HistoricalMatchRecord.id.asc()))
+            existing_score = (
+                (int(existing.home_score), int(existing.away_score))
+                if existing is not None and existing.home_score is not None and existing.away_score is not None
+                else None
+            )
+            corroborated_existing = bool(
+                existing_score == score
+                and existing is not None
+                and existing.source != "public_crawler_multi_source"
+            )
+
             observations = [
                 item for item in (payload.get("_source_observations") or [])
                 if isinstance(item, dict) and item.get("source")
@@ -143,7 +162,11 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                 source_score = _score_pair(values.get("result_label")) if isinstance(values, dict) else None
                 if source_score is not None:
                     independent[source] = source_score
-            if len(independent) < 2 or len(set(independent.values())) != 1 or next(iter(independent.values())) != score:
+            source_scores_agree = bool(
+                independent and len(set(independent.values())) == 1
+                and next(iter(independent.values())) == score
+            )
+            if not (corroborated_existing or (len(independent) >= 2 and source_scores_agree)):
                 skipped_identity += 1
                 continue
             conflicts = payload.get("_field_conflicts") or []
@@ -167,13 +190,6 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
 
             canonical = str(crawler.canonical_match_key or "")
             provider_id = "crawler:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:56]
-            existing = db.scalar(select(HistoricalMatchRecord).where(
-                HistoricalMatchRecord.league_key == key,
-                HistoricalMatchRecord.home_team_id == home_id,
-                HistoricalMatchRecord.away_team_id == away_id,
-                HistoricalMatchRecord.kickoff_utc >= kickoff - timedelta(minutes=5),
-                HistoricalMatchRecord.kickoff_utc <= kickoff + timedelta(minutes=5),
-            ).order_by(HistoricalMatchRecord.id.asc()))
             if existing is None:
                 existing = db.scalar(select(HistoricalMatchRecord).where(
                     HistoricalMatchRecord.league_key == key,
@@ -215,7 +231,7 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                 "away_score": score[1],
                 "match_status": str(payload.get("match_status")).lower(),
                 "source": "public_crawler_multi_source",
-                "evidence_status": "independently_cross_checked",
+                "evidence_status": "independent_result_source_and_accepted_history_match" if corroborated_existing else "independently_cross_checked",
                 "validation_status": "accepted",
                 "quarantine_reasons": [],
                 "record_fingerprint": hashlib.sha256(
@@ -249,7 +265,7 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                         **(raw.get(object_field) or {}),
                     }
                 existing.raw_record = merged_raw
-                existing.evidence_status = "independently_cross_checked"
+                existing.evidence_status = ("independent_result_source_and_accepted_history_match" if corroborated_existing else "independently_cross_checked")
                 existing.validation_status = "accepted"
                 existing.quarantine_reasons = []
                 existing.observed_at = now
