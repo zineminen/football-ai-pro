@@ -215,14 +215,17 @@ async function loadEnrichment(matchId){
  try{
   const data=await fetchJson('/v1/matches/'+encodeURIComponent(matchId)+'/data-enrichment');
   const feeds=data.feeds||{};
-  const injury=feeds['sportradar:season_missing_players'];
-  const lineup=feeds['sportradar:event_lineups'];
+  const espn=feeds['espn:public_availability'];
+  const injury=feeds['sportradar:season_missing_players']||espn;
+  const lineup=feeds['sportradar:event_lineups']||espn;
   const odds=feeds['sportradar:prematch_odds'];
   const injuryPayload=injury?.payload||{};
   const lineupPayload=lineup?.payload||{};
-  const injuryText=injury?('已获取 '+esc(injuryPayload.record_count??'—')+' 条赛季缺阵记录'):'尚无成功快照';
-  const lineupConfirmed=lineupPayload.lineups_confirmed===true?'上游标记为已确认':lineupPayload.lineups_confirmed===false?'上游尚未确认':'确认状态未提供';
-  const lineupText=lineup?('已取得比赛名单响应；'+lineupConfirmed):'尚无成功快照';
+  const espnInjuries=injuryPayload.injuries||{};
+  const espnInjuryCount=['home','away'].reduce((n,side)=>n+Number(espnInjuries[side]?.record_count||0),0);
+  const injuryText=injury?(injury.source==='ESPN public availability crawler'?'ESPN第三方伤停报告：'+espnInjuryCount+'条（不等同官方确认）':'已获取 '+esc(injuryPayload.record_count??'—')+' 条赛季缺阵记录'):'尚无成功快照';
+  const lineupConfirmed=lineupPayload.lineup_status?.status==='not_confirmed'?'ESPN未提供已确认首发':lineupPayload.lineups_confirmed===true?'上游标记为已确认':lineupPayload.lineups_confirmed===false?'上游尚未确认':'确认状态未提供';
+  const lineupText=lineup?('已取得比赛名单/摘要响应；'+lineupConfirmed):'尚无成功快照';
   const oddsPayload=odds?.payload||{};
   const markets=Array.isArray(oddsPayload.markets)?oddsPayload.markets:[];
   const marketNames=[...new Set(markets.map(m=>m.name).filter(Boolean))];
@@ -1412,6 +1415,72 @@ def match_market_comparison(match_id: int, db: Session = Depends(get_db)):
                        "quotes": bet365},
         },
         "note": "Only SportMonks bookmaker quote timestamps within 30 minutes are returned. No scrape time is substituted for bookmaker quote time.",
+    }
+
+
+@app.get("/v1/matches/{match_id}/data-enrichment")
+def match_data_enrichment(match_id: int, db: Session = Depends(get_db)):
+    """Return source-stamped injury, lineup, and odds observations without upgrading their trust level."""
+    match = db.get(Match, match_id)
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found.")
+    snapshots = db.query(DataSnapshot).filter(
+        DataSnapshot.match_id == match_id,
+    ).order_by(DataSnapshot.captured_at.desc()).limit(40).all()
+    feeds = {}
+    for snapshot in snapshots:
+        payload = snapshot.payload if isinstance(snapshot.payload, dict) else {}
+        source = str(snapshot.source or "")
+        item = {
+            "source": source,
+            "source_status": snapshot.source_status,
+            "captured_at": snapshot.captured_at.isoformat() if snapshot.captured_at else None,
+            "payload": payload,
+            "notes": snapshot.notes,
+        }
+        lowered = source.casefold()
+        if source == "ESPN public availability crawler":
+            feeds["espn:public_availability"] = item
+        elif "season_missing_players" in lowered or "missing_players" in lowered:
+            feeds["sportradar:season_missing_players"] = item
+        elif "lineup" in lowered or "lineups" in lowered:
+            feeds["sportradar:event_lineups"] = item
+        elif "prematch_odds" in lowered:
+            feeds["sportradar:prematch_odds"] = item
+    match_key = canonical_match_key(match.league_key, {
+        "home_team": match.home_team, "away_team": match.away_team,
+        "kickoff_utc": match.kickoff_utc.isoformat() if match.kickoff_utc else None,
+    })
+    odds_rows = db.query(OddsMarketSnapshot).filter(
+        OddsMarketSnapshot.league_key == match.league_key,
+        OddsMarketSnapshot.canonical_match_key == match_key,
+    ).order_by(OddsMarketSnapshot.captured_at.desc()).limit(40).all()
+    if odds_rows:
+        feeds["sportradar:prematch_odds"] = {
+            "source": "persisted_odds_market_snapshots",
+            "source_status": "accessible",
+            "captured_at": odds_rows[0].captured_at.isoformat(),
+            "payload": {
+                "markets": [{
+                    "name": row.market_type,
+                    "books": [{
+                        "name": row.bookmaker,
+                        "outcomes": [
+                            {"type": side, "odds_decimal": value}
+                            for side, value in (row.decimal_odds or {}).items()
+                        ],
+                    }],
+                    "handicap_line": row.handicap_line,
+                    "snapshot_stage": row.snapshot_stage,
+                    "quality_status": row.quality_status,
+                    "source": row.source_name,
+                } for row in odds_rows],
+            },
+        }
+    return {
+        "status": "ok", "match_id": match_id, "league_key": match.league_key,
+        "feeds": feeds,
+        "trust_policy": "accessible and third-party observations are not official confirmation; lineups remain unconfirmed unless the source explicitly confirms them.",
     }
 
 
