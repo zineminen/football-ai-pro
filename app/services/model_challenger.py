@@ -162,6 +162,27 @@ def _apply_platt_to_distribution(
     ]
 
 
+def _validated_challenger_probabilities(
+    base_probabilities: list[float],
+    draw_probability: float,
+    threshold_selection: dict[str, Any],
+) -> list[float]:
+    """Use the draw head only when its threshold and calibration passed inner validation.
+
+    A failed threshold search must not apply an unvalidated Platt transform:
+    that transform can collapse the draw marginal and silently erase draw picks.
+    The safe fallback is the original three-class challenger distribution.
+    """
+    if threshold_selection.get("status") != "selected" or threshold_selection.get("threshold") is None:
+        return [float(value) for value in base_probabilities]
+    combined = combine_draw_probability(base_probabilities, draw_probability)
+    return _apply_platt_to_distribution(
+        combined,
+        float(threshold_selection.get("platt_a", 1.0)),
+        float(threshold_selection.get("platt_b", 0.0)),
+    )
+
+
 def _utc(value: datetime | None) -> datetime | None:
     if value is None:
         return None
@@ -595,11 +616,8 @@ def compare_challenger_walk_forward(
                 for class_weights in challenger_weights
             ])
             challenger_draw_prob = _weighted_draw_probability(challenger_draw_weights, chall_features)
-            challenger_prob = combine_draw_probability(challenger_base_prob, challenger_draw_prob)
-            challenger_prob = _apply_platt_to_distribution(
-                challenger_prob,
-                float(threshold_selection.get("platt_a", 1.0)),
-                float(threshold_selection.get("platt_b", 0.0)),
+            challenger_prob = _validated_challenger_probabilities(
+                challenger_base_prob, challenger_draw_prob, threshold_selection
             )
             for name, probs in (("champion", champion_prob), ("challenger", challenger_prob), ("prevalence", rates)):
                 if name in draw_probability_observations:
@@ -652,6 +670,11 @@ def compare_challenger_walk_forward(
             "champion_log_loss": fold_scores["champion"]["log_loss"],
             "challenger_brier_win": challenger_wins,
             "draw_decision_threshold": selected_draw_threshold,
+            "draw_head_applied": threshold_selection.get("status") == "selected" and selected_draw_threshold is not None,
+            "draw_probability_fallback": (
+                None if selected_draw_threshold is not None
+                else "multiclass_base_no_validated_threshold"
+            ),
             "draw_platt_a": threshold_selection.get("platt_a"),
             "draw_platt_b": threshold_selection.get("platt_b"),
             "inner_draw_threshold_selection": threshold_selection,
