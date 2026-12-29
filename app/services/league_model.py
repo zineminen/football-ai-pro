@@ -109,9 +109,13 @@ def _training_data_quality(record: Any) -> tuple[bool, int]:
         odds = quote.get("decimal_odds")
         if not isinstance(odds, dict) or not all(odds.get(side) for side in ("home", "draw", "away")):
             continue
-        source_time = quote.get("source_quote_timestamp")
+        source_time = quote.get("source_quote_timestamp") or quote.get("captured_at")
         if source_time is None and isinstance(quote.get("raw"), dict):
-            source_time = quote["raw"].get("source_quote_timestamp") or quote["raw"].get("source_opening_timestamp")
+            source_time = (
+                quote["raw"].get("source_quote_timestamp")
+                or quote["raw"].get("source_opening_timestamp")
+                or quote["raw"].get("captured_at")
+            )
         try:
             observed = datetime.fromisoformat(str(source_time).replace("Z", "+00:00"))
         except (TypeError, ValueError):
