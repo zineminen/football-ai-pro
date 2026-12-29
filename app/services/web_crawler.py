@@ -10,6 +10,7 @@ import csv
 import gc
 import io
 import json
+import logging
 import os
 import ipaddress
 import socket
@@ -36,6 +37,8 @@ from app.services.prediction_snapshot_builder import build_recent_baseline_snaps
 from app.services.espn_availability import collect_espn_availability
 
 router = APIRouter()
+
+logger = logging.getLogger(__name__)
 
 # Crawl scope is derived only from the existing league registry.
 # No new competition can be introduced by a crawler URL or page.
