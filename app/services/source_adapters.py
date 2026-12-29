@@ -29,6 +29,8 @@ class SourceConfigError(ValueError):
 # including Sportradar's official API client, are handled separately and remain permitted.
 EXCLUDED_PUBLIC_CRAWLER_PROVIDER_MARKERS = ("sportradar", "api_football", "api-football", "football-data.co.uk", "oddsportal", "betexplorer", "oddschecker")
 
+# Open-Matchday documents a daily 00:00 UTC refresh; avoid re-fetching its static
+# fixtures, results, player and odds-market exports on every five-minute collection cycle.
 _PUBLIC_SOURCE_BASE = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/data"
 _OPENFOOTBALL_BASE = "https://raw.githubusercontent.com/openfootball/football.json/master/2026-27"
 _LEAGUE_FEEDS = {
