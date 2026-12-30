@@ -182,7 +182,8 @@ def _enqueue_stale_target_models() -> None:
         "independent_result_source_and_accepted_history_match",
     )
     gate_name = (
-        "verified_result_identity_and_kickoff; optional_technical_player_lineup_odds_enrichment"
+        "complete_team_technical_stats AND complete_player_match_stats AND pre_match_player_form "
+        "AND verified_pre_match_XI AND pre_match_availability_for_both_teams AND verified_pre_match_odds"
     )
     queued = []
     with SessionLocal() as db:
@@ -205,6 +206,55 @@ def _enqueue_stale_target_models() -> None:
             ).where(*filters)).one()
             match_count, latest_kickoff, latest_observed = summary
             if int(match_count or 0) < MIN_TRAINING_MATCHES:
+                continue
+
+            # Fast candidate preflight: result-only rows must never enqueue a
+            # model fit. The model's Python gate still validates every field;
+            # this SQL gate prevents repeatedly launching expensive jobs when
+            # the six required evidence families are absent altogether.
+            dialect = db.get_bind().dialect.name
+            if dialect == "postgresql":
+                strict_count = db.execute(text("""
+                    SELECT COUNT(*)
+                      FROM historical_match_records
+                     WHERE league_key = :league
+                       AND validation_status = 'accepted'
+                       AND evidence_status IN (
+                           'official_confirmed', 'user_screenshot_confirmed',
+                           'independently_cross_checked', 'cross_checked',
+                           'result_history_match',
+                           'independent_result_source_and_accepted_history_match'
+                       )
+                       AND match_status IN ('closed', 'ended', 'finished')
+                       AND jsonb_typeof(raw_record::jsonb->'postmatch_team_stats') = 'object'
+                       AND jsonb_typeof(raw_record::jsonb->'postmatch_player_stats') = 'array'
+                       AND CASE WHEN jsonb_typeof(raw_record::jsonb->'postmatch_player_stats') = 'array'
+                                THEN jsonb_array_length(raw_record::jsonb->'postmatch_player_stats') >= 18
+                                ELSE FALSE END
+                       AND jsonb_typeof(raw_record::jsonb->'pre_match_player_form') = 'object'
+                       AND jsonb_typeof(raw_record::jsonb->'pre_match_lineup') = 'object'
+                       AND jsonb_typeof(raw_record::jsonb->'pre_match_availability') = 'object'
+                       AND jsonb_typeof(raw_record::jsonb->'pre_match_odds_quotes') = 'array'
+                       AND CASE WHEN jsonb_typeof(raw_record::jsonb->'pre_match_odds_quotes') = 'array'
+                                THEN jsonb_array_length(raw_record::jsonb->'pre_match_odds_quotes') > 0
+                                ELSE FALSE END
+                """), {"league": league}).scalar() or 0
+            elif dialect == "sqlite":
+                strict_count = db.execute(text("""
+                    SELECT COUNT(*)
+                      FROM historical_match_records
+                     WHERE league_key = :league
+                       AND validation_status = 'accepted'
+                       AND json_type(raw_record, '$.postmatch_team_stats') = 'object'
+                       AND json_type(raw_record, '$.postmatch_player_stats') = 'array'
+                       AND json_type(raw_record, '$.pre_match_player_form') = 'object'
+                       AND json_type(raw_record, '$.pre_match_lineup') = 'object'
+                       AND json_type(raw_record, '$.pre_match_availability') = 'object'
+                       AND json_type(raw_record, '$.pre_match_odds_quotes') = 'array'
+                """), {"league": league}).scalar() or 0
+            else:
+                strict_count = 0
+            if int(strict_count) < MIN_TRAINING_MATCHES:
                 continue
 
             home_ids = set(db.scalars(
@@ -255,12 +305,12 @@ def _enqueue_stale_target_models() -> None:
             )
             db.add(job)
             db.flush()
-            queued.append((league, int(match_count), team_count, job.id))
+            queued.append((league, int(match_count), int(strict_count), team_count, job.id))
         db.commit()
-    for league, match_count, team_count, job_id in queued:
+    for league, match_count, strict_count, team_count, job_id in queued:
         log.info(
-            "initial verified-history training queued league=%s matches=%s teams=%s job=%s",
-            league, match_count, team_count, job_id,
+            "initial strict-evidence training queued league=%s result_matches=%s strict_eligible=%s teams=%s job=%s",
+            league, match_count, strict_count, team_count, job_id,
         )
     if not queued:
         log.info("no stale league model met the verified-history training minimum")
