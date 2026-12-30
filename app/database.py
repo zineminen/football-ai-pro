@@ -8,9 +8,9 @@ if settings.database_url.startswith("sqlite"):
 else:
     engine_options.update({
         "pool_recycle": 300,
-        "pool_size": 1,
-        "max_overflow": 1,
-        "pool_timeout": 30,
+        "pool_size": 2,
+        "max_overflow": 2,
+        "pool_timeout": 60,
         "pool_use_lifo": True,
         "connect_args": {"connect_timeout": 10},
     })
