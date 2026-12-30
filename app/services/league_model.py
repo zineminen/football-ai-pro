@@ -168,6 +168,63 @@ def _training_data_quality(record: Any) -> tuple[bool, int]:
     return all(families), sum(int(item) for item in families)
 
 
+def count_training_eligible_matches(db: Session, league_key: str) -> int:
+    """Count unique matches meeting every mandatory training evidence family.
+
+    This bounded preflight prevents the worker from repeatedly launching empty
+    training jobs while the crawler is still collecting the required fields.
+    """
+    key = str(league_key or "").strip().upper()
+    if key not in LEAGUES:
+        return 0
+    query = select(
+        HistoricalMatchRecord.id.label("id"),
+        HistoricalMatchRecord.provider_match_id.label("provider_match_id"),
+        HistoricalMatchRecord.kickoff_utc.label("kickoff_utc"),
+        HistoricalMatchRecord.home_team_id.label("home_team_id"),
+        HistoricalMatchRecord.away_team_id.label("away_team_id"),
+        HistoricalMatchRecord.home_score.label("home_score"),
+        HistoricalMatchRecord.away_score.label("away_score"),
+        HistoricalMatchRecord.raw_record.label("raw_record"),
+    ).where(
+        HistoricalMatchRecord.league_key == key,
+        HistoricalMatchRecord.validation_status == "accepted",
+        HistoricalMatchRecord.evidence_status.in_((
+            "official_confirmed", "user_screenshot_confirmed",
+            "independently_cross_checked", "cross_checked",
+            "result_history_match", "independent_result_source_and_accepted_history_match",
+        )),
+        HistoricalMatchRecord.match_status.in_(("closed", "ended", "finished")),
+    )
+    try:
+        storage_dialect = db.get_bind().dialect.name
+    except Exception:
+        storage_dialect = None
+    eligible_keys: set[str] = set()
+    stream = db.execute(query.execution_options(stream_results=True, yield_per=128))
+    for row in stream:
+        kickoff = row.kickoff_utc
+        if kickoff is not None and kickoff.tzinfo is None and storage_dialect == "sqlite":
+            kickoff = kickoff.replace(tzinfo=timezone.utc)
+        record = _TrainingRecord(
+            id=row.id,
+            provider_match_id=row.provider_match_id,
+            kickoff_utc=kickoff,
+            home_team_id=row.home_team_id,
+            away_team_id=row.away_team_id,
+            home_score=row.home_score,
+            away_score=row.away_score,
+            observed_at=datetime.now(timezone.utc),
+            imported_at=None,
+            half_time_home_score=None,
+            half_time_away_score=None,
+            raw_record=_compact_training_raw_record(row.raw_record),
+        )
+        if _training_data_quality(record)[0]:
+            eligible_keys.add(record.provider_match_id or f"row:{record.id}")
+    return len(eligible_keys)
+
+
 def _coerce_nonnegative_int(value: Any) -> int | None:
     if value is None or isinstance(value, bool):
         return None
