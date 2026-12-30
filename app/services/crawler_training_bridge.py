@@ -542,11 +542,16 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                     ]
                     existing = matching_candidates[0] if len(matching_candidates) == 1 else None
                 if kickoff is None and existing is not None:
-                    # Existing stored timestamp is reused as-is; if it is date-only,
-                    # the strict evidence gate remains conservative about same-day
-                    # lineup, availability and odds timestamps.
                     kickoff = existing.kickoff_utc
-                if not (home_id and away_id and home_id != away_id and kickoff and score):
+                elif (
+                    existing is not None
+                    and payload.get("kickoff_precision") == "provider_exact"
+                    and existing.kickoff_utc is not None
+                    and abs((kickoff - _aware(existing.kickoff_utc)).total_seconds()) <= 36 * 60 * 60
+                ):
+                    # Replace only a date-only/placeholder archive time with a
+                    # provider-published exact kickoff; never infer a clock time.
+                    existing.kickoff_utc = kickoff                if not (home_id and away_id and home_id != away_id and kickoff and score):
                     skipped_identity += 1
                     continue
                 existing_score = (
@@ -663,6 +668,8 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                 raw = {
                     "canonical_match_key": canonical,
                     "crawler_record_id": crawler.id,
+                    "kickoff_precision": payload.get("kickoff_precision"),
+                    "kickoff_source": payload.get("kickoff_source"),
                     "source_names": source_names,
                     "source_observations": observations,
                     "source_urls": sorted({str(item.get("source_url")) for item in observations if item.get("source_url")}),
