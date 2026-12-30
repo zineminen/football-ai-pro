@@ -816,6 +816,8 @@ def _merge_availability_report(existing: Any, incoming: Any) -> dict[str, Any]:
             incoming_team["observed_at"] = new_report_time.isoformat()
         previous_time = _parse_aware_utc(previous.get("observed_at"))
         incoming_time = _parse_aware_utc(incoming_team.get("observed_at"))
+        if previous:
+            teams[side] = previous
         if incoming_team:
             merged_team = dict(previous)
             for field, value in incoming_team.items():
