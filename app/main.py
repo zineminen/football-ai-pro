@@ -16,7 +16,7 @@ from app.database import Base, engine, get_db, SessionLocal
 from app.models import Match, DataSnapshot, ModelRun, SportradarSeasonCatalog, OddsMarketSnapshot, TrainingJob, WorkerHeartbeat
 from app.models_history import HistoricalMatchRecord  # register history table before create_all
 from app.models_trained import LeagueModelArtifact  # register trained model artifacts
-from app.services.league_model import train_league_model, get_league_model_status, MODEL_VERSION, MIN_TRAINING_MATCHES, count_training_eligible_matches
+from app.services.league_model import train_league_model, get_league_model_status, MODEL_VERSION, MIN_TRAINING_MATCHES, MIN_RETRAIN_BATCH_MATCHES, count_training_eligible_matches
 from app.services.fixture_sync import find_verified_upcoming_fixture
 from app.schemas import MatchCreate, MatchOut, PredictionRequest
 from app.leagues import LEAGUES
@@ -74,7 +74,7 @@ COLLECTION_LEAGUES = (
 # Model status and retraining cover the eight active adult men's target leagues.
 MODEL_LEAGUES = ("EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A", "BUNDESLIGA", "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN")
 COLLECTION_INTERVAL_SECONDS = 300
-MIN_PROMOTED_ROWS_FOR_AUTO_RETRAIN = 100
+MIN_PROMOTED_ROWS_FOR_AUTO_RETRAIN = MIN_RETRAIN_BATCH_MATCHES
 
 
 async def _registered_collection_loop():
@@ -872,7 +872,7 @@ def _required_training_sample_count(db: Session, league_key: str) -> int:
     ):
         return max(
             MIN_TRAINING_MATCHES,
-            int(artifact.sample_count or 0) + MIN_PROMOTED_ROWS_FOR_AUTO_RETRAIN,
+            int(artifact.sample_count or 0) + MIN_RETRAIN_BATCH_MATCHES,
         )
     return MIN_TRAINING_MATCHES
 
