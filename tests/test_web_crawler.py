@@ -1324,3 +1324,43 @@ def test_source_observation_merges_partial_home_away_team_statistics():
         conflict.get("field") == "postmatch_team_stats.corners.home"
         for conflict in merged["_field_conflicts"]
     )
+
+
+def test_source_observation_merges_canonical_block_payloads_without_dropping_fields():
+    from app.services.web_crawler import _merge_source_observation
+
+    original = {
+        "_block_payloads": {
+            "16_postmatch_team_stats": {
+                "shots": {"home": 15},
+                "corners": {"home": 7, "away": 3},
+                "source_name": "feed-a",
+            }
+        }
+    }
+    incoming = {
+        "_block_payloads": {
+            "16_postmatch_team_stats": {
+                "shots": {"away": 9},
+                "corners": {"home": 8, "away": 3},
+                "fouls": {"home": 8, "away": 12},
+                "source_name": "feed-b",
+            },
+            "17_postmatch_player_stats": {
+                "player_rows": [{"player_id": "p1", "minutes": 90, "starter": True}]
+            },
+        }
+    }
+    merged = _merge_source_observation(
+        original, incoming, "feed-b", "https://example.com/feed-b",
+        "match-3", "EPL",
+    )
+    blocks = merged["_block_payloads"]
+    assert blocks["16_postmatch_team_stats"]["shots"] == {"home": 15, "away": 9}
+    assert blocks["16_postmatch_team_stats"]["corners"] == {"home": 7, "away": 3}
+    assert blocks["16_postmatch_team_stats"]["fouls"] == {"home": 8, "away": 12}
+    assert blocks["17_postmatch_player_stats"]["player_rows"][0]["player_id"] == "p1"
+    assert any(
+        item.get("field") == "_block_payloads.16_postmatch_team_stats.corners.home"
+        for item in merged["_field_conflicts"]
+    )
