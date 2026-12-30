@@ -45,7 +45,8 @@ DATA_BLOCKS: dict[str, dict[str, Any]] = {
         "consecutive_appearances", "consecutive_substitute_appearances",
         "substitute_to_start_count"]},
     "10_lineup": {"name": "阵容信息", "phase": "pre", "fields": [
-        "lineup_confirmed", "lineup_published_at", "formation", "starting_xi",
+        "lineup_confirmed", "lineup_observed_at", "lineup_source_status",
+        "lineup_observation_status", "lineup_published_at", "formation", "starting_xi",
         "substitutes", "player_positions", "shirt_numbers", "captain",
         "absent_players", "injury_suspension_list", "expected_starting_xi", "expected_lineup_status"]},
     "11_squad_strength": {"name": "阵容强度", "phase": "pre", "fields": [
