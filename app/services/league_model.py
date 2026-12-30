@@ -16,7 +16,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.leagues import get_league
+from app.leagues import LEAGUES, get_league
 from app.models_history import HistoricalMatchRecord
 from app.models_trained import LeagueModelArtifact
 from app.services.crawler_training_bridge import (
