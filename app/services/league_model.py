@@ -928,12 +928,11 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         kickoff_utc = row.kickoff_utc
         # SQLite drops timezone metadata from DateTime(timezone=True); the
         # application stores these test/development timestamps in UTC.
-        if (
-            kickoff_utc is not None
-            and kickoff_utc.tzinfo is None
-            and getattr(getattr(db, "bind", None), "dialect", None) is not None
-            and db.bind.dialect.name == "sqlite"
-        ):
+        try:
+            storage_dialect = db.get_bind().dialect.name
+        except Exception:
+            storage_dialect = None
+        if kickoff_utc is not None and kickoff_utc.tzinfo is None and storage_dialect == "sqlite":
             kickoff_utc = kickoff_utc.replace(tzinfo=timezone.utc)
         record = _TrainingRecord(
             id=row.id,
