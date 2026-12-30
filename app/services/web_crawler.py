@@ -1417,10 +1417,16 @@ def audit_data_blocks(payload: dict[str, Any], blocks: dict[str, dict[str, Any]]
                 latest_quote_time = max(current_quote_times)
                 odds_quote_age_minutes = round((observation_time - latest_quote_time).total_seconds() / 60.0, 2)
                 time_valid = bool(time_valid is True and -5 <= odds_quote_age_minutes <= 30)
-        if block_key == "10_lineup" and payload.get("lineup_published_at"):
+        if block_key == "10_lineup" and (payload.get("lineup_published_at") or payload.get("lineup_observed_at")):
             try:
-                published_at = datetime.fromisoformat(str(payload.get("lineup_published_at")).replace("Z", "+00:00"))
-                time_valid = bool(kickoff_dt and published_at < kickoff_dt)
+                lineup_evidence_time = payload.get("lineup_published_at") or payload.get("lineup_observed_at")
+                published_at = datetime.fromisoformat(str(lineup_evidence_time).replace("Z", "+00:00"))
+                evidence_status = payload.get("lineup_source_status")
+                evidence_valid = (
+                    bool(payload.get("lineup_published_at"))
+                    or evidence_status == "third_party_complete_team_sheets_observed_before_kickoff"
+                )
+                time_valid = bool(evidence_valid and kickoff_dt and published_at < kickoff_dt)
             except ValueError:
                 time_valid = False
         if block_key in {"06_team_form", "07_team_technical_trends", "08_player_form", "09_player_workload", "12_schedule_density", "13_table_pressure"}:
