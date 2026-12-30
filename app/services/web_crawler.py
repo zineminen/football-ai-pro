@@ -1441,6 +1441,8 @@ def _compact_derivation_payload(
         "match_date": match_day.isoformat() if match_day else payload.get("match_date"),
         "kickoff_utc": payload.get("kickoff_utc"),
         "match_status": payload.get("match_status"),
+        "is_adult_competition": payload.get("is_adult_competition"),
+        "competition": payload.get("competition"),
         "result_label": payload.get("result_label"),
         "home_team": payload.get("home_team"),
         "away_team": payload.get("away_team"),
@@ -3200,7 +3202,7 @@ async def _collect_registered_sources_unlocked(
             source_results.append(result)
     derived_records_updated = 0
     block_quality_counts: dict[str, dict[str, int]] = {}
-    derivation_version = "2026-12-month-window-v2-adult-only"
+    derivation_version = "2026-12-month-window-v3-adult-metadata"
     derivation_filter = (
         CrawlerRecord.league_key == key,
         CrawlerRecord.canonical_match_key.is_not(None),
