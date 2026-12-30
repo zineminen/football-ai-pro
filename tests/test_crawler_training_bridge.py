@@ -121,6 +121,19 @@ def test_pre_match_technical_trends_and_player_form_pass_training_quality_gate()
                     "away": [[{"minutes": 85, "xg": 0.1}]],
                 },
             },
+            "pre_match_lineup": {
+                "lineup_confirmed": True,
+                "lineup_published_at": "2026-12-21T12:00:00+00:00",
+                "starting_xi": {"home": ["home-player"], "away": ["away-player"]},
+            },
+            "pre_match_odds_quotes": [{
+                "source_quote_timestamp": "2026-12-21T10:00:00+00:00",
+                "decimal_odds": {"home": 2.1, "draw": 3.2, "away": 3.5},
+            }],
+            "postmatch_player_stats": [
+                {"player_id": f"player-{index}", "team": "home", "minutes": 90}
+                for index in range(10)
+            ],
         },
     )
     eligible, feature_family_count = _training_data_quality(record)
