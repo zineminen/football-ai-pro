@@ -88,6 +88,8 @@ def add_history(db, count=120, include_half_time=False, league_key="EPL", eviden
                     },
                 },
                 "pre_match_odds_quotes": [{
+                    "market_type": "european_1x2",
+
                     "source_quote_timestamp": (start + timedelta(days=i) - timedelta(hours=2)).isoformat(),
                     "decimal_odds": {"home": 2.1, "draw": 3.2, "away": 3.5},
                 }],
@@ -892,6 +894,8 @@ def test_model_trains_on_eligible_subset_without_waiting_for_all_history_enrichm
             },
         }
         raw["pre_match_odds_quotes"] = [{
+            "market_type": "european_1x2",
+
             "source_quote_timestamp": observed_at,
             "decimal_odds": {"home": 2.1, "draw": 3.2, "away": 3.5},
         }]
