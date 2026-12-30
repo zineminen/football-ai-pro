@@ -546,8 +546,10 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                     kickoff = existing.kickoff_utc
                 elif (
                     existing is not None
+                    and kickoff is not None
                     and payload.get("kickoff_precision") == "provider_exact"
                     and existing.kickoff_utc is not None
+                    and _aware(existing.kickoff_utc) is not None
                     and abs((kickoff - _aware(existing.kickoff_utc)).total_seconds()) <= 36 * 60 * 60
                 ):
                     # Replace only a date-only/placeholder archive time with a
