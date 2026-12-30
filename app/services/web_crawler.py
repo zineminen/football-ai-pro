@@ -3473,6 +3473,30 @@ async def _collect_registered_sources_unlocked(
                     )
                 elif summary_key not in history_training_summary:
                     history_training_summary[summary_key] = summary_value
+        # Drain a bounded slice of the existing quarantine backlog even when
+        # no source returned a new row this pass. This guarantees that already
+        # collected evidence is merged into history instead of waiting forever
+        # for another source update to touch the fixture.
+        try:
+            backlog_summary = promote_completed_crawler_history(key, max_records=50)
+            for summary_key, summary_value in backlog_summary.items():
+                if isinstance(summary_value, int) and not isinstance(summary_value, bool):
+                    history_training_summary[summary_key] = (
+                        history_training_summary.get(summary_key, 0) + summary_value
+                    )
+            history_training_summary["history_backfill_status"] = "completed"
+            logger.info(
+                "crawler history backlog league=%s promoted=%s partial=%s skipped_quality=%s",
+                key,
+                backlog_summary.get("history_promoted", 0),
+                backlog_summary.get("history_partial_enrichment", 0),
+                backlog_summary.get("history_skipped_quality", 0),
+            )
+        except Exception as backlog_exc:
+            history_training_summary["history_backfill_status"] = "failed"
+            history_training_summary["history_backfill_error"] = type(backlog_exc).__name__
+            logger.exception("crawler history backlog pass failed for league=%s", key)
+
         history_training_summary["history_promotion_status"] = "completed"
         logger.info(
             "crawler training promotion complete league=%s promoted=%s skipped_quality=%s skipped_identity=%s partial_enrichment=%s",
@@ -3506,4 +3530,4 @@ async def _collect_registered_sources_unlocked(
             "availability_collection": availability_summary,
             "baseline_refresh": baseline_refresh,
             "source_results": source_results,
-            "note": "Only completed adult fixtures with verified identity, corroborated result, and complete bilateral technical-stat plus player/market evidence are promoted into league-local training history; incomplete or conflicting records remain quarantined."}
+            "note": "Canonical fixture evidence is merged into history as it becomes available; only completed adult fixtures passing all six strict evidence families are marked training_eligible, while incomplete/conflicting fixtures remain quarantined."}
