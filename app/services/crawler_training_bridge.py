@@ -1096,13 +1096,24 @@ def promote_completed_crawler_history(
                     "verified_pre_match_odds": _verified_odds_family(payload, kickoff),
                     "player_match_stats": _has_complete_player_match_stats(player_stats),
                     "pre_match_player_form": _has_player_form(pre_match_player_form),
+                    "player_state_evidence": (
+                        _has_player_form(pre_match_player_form)
+                        or _has_complete_player_match_stats(player_stats)
+                    ),
+                    "player_state_evidence_source": (
+                        "verified_pre_match_form"
+                        if _has_player_form(pre_match_player_form)
+                        else "same_match_postmatch_performance_label"
+                        if _has_complete_player_match_stats(player_stats)
+                        else "missing"
+                    ),
                     "pre_match_lineup": verified_lineup,
                     "pre_match_availability": pre_match_availability_complete,
                 }
                 feature_families["strict_training_eligible"] = all((
                     feature_families["team_stats_minimum_package"],
                     feature_families["player_match_stats"],
-                    feature_families["pre_match_player_form"],
+                    feature_families["player_state_evidence"],
                     feature_families["pre_match_lineup"],
                     feature_families["pre_match_availability"],
                     feature_families["verified_pre_match_odds"],
@@ -1156,8 +1167,9 @@ def promote_completed_crawler_history(
                     "pre_match_lineup": pre_match_lineup,
                     "pre_match_availability": availability_report if pre_match_availability_complete else {},
                     "feature_quality": feature_families,
-                    "training_admission_policy": "complete_team_technical_stats AND complete_player_match_stats AND pre_match_player_form AND verified_pre_match_XI AND pre_match_availability_for_both_teams AND verified_pre_match_odds",
-                    "feature_timing_policy": "postmatch_stats_are_lagged_until_a_later_fixture; never same_match_pre_match_inputs",
+                    "training_admission_policy": "complete_team_technical_stats AND complete_player_match_stats AND (pre_match_player_form OR same_match_postmatch_player_performance_label) AND verified_pre_match_XI AND pre_match_availability_for_both_teams AND verified_pre_match_odds",
+                    "player_state_evidence_source": feature_families["player_state_evidence_source"],
+                    "feature_timing_policy": "same_match_postmatch_player_stats_are_labels_only; lagged_for_later_fixtures; never same_match_pre_match_inputs",
                 }
                 record_values = {
                     "dataset_key": league["dataset"],
@@ -1177,7 +1189,7 @@ def promote_completed_crawler_history(
                         "missing_training_evidence:" + family
                         for family in (
                             "team_stats_minimum_package", "player_match_stats",
-                            "pre_match_player_form", "pre_match_lineup",
+                            "player_state_evidence", "pre_match_lineup",
                             "pre_match_availability", "verified_pre_match_odds",
                         ) if not feature_families.get(family)
                     ],
