@@ -430,7 +430,7 @@ def test_canonical_fixture_aggregation_combines_evidence_from_sibling_quarantine
         "_source_observations": [{"source": "results-a", "provider": "publisher-a"}],
     }
     sibling = SimpleNamespace(payload={
-        "home_team": "Liverpool FC",
+        "home_team": "Liverpool",
         "away_team": "Arsenal",
         "is_adult_competition": True,
         "postmatch_team_stats": {"corners": {"home": 7, "away": 3}},
