@@ -1422,9 +1422,12 @@ def audit_data_blocks(payload: dict[str, Any], blocks: dict[str, dict[str, Any]]
                     numeric_issues.append(f"{nested_field}:over_100")
                 if ("odds" in nested_field or "price" in nested_field) and item <= 1:
                     numeric_issues.append(f"{nested_field}:decimal_odds_not_above_1")
+                # Player-form/workload blocks store cumulative minutes across
+                # multiple prior appearances, not a single-match duration.
+                minutes_limit = 650 if block_key == "08_player_form" else 900 if block_key == "09_player_workload" else 130
                 if "minute" in nested_field and item > 130:
                     numeric_issues.append(f"{nested_field}:minute_out_of_range")
-                if "minutes" in nested_field and item > 130:
+                if "minutes" in nested_field and item > minutes_limit:
                     numeric_issues.append(f"{nested_field}:minutes_out_of_range")
         source_independence_ok = len(independent_sources) >= 2 or block_key == "20_data_quality"
         if block_key == "20_data_quality":
