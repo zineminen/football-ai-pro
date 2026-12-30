@@ -100,20 +100,20 @@ def test_pre_match_technical_trends_and_player_form_pass_training_quality_gate()
     from types import SimpleNamespace
     from app.services.league_model import _training_data_quality
 
+    kickoff = datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc)
     snapshot_dates = {
         "_derived_max_input_match_date": "2026-12-18",
         "_derived_as_of_match_date": "2026-12-20",
     }
     record = SimpleNamespace(
-        kickoff_utc=datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc),
+        kickoff_utc=kickoff,
         home_team_id="home", away_team_id="away", home_score=2, away_score=1,
         raw_record={
-            "pre_match_team_technical_trends": {
-                **snapshot_dates,
+            "postmatch_team_stats": {
                 "shots": {"home": 14, "away": 10},
                 "shots_on_target": {"home": 5, "away": 3},
                 "corners": {"home": 6, "away": 4},
-                "rolling_possession": {"home": 55, "away": 45},
+                "possession": {"home": 55, "away": 45},
             },
             "pre_match_player_form": {
                 **snapshot_dates,
@@ -122,23 +122,17 @@ def test_pre_match_technical_trends_and_player_form_pass_training_quality_gate()
                     "away": [[{"minutes": 85, "starter": True} for _ in range(5)] for _ in range(8)],
                 },
             },
-            "postmatch_team_stats": {
-                "shots": {"home": 14, "away": 10},
-                "shots_on_target": {"home": 5, "away": 3},
-                "corners": {"home": 6, "away": 4},
-                "possession": {"home": 55, "away": 45},
-            },
             "pre_match_lineup": {
                 "lineup_confirmed": True,
                 "lineup_published_at": "2026-12-21T12:00:00+00:00",
                 "starting_xi": {
-                    "home": [{"player_id": f"home-xi-{p}"} for p in range(11)],
-                    "away": [{"player_id": f"away-xi-{p}"} for p in range(11)],
+                    "home": [{"player_id": f"h-{n}", "player_name": f"Home {n}"} for n in range(11)],
+                    "away": [{"player_id": f"a-{n}", "player_name": f"Away {n}"} for n in range(11)],
                 },
             },
             "pre_match_availability": {
                 "source_status": "third_party_reported",
-                "observed_at": "2026-12-21T11:00:00+00:00",
+                "observed_at": "2026-12-21T12:30:00+00:00",
                 "teams": {
                     "home": {"status": "third_party_reported"},
                     "away": {"status": "third_party_reported"},
@@ -150,15 +144,11 @@ def test_pre_match_technical_trends_and_player_form_pass_training_quality_gate()
             }],
             "postmatch_player_stats": [
                 {
-                    "player_id": f"{side}-player-{index}",
-                    "side": side,
-                    "name": f"{side} player {index}",
-                    "team": side,
-                    "minutes": 90,
-                    "starter": index < 9,
+                    "player_id": f"{side}-{index}", "name": f"{side} player {index}",
+                    "team": "Home FC" if side == "H" else "Away FC",
+                    "side": side, "minutes": 90, "starter": True,
                 }
-                for side in ("home", "away")
-                for index in range(9)
+                for side in ("H", "A") for index in range(11)
             ],
         },
     )
@@ -167,7 +157,7 @@ def test_pre_match_technical_trends_and_player_form_pass_training_quality_gate()
     assert feature_family_count == 6
 
 
-def test_same_day_enrichment_is_ignored_but_verified_result_remains_trainable():
+def test_same_day_enrichment_cannot_replace_missing_mandatory_evidence():
     from datetime import datetime, timezone
     from types import SimpleNamespace
     from app.services.league_model import _training_data_quality
@@ -188,14 +178,13 @@ def test_same_day_enrichment_is_ignored_but_verified_result_remains_trainable():
                 "_derived_max_input_match_date": "2026-12-18",
                 "_derived_as_of_match_date": "2026-12-20",
                 "player_last10_appearances": {
-                    "home": [[{"minutes": 90}]],
-                    "away": [[{"minutes": 85}]],
+                    "home": [[{"minutes": 90, "starter": True} for _ in range(5)] for _ in range(8)],
+                    "away": [[{"minutes": 85, "starter": True} for _ in range(5)] for _ in range(8)],
                 },
             },
         },
     )
     eligible, _ = _training_data_quality(record)
-    # Same-day technical/player inputs cannot complete the required evidence set.
     assert eligible is False
 
 
