@@ -149,12 +149,16 @@ def _training_data_quality(record: Any) -> tuple[bool, int]:
     availability_complete = (
         isinstance(availability, dict)
         and availability.get("source_status") == "third_party_reported"
-        and availability_time is not None
-        and availability_time < kickoff
         and isinstance(availability_teams, dict)
         and all(
             isinstance(availability_teams.get(side), dict)
             and availability_teams[side].get("status") == "third_party_reported"
+            and (
+                _evidence_aware(availability_teams[side].get("observed_at")) or availability_time
+            ) is not None
+            and (
+                _evidence_aware(availability_teams[side].get("observed_at")) or availability_time
+            ) < kickoff
             for side in ("home", "away")
         )
     )
