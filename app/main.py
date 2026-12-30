@@ -5,7 +5,8 @@ import os
 import secrets
 import logging
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Depends, HTTPException, Header
 from fastapi.responses import HTMLResponse
@@ -358,7 +359,7 @@ async function loadReadyMatches(){
  readyRefresh.disabled=true;
  try{
   if(!readyDate.value){const now=new Date();readyDate.value=localDateKey(now);}
-  const data=await fetchJson('/v1/matches/ready');
+  const data=await fetchJson('/v1/matches/ready?date='+encodeURIComponent(readyDate.value));
   readyMatchesCache=Array.isArray(data.matches)?data.matches:[];
   renderReadyMatches();
  }catch(e){
@@ -1366,22 +1367,27 @@ def leagues():
 
 
 @app.get("/v1/matches/ready")
-def ready_matches(db: Session = Depends(get_db)):
-    """List all upcoming adult target-league fixtures and annotate snapshot readiness."""
+def ready_matches(date: str | None = None, db: Session = Depends(get_db)):
+    """List upcoming target-league fixtures, optionally scoped to an ET calendar day."""
     now = datetime.now(timezone.utc)
-    candidates = (
-        db.query(Match)
-        .filter(
-            Match.status.in_(["scheduled", "not_started"]),
-            Match.kickoff_utc.is_not(None),
-            Match.kickoff_utc > now,
-            Match.is_adult_competition.is_(True),
-            Match.league_key.in_(MODEL_LEAGUES),
-        )
-        .order_by(Match.kickoff_utc.asc())
-        .limit(300)
-        .all()
+    query = db.query(Match).filter(
+        Match.status.in_(["scheduled", "not_started"]),
+        Match.kickoff_utc.is_not(None),
+        Match.kickoff_utc > now,
+        Match.is_adult_competition.is_(True),
+        Match.league_key.in_(MODEL_LEAGUES),
     )
+    if date:
+        try:
+            local_start = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=ZoneInfo("America/New_York"))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="date must use YYYY-MM-DD format")
+        local_end = local_start + timedelta(days=1)
+        query = query.filter(
+            Match.kickoff_utc >= local_start.astimezone(timezone.utc),
+            Match.kickoff_utc < local_end.astimezone(timezone.utc),
+        )
+    candidates = query.order_by(Match.kickoff_utc.asc()).limit(1000).all()
     listed = []
     required_sections = {"fixture", "recent_form", "team_statistics"}
     for match in candidates:
