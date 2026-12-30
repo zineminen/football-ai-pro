@@ -468,12 +468,18 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                 str(row.canonical_match_key) for row in rows
                 if row.canonical_match_key
             ]
+            exact_kickoff_by_match = {}
+            for row in rows:
+                row_payload = row.payload if isinstance(row.payload, dict) else {}
+                if row_payload.get("kickoff_precision") == "provider_exact":
+                    exact_kickoff = _aware(row_payload.get("kickoff_utc"))
+                    if exact_kickoff is not None and row.canonical_match_key:
+                        exact_kickoff_by_match[str(row.canonical_match_key)] = exact_kickoff
             odds_by_match: dict[str, list[dict[str, Any]]] = {}
             if batch_match_keys:
                 odds_rows = db.scalars(select(OddsMarketSnapshot).where(
                     OddsMarketSnapshot.league_key == key,
                     OddsMarketSnapshot.canonical_match_key.in_(batch_match_keys),
-                    OddsMarketSnapshot.is_pre_kickoff.is_(True),
                     OddsMarketSnapshot.quality_status.in_(("accessible", "opening_observed")),
                 ).order_by(OddsMarketSnapshot.captured_at.asc())).all()
                 for odds_row in odds_rows:
@@ -481,7 +487,13 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                         continue
                     captured_at = _aware(odds_row.captured_at)
                     odds_kickoff = _aware(odds_row.kickoff_utc)
-                    if captured_at is None or odds_kickoff is None or captured_at >= odds_kickoff:
+                    match_key = str(odds_row.canonical_match_key)
+                    reference_kickoff = exact_kickoff_by_match.get(match_key) or odds_kickoff
+                    if captured_at is None or odds_kickoff is None or reference_kickoff is None:
+                        continue
+                    if abs((reference_kickoff - odds_kickoff).total_seconds()) > 36 * 60 * 60:
+                        continue
+                    if captured_at >= reference_kickoff:
                         continue
                     raw_odds = odds_row.raw_payload or {}
                     quote_time = raw_odds.get("source_quote_timestamp") or raw_odds.get("source_opening_timestamp") or captured_at.isoformat()
