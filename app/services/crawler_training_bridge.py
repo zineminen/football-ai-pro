@@ -522,6 +522,7 @@ def _aggregate_canonical_evidence(
     evidence_fields = (
         "result_label", "match_status", "kickoff_utc", "competition",
         "postmatch_team_stats", "postmatch_player_stats",
+        "postmatch_official_lineup", "official_match_report_lineup",
         "derived_player_form", "derived_team_technical_trends",
         "derived_as_of_match_date", "derived_max_input_match_date",
         "lineup_confirmed", "lineup_observed_at", "lineup_source_status",
