@@ -644,3 +644,55 @@ def test_history_merge_fills_missing_fields_and_records_conflicts_without_overwr
         and item["observed_at"] == "2026-12-20T10:00:00+00:00"
         for item in conflicts
     )
+
+
+def test_identity_verified_fixture_without_score_is_saved_as_non_trainable_partial():
+    from datetime import datetime, timezone
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import sessionmaker
+    from app.database import Base
+    from app.models_history import HistoricalMatchRecord
+    from app.services.crawler_training_bridge import _persist_identity_verified_partial
+    from app.services.web_crawler import CrawlerRecord
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    kickoff = datetime(2026, 12, 20, 15, 0, tzinfo=timezone.utc)
+    canonical = "EPL:2026-12-20:liverpool:arsenal"
+    payload = {
+        "is_adult_competition": True,
+        "match_status": "finished",
+        "home_team": "Liverpool",
+        "away_team": "Arsenal",
+        "_block_payloads": {"16_postmatch_team_stats": {"shots": {"home": 12, "away": 8}}},
+        "_source_observations": [{"source": "stats-provider", "observed_at": kickoff.isoformat()}],
+    }
+    with factory() as db:
+        crawler = CrawlerRecord(
+            league_key="EPL", source_name="stats-provider",
+            source_url="https://example.com/match",
+            source_record_id="fixture-1", canonical_match_key=canonical,
+            canonical_identity_checked=True, status="quarantined",
+            quality_score=90, reasons=[], payload=payload, pulled_at=kickoff,
+        )
+        db.add(crawler)
+        db.flush()
+        saved = _persist_identity_verified_partial(
+            db, "EPL", "epl", crawler, payload, canonical,
+            "Liverpool", "Arsenal", "liverpool", "arsenal", kickoff,
+            reason="verified_final_score_missing",
+        )
+        assert saved is True
+        db.commit()
+        record = db.scalar(select(HistoricalMatchRecord).where(
+            HistoricalMatchRecord.league_key == "EPL",
+            HistoricalMatchRecord.provider_match_id.startswith("crawler:"),
+        ))
+        assert record is not None
+        assert record.home_score is None and record.away_score is None
+        assert record.training_eligible is False
+        assert record.validation_status == "quarantined"
+        assert record.raw_record["identity_verified"] is True
+        assert record.raw_record["canonical_data_blocks"]["16_postmatch_team_stats"]
+        assert "verified_final_score_missing" in record.quarantine_reasons
