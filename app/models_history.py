@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import String, DateTime, Boolean, Integer, JSON, UniqueConstraint
+from sqlalchemy import String, DateTime, Boolean, Integer, JSON, UniqueConstraint, Index
 from sqlalchemy.orm import Mapped, mapped_column
 from app.database import Base
 
@@ -10,6 +10,7 @@ class HistoricalMatchRecord(Base):
     __table_args__ = (
         UniqueConstraint("league_key", "provider_match_id",
                          name="uq_history_league_provider_match"),
+        Index("ix_history_league_training_eligible", "league_key", "training_eligible"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -29,6 +30,7 @@ class HistoricalMatchRecord(Base):
     validation_status: Mapped[str] = mapped_column(String(24), index=True)
     quarantine_reasons: Mapped[list] = mapped_column(JSON, default=list)
     record_fingerprint: Mapped[str] = mapped_column(String(64))
+    training_eligible: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
     raw_record: Mapped[dict] = mapped_column(JSON, default=dict)
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     imported_at: Mapped[datetime] = mapped_column(
