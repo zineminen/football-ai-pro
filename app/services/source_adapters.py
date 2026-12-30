@@ -327,6 +327,26 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                     "14_odds": ["publication_time_1x2_odds", "source_quote_date", "quote_time_status"],
                 },
             })
+        if league == "EFL_CHAMPIONSHIP":
+            feeds.append({
+                "name": "MinMaxxxer Betfair Exchange closing odds 2025-26",
+                "provider": "minmaxxxer",
+                "refresh_interval_minutes": 10080,
+                "missing_retry_interval_minutes": 10080,
+                "url": "https://huggingface.co/datasets/minmaxxxer/betfair-exchange-closing-odds-2025-26/resolve/main/betfair_exchange_closing_odds_2025_26.csv",
+                "format": "csv",
+                "record_kind": "minmaxxxer_betfair_closing_odds",
+                "historical_only": True,
+                "identity_only_date": True,
+                "allow_finished_identity_only": True,
+                "competition_scope": "adult_men_first_team",
+                "data_categories": ["14_odds"],
+                "provided_fields": {"14_odds": ["betfair_exchange_closing_1x2_odds", "closing_market_probabilities"]},
+                "source_license": "CC-BY-4.0",
+                "source_attribution": "MinMaxxxer, Betfair Exchange closing odds 2025-26",
+                "source_description": "Last Betfair Exchange price before the match start; exact price timestamp is not published.",
+                "league_filter": "EFL Championship",
+            })
         # SportMonks (HTTP 403) and Understat (invalid JSON responses)
         # are intentionally removed from the public crawler registry.
         registry[league] = feeds
@@ -1405,6 +1425,102 @@ def _parse_minmaxxxer_opening_odds_records(records: list[dict[str, Any]],
     return output
 
 
+
+def _parse_minmaxxxer_betfair_closing_odds(records: list[dict[str, Any]],
+                                            source_config: dict[str, Any],
+                                            league_key: str | None) -> list[dict[str, Any]]:
+    """Parse CC-BY Betfair Exchange closing prices; preserve unknown quote clock time."""
+    if not league_key:
+        return []
+    expected_league = str(source_config.get("league_filter") or "").strip().casefold()
+    output: list[dict[str, Any]] = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        if str(record.get("sport") or "").strip().casefold() != "soccer":
+            continue
+        if str(record.get("league") or "").strip().casefold() != expected_league:
+            continue
+        if str(record.get("season") or "").strip() not in {"2025-2026", "2025-26"}:
+            continue
+        home = str(record.get("home") or "").strip()
+        away = str(record.get("away") or "").strip()
+        kickoff_raw = str(record.get("start_time_utc") or "").strip()
+        if not home or not away or not kickoff_raw:
+            continue
+        try:
+            kickoff = datetime.fromisoformat(kickoff_raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if kickoff.tzinfo is None or kickoff.utcoffset() is None:
+            continue
+        odds: dict[str, float] = {}
+        valid = True
+        for side, field in (("home", "close_home"), ("draw", "close_draw"), ("away", "close_away")):
+            try:
+                value = float(record.get(field))
+            except (TypeError, ValueError):
+                valid = False
+                break
+            if value <= 1:
+                valid = False
+                break
+            odds[side] = value
+        if not valid or set(odds) != {"home", "draw", "away"}:
+            continue
+        match_id = str(record.get("match_id") or "").strip()
+        match_date = str(record.get("date") or kickoff.date().isoformat()).strip()[:10]
+        row = {
+            "source_record_id": match_id or f"minmaxxxer-betfair:{league_key}:{kickoff.date()}:{_team_key(home)}:{_team_key(away)}",
+            "source_match_id": match_id or None,
+            "match_id": match_id or None,
+            "competition": source_config.get("league_filter"),
+            "competition_category": "adult_men_first_team",
+            "is_adult_competition": True,
+            "home_team": home,
+            "away_team": away,
+            "kickoff_utc": kickoff.astimezone(timezone.utc).isoformat(),
+            "match_date": match_date,
+            "match_status": "finished",
+            "historical_only": True,
+            "identity_only_date": True,
+            "_data_categories": ["14_odds"],
+            "_odds_quotes": [{
+                "bookmaker": "Betfair Exchange",
+                "market_type": "european_1x2",
+                "handicap_line": None,
+                "decimal_odds": odds,
+                "source_marks_opening": False,
+                "source_marks_closing": True,
+                "source_quote_timestamp": None,
+                "captured_at": None,
+                "raw": {
+                    "quote_role": "closing",
+                    "source_quote_time_status": "closing_confirmed_by_dataset_description_exact_time_not_published",
+                    "source_description": source_config.get("source_description"),
+                    "source_license": source_config.get("source_license"),
+                    "source_attribution": source_config.get("source_attribution"),
+                    "source_match_id": match_id or None,
+                    "source_market_probabilities": {
+                        "home": record.get("prob_home"),
+                        "draw": record.get("prob_draw"),
+                        "away": record.get("prob_away"),
+                    },
+                    "overround_pct": record.get("overround_pct"),
+                },
+            }],
+        }
+        try:
+            row["result_label"] = {
+                "home_score": int(float(record.get("home_score"))),
+                "away_score": int(float(record.get("away_score"))),
+            }
+        except (TypeError, ValueError):
+            pass
+        output.append(row)
+    return output
+
+
 def parse_source_payload(payload: bytes, content_type: str, fmt: str,
                          field_map: dict[str, str] | None = None,
                          source_config: dict[str, Any] | None = None,
@@ -1449,6 +1565,8 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
     record_kind = source_config.get("record_kind")
     if record_kind == "minmaxxxer_opening_odds":
         return _parse_minmaxxxer_opening_odds_records(records, source_config, league_key)
+    if record_kind == "minmaxxxer_betfair_closing_odds":
+        return _parse_minmaxxxer_betfair_closing_odds(records, source_config, league_key)
     if record_kind == "oddslike_history":
         return _parse_oddslike_history_records(records, source_config, league_key)
     if record_kind == "understat_shot_map":
