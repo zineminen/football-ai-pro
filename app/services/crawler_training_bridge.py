@@ -546,24 +546,71 @@ def _aggregate_canonical_evidence(
     return result
 
 
-def _merge_nonempty_json(old: Any, new: Any) -> Any:
-    """Recursively merge JSON evidence without replacing populated values by empties."""
+def _merge_nonempty_json(
+    old: Any, new: Any, path: str = "",
+    conflicts: list[dict[str, Any]] | None = None,
+    incoming_source: str = "public_crawler_multi_source",
+    incoming_source_url: str | None = None,
+    observed_at: str | None = None,
+) -> Any:
+    """Fill historical gaps while preserving old values and recording conflicts."""
+    if old is None or old == "" or old == [] or old == {}:
+        return new
+    if new is None or new == "" or new == [] or new == {}:
+        return old
+    conflicts = conflicts if conflicts is not None else []
     if isinstance(old, dict) and isinstance(new, dict):
         merged = dict(old)
         for field, value in new.items():
             if value is None or value == "" or value == [] or value == {}:
                 continue
-            merged[field] = _merge_nonempty_json(merged.get(field), value)
+            merged[field] = _merge_nonempty_json(
+                merged.get(field), value, f"{path}.{field}" if path else str(field),
+                conflicts, incoming_source, incoming_source_url, observed_at,
+            )
         return merged
     if isinstance(old, list) and isinstance(new, list):
         merged = list(old)
-        for value in new:
-            if value not in merged:
-                merged.append(value)
+        identity_fields = {"postmatch_player_stats", "player_rows", "players", "starting_xi", "expected_starting_xi", "substitutes"}
+        if path.rsplit(".", 1)[-1] in identity_fields:
+            for item in new:
+                if not isinstance(item, dict):
+                    if item not in merged:
+                        merged.append(item)
+                    continue
+                identity = item.get("player_id") or item.get("id") or item.get("player")
+                found = next((
+                    index for index, previous in enumerate(merged)
+                    if isinstance(previous, dict)
+                    and identity not in (None, "")
+                    and str(previous.get("player_id") or previous.get("id") or previous.get("player") or "") == str(identity)
+                ), None)
+                if found is None:
+                    if item not in merged:
+                        merged.append(item)
+                else:
+                    merged[found] = _merge_nonempty_json(
+                        merged[found], item, f"{path}[{identity}]", conflicts,
+                        incoming_source, incoming_source_url, observed_at,
+                    )
+            return merged
+        for item in new:
+            if item not in merged:
+                merged.append(item)
         return merged
-    if new is None or new == "" or new == [] or new == {}:
-        return old
-    return new
+    if old != new:
+        conflict = {
+            "field": path or "raw_record",
+            "existing_value": old,
+            "incoming_value": new,
+            "incoming_source": incoming_source,
+            "incoming_source_url": incoming_source_url,
+            "observed_at": observed_at,
+            "resolution": "existing_value_retained_pending_independent_verification",
+        }
+        if conflict not in conflicts:
+            conflicts.append(conflict)
+    return old
 
 
 def promote_completed_crawler_history(
@@ -982,7 +1029,24 @@ def promote_completed_crawler_history(
                 # Incomplete historical records must remain in quarantine; only
                 # the fully qualified aggregate is written to the history table.
                 old_raw = dict(existing.raw_record or {}) if existing is not None else {}
-                merged_raw = _merge_nonempty_json(old_raw, raw)
+                incoming_observations = raw.get("source_observations") or []
+                latest_observation = max(
+                    (item for item in incoming_observations if isinstance(item, dict)),
+                    key=lambda item: str(item.get("observed_at") or ""),
+                    default={},
+                )
+                merge_conflicts = list(old_raw.get("_field_conflicts") or [])
+                for item in (raw.get("_field_conflicts") or []):
+                    if item not in merge_conflicts:
+                        merge_conflicts.append(item)
+                merged_raw = _merge_nonempty_json(
+                    old_raw, raw, conflicts=merge_conflicts,
+                    incoming_source=str(latest_observation.get("source") or "public_crawler_multi_source"),
+                    incoming_source_url=latest_observation.get("source_url"),
+                    observed_at=str(latest_observation.get("observed_at") or now.isoformat()),
+                )
+                if merge_conflicts:
+                    merged_raw["_field_conflicts"] = merge_conflicts
                 from types import SimpleNamespace
                 from app.services.league_model import _training_data_quality
                 if (existing is not None and existing.home_score is not None
