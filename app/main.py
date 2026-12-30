@@ -34,36 +34,75 @@ from app.services.web_crawler import router as web_crawler_router, collect_regis
 
 logger = logging.getLogger(__name__)
 
-Base.metadata.create_all(bind=engine)
-# create_all creates new tables but does not add columns to an existing table.
-# Keep this additive migration safe for both PostgreSQL and SQLite deployments.
-with engine.begin() as connection:
-    season_catalog_columns = {column["name"] for column in inspect(connection).get_columns("sportradar_season_catalogs")} if "sportradar_season_catalogs" in inspect(connection).get_table_names() else set()
-    if "schedule_offsets" not in season_catalog_columns:
-        connection.execute(text("ALTER TABLE sportradar_season_catalogs ADD COLUMN schedule_offsets JSON"))
-    crawler_tables = set(inspect(connection).get_table_names())
-    if "historical_match_records" in crawler_tables:
-        history_columns = {column["name"] for column in inspect(connection).get_columns("historical_match_records")}
-        if "training_eligible" not in history_columns:
-            connection.execute(text(
-                "ALTER TABLE historical_match_records "
-                "ADD COLUMN training_eligible BOOLEAN NOT NULL DEFAULT FALSE"
-            ))
-        connection.execute(text(
-            "CREATE INDEX IF NOT EXISTS ix_history_league_training_eligible "
-            "ON historical_match_records (league_key, training_eligible)"
-        ))
-    if "crawler_quarantine_records" in crawler_tables:
-        crawler_columns = {column["name"] for column in inspect(connection).get_columns("crawler_quarantine_records")}
-        if "canonical_match_key" not in crawler_columns:
-            connection.execute(text("ALTER TABLE crawler_quarantine_records ADD COLUMN canonical_match_key VARCHAR(320)"))
-        if "canonical_identity_checked" not in crawler_columns:
-            connection.execute(text("ALTER TABLE crawler_quarantine_records ADD COLUMN canonical_identity_checked BOOLEAN DEFAULT FALSE"))
-        connection.execute(text(
-            "CREATE INDEX IF NOT EXISTS ix_crawler_quarantine_records_canonical_match_key "
-            "ON crawler_quarantine_records (league_key, canonical_match_key)"
-        ))
+_DB_SCHEMA_READY = False
+_DB_SCHEMA_LOCK = threading.Lock()
+
+
+def _initialize_database_once():
+    """Create tables and apply additive migrations after the database is reachable."""
+    global _DB_SCHEMA_READY
+    if _DB_SCHEMA_READY:
+        return
+    with _DB_SCHEMA_LOCK:
+        if _DB_SCHEMA_READY:
+            return
+        Base.metadata.create_all(bind=engine)
+        # create_all creates new tables but does not add columns to an existing table.
+        # Keep this additive migration safe for both PostgreSQL and SQLite deployments.
+        with engine.begin() as connection:
+            table_names = set(inspect(connection).get_table_names())
+            season_catalog_columns = (
+                {column["name"] for column in inspect(connection).get_columns("sportradar_season_catalogs")}
+                if "sportradar_season_catalogs" in table_names else set()
+            )
+            if "schedule_offsets" not in season_catalog_columns:
+                connection.execute(text("ALTER TABLE sportradar_season_catalogs ADD COLUMN schedule_offsets JSON"))
+            crawler_tables = set(inspect(connection).get_table_names())
+            if "historical_match_records" in crawler_tables:
+                history_columns = {column["name"] for column in inspect(connection).get_columns("historical_match_records")}
+                if "training_eligible" not in history_columns:
+                    connection.execute(text(
+                        "ALTER TABLE historical_match_records "
+                        "ADD COLUMN training_eligible BOOLEAN NOT NULL DEFAULT FALSE"
+                    ))
+                connection.execute(text(
+                    "CREATE INDEX IF NOT EXISTS ix_history_league_training_eligible "
+                    "ON historical_match_records (league_key, training_eligible)"
+                ))
+            if "crawler_quarantine_records" in crawler_tables:
+                crawler_columns = {column["name"] for column in inspect(connection).get_columns("crawler_quarantine_records")}
+                if "canonical_match_key" not in crawler_columns:
+                    connection.execute(text("ALTER TABLE crawler_quarantine_records ADD COLUMN canonical_match_key VARCHAR(320)"))
+                if "canonical_identity_checked" not in crawler_columns:
+                    connection.execute(text("ALTER TABLE crawler_quarantine_records ADD COLUMN canonical_identity_checked BOOLEAN DEFAULT FALSE"))
+                connection.execute(text(
+                    "CREATE INDEX IF NOT EXISTS ix_crawler_quarantine_records_canonical_match_key "
+                    "ON crawler_quarantine_records (league_key, canonical_match_key)"
+                ))
+        _DB_SCHEMA_READY = True
+
+
 app = FastAPI(title="Football AI Pro", version="3.10.0")
+
+@app.on_event("startup")
+async def initialize_database_on_startup():
+    """Do not crash the API process on a transient Render Postgres DNS outage."""
+    for attempt in range(4):
+        try:
+            await asyncio.to_thread(_initialize_database_once)
+            logger.info("database schema initialization complete")
+            return
+        except Exception as exc:
+            wait_seconds = min(20, 3 * (2 ** attempt))
+            logger.warning(
+                "database startup initialization unavailable attempt=%s error=%s retry_in=%ss",
+                attempt + 1, type(exc).__name__, wait_seconds,
+            )
+            if attempt < 3:
+                await asyncio.sleep(wait_seconds)
+    logger.error(
+        "database remains unavailable after bounded startup retries; API stays alive and collection loop will retry"
+    )
 # Legacy provider routers and their startup schedulers are intentionally not mounted.
 # Public multi-source web crawler is the sole collection entry point.
 app.include_router(odds_fusion_experiment_router)
@@ -118,6 +157,7 @@ async def _registered_collection_loop():
                 for db_attempt in range(4):
                     try:
                         def check_database():
+                            _initialize_database_once()
                             with SessionLocal() as db:
                                 db.execute(text("SELECT 1"))
                         await asyncio.to_thread(check_database)
