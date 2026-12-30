@@ -377,7 +377,12 @@ def _verified_odds_family(payload: dict[str, Any], kickoff: datetime) -> bool:
             or raw.get("source_opening_timestamp")
             or raw.get("captured_at")
         )
-        if timestamp is not None and timestamp < kickoff and isinstance(quote.get("decimal_odds"), dict):
+        decimal_odds = quote.get("decimal_odds") if isinstance(quote.get("decimal_odds"), dict) else {}
+        complete_1x2 = (
+            quote.get("market_type") == "european_1x2"
+            and all(_present(decimal_odds.get(side)) for side in ("home", "draw", "away"))
+        )
+        if timestamp is not None and timestamp < kickoff and complete_1x2:
             return True
         # Some licensed/public archives explicitly identify the first bookmaker
         # price as an opening quote but do not publish its exact clock time. Accept
@@ -387,16 +392,16 @@ def _verified_odds_family(payload: dict[str, Any], kickoff: datetime) -> bool:
             quote.get("source_marks_closing") is True
             and raw.get("quote_role") == "closing"
             and raw.get("source_quote_time_status") == "closing_confirmed_by_dataset_description_exact_time_not_published"
-            and isinstance(quote.get("decimal_odds"), dict)
-            and all(_present(quote["decimal_odds"].get(side)) for side in ("home", "draw", "away"))
+            and quote.get("market_type") == "european_1x2"
+            and complete_1x2
         ):
             return True
         if (
             quote.get("source_marks_opening") is True
             and raw.get("quote_role") == "opening"
             and raw.get("source_quote_time_status") == "opening_confirmed_by_dataset_label_exact_time_not_published"
-            and isinstance(quote.get("decimal_odds"), dict)
-            and all(_present(quote["decimal_odds"].get(side)) for side in ("home", "draw", "away"))
+            and quote.get("market_type") == "european_1x2"
+            and complete_1x2
         ):
             return True
     return False
