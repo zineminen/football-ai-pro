@@ -156,7 +156,9 @@ def _training_data_quality(record: Any) -> tuple[bool, int]:
     # be present for the same historical match. Player information must be
     # genuinely pre-match (player form plus a confirmed starting XI); post-match
     # player statistics alone cannot be used as a pre-match predictor.
-    player_information_complete = player_form_complete and lineup_complete
+    player_information_complete = (
+        player_form_complete and lineup_complete and player_stats_complete
+    )
     score = sum((
         technical_complete, player_information_complete, odds_complete,
         player_stats_complete, xg_complete,
