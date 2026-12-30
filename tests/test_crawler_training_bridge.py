@@ -333,3 +333,53 @@ def test_compact_derivation_payload_bounds_detailed_stats_to_date_window():
     assert after["result_label"]["home_score"] == 1
     assert after["postmatch_team_stats"] == {}
     assert after["postmatch_player_stats"] == []
+
+
+def test_block_evidence_is_materialized_for_historical_promotion():
+    from app.services.crawler_training_bridge import _materialize_block_evidence
+
+    payload = {
+        "postmatch_team_stats": {"shots": {"home": 12, "away": 7}},
+        "_block_payloads": {
+            "16_postmatch_team_stats": {
+                "shots": {"home": 10, "away": 6},
+                "shots_on_target": {"home": 4, "away": 2},
+                "corners": {"home": 5, "away": 3},
+                "possession": {"home": 58, "away": 42},
+            },
+            "17_postmatch_player_stats": {
+                "player_rows": [{
+                    "player_id": "p1", "name": "Player One",
+                    "minutes": 90, "starter": True, "side": "home",
+                    "team": "Home FC",
+                }],
+            },
+            "10_lineup": {
+                "lineup_confirmed": True,
+                "lineup_published_at": "2025-12-09T11:00:00+00:00",
+                "starting_xi": {"home": [{"player": "Player One"}]},
+            },
+        },
+    }
+    normalized = _materialize_block_evidence(payload)
+    assert normalized["postmatch_team_stats"]["shots"]["home"] == 12
+    assert normalized["postmatch_team_stats"]["shots_on_target"] == {"home": 4, "away": 2}
+    assert normalized["postmatch_team_stats"]["corners"] == {"home": 5, "away": 3}
+    assert normalized["postmatch_player_stats"][0]["player_id"] == "p1"
+    assert normalized["lineup_confirmed"] is True
+    assert "_block_payloads" in normalized
+
+
+def test_player_stats_team_side_uses_verified_team_ids():
+    from app.services.crawler_training_bridge import _normalized_player_match_stats
+
+    rows = _normalized_player_match_stats({
+        "home_team": "Home FC", "away_team": "Away FC",
+        "home_team_id": "h1", "away_team_id": "a1",
+        "postmatch_player_stats": [
+            {"player_id": "p1", "name": "Home Player", "team_id": "h1", "minutes": 90, "starter": True},
+            {"player_id": "p2", "name": "Away Player", "team_id": "a1", "minutes": 90, "starter": True},
+        ],
+    })
+    assert rows[0]["side"] == "home" and rows[0]["team"] == "Home FC"
+    assert rows[1]["side"] == "away" and rows[1]["team"] == "Away FC"
