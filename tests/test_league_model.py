@@ -897,6 +897,9 @@ def test_model_trains_on_eligible_subset_without_waiting_for_all_history_enrichm
         record.raw_record = raw
     db.commit()
 
+    from app.services.league_model import count_training_eligible_matches
+    assert count_training_eligible_matches(db, "EPL") == 100
+
     result = train_league_model(db, "EPL")
 
     # The 100 fully evidenced rows train immediately; the remaining 20
