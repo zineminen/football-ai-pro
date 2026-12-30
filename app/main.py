@@ -297,7 +297,7 @@ details{margin-top:12px;color:#52617d;font-size:12px}summary{cursor:pointer;font
 <section class="card"><h2>系统状态</h2><div id="status" class="status">新版页面已加载，正在连接后端…</div><small>公开网站由爬虫采集；Sportradar 仅通过已配置的授权接口读取赛季目录与官方赛程，不抓取其网站；API-Football 暂不参与本轮映射。</small></section>
 <section class="card"><h2>直接运行已核验比赛</h2>
 <p><small>按设备本地日期显示已登记的成年职业赛程；赛前快照缺失的比赛会保留在列表中并标注待补齐，未通过预测门槛时不会输出虚假概率。</small></p>
-<label for="readyDate">比赛日期（按设备本地时区）</label><input id="readyDate" type="date">
+<label for="readyDate">比赛日期（美国东部时间）</label><input id="readyDate" type="date">
 <label>当日成年职业比赛（快照未齐全的比赛也会显示）</label><select id="readyMatch"><option value="">正在读取比赛赛程…</option></select>
 <div class="grid"><button id="readyRefresh" type="button">刷新比赛列表</button><button id="readyRun" type="button" disabled>运行在线模型</button></div>
 <div id="readyResult" class="status" style="margin-top:12px">等待加载。</div><div id="enrichmentResult" class="status" style="margin-top:12px">选择比赛后自动读取伤停、首发和盘口数据状态。</div></section>
@@ -322,7 +322,13 @@ const TEAM_ZH={
 };
 function teamZh(name){const raw=String(name||'');if(TEAM_ZH[raw])return TEAM_ZH[raw];return raw.replace(/ FC$/,'足球俱乐部').replace(/ United$/,'联队');}
 function leagueZh(key){return LEAGUE_ZH[key]||key;}
-function localDateKey(value){const d=new Date(value);if(Number.isNaN(d.getTime()))return '';return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+const DISPLAY_TIME_ZONE='America/New_York';
+function localDateKey(value){
+ const d=new Date(value);if(Number.isNaN(d.getTime()))return '';
+ const parts=new Intl.DateTimeFormat('en-CA',{timeZone:DISPLAY_TIME_ZONE,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(d);
+ const fields=Object.fromEntries(parts.map(p=>[p.type,p.value]));
+ return fields.year+'-'+fields.month+'-'+fields.day;
+}
 function renderReadyMatches(){
  const day=readyDate.value;
  const matches=readyMatchesCache.filter(m=>localDateKey(m.kickoff_utc)===day);
@@ -330,7 +336,7 @@ function renderReadyMatches(){
  if(!matches.length){
   readySel.innerHTML='<option value="">该日期没有已登记的目标联赛比赛</option>';
   readyRun.disabled=true;
-  readyOut.innerHTML='<b>该日期暂无已登记赛程。</b><p>日期按设备本地时区筛选；刷新后会重新读取数据库中的成年职业比赛。</p>';
+  readyOut.innerHTML='<b>该日期暂无已登记赛程。</b><p>日期按美国东部时区筛选；刷新后会重新读取数据库中的成年职业比赛。</p>';
   enrichmentOut.textContent='选择比赛后自动读取伤停、首发和盘口数据状态。';
   return;
  }
@@ -341,7 +347,7 @@ function renderReadyMatches(){
   const o=document.createElement('option');
   o.value=m.match_id;
   o.dataset.ready=isReady?'true':'false';
-  o.textContent=leagueZh(m.league_key)+'｜'+teamZh(m.home_team)+' vs '+teamZh(m.away_team)+'｜'+new Date(m.kickoff_utc).toLocaleString()+(isReady?'｜赛前快照已就绪':'｜赛前快照待补齐');
+  o.textContent=leagueZh(m.league_key)+'｜'+teamZh(m.home_team)+' vs '+teamZh(m.away_team)+'｜'+new Date(m.kickoff_utc).toLocaleString('zh-CN',{timeZone:DISPLAY_TIME_ZONE})+(isReady?'｜赛前快照已就绪':'｜赛前快照待补齐');
   readySel.appendChild(o);
  }
  readyOut.innerHTML='<b>当日赛程：'+matches.length+' 场；基础赛前快照已就绪 '+readyCount+' 场。</b><p>未就绪的比赛仍可选择查看，但运行按钮会保持关闭，直到对应赛前快照通过核验。</p>';
@@ -351,7 +357,7 @@ async function loadReadyMatches(){
  readyOut.textContent='正在读取全部已登记的成年职业赛程…';
  readyRefresh.disabled=true;
  try{
-  if(!readyDate.value){const now=new Date();readyDate.value=localDateKey(now.toISOString());}
+  if(!readyDate.value){const now=new Date();readyDate.value=localDateKey(now);}
   const data=await fetchJson('/v1/matches/ready');
   readyMatchesCache=Array.isArray(data.matches)?data.matches:[];
   renderReadyMatches();
