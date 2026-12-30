@@ -426,11 +426,23 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                     and lineup_time < kickoff
                     and _has_complete_starting_xi(payload.get("starting_xi"))
                 )
+                availability_report = payload.get("availability_report") or {}
+                availability_time = _aware(availability_report.get("observed_at"))
+                availability_teams = availability_report.get("teams") or {}
+                pre_match_availability_complete = (
+                    availability_report.get("source_status") == "third_party_reported"
+                    and availability_time is not None
+                    and availability_time < kickoff
+                    and all(
+                        isinstance(availability_teams.get(side), dict)
+                        and availability_teams[side].get("status") == "third_party_reported"
+                        for side in ("home", "away")
+                    )
+                )
                 feature_families = {
-                    "team_stats_minimum_package": postmatch_stats_complete or prematch_trends_complete,
+                    "team_stats_minimum_package": postmatch_stats_complete,
                     "team_stats_source": (
-                        "verified_pre_match_derived_trends" if prematch_trends_complete
-                        else "same_match_postmatch_stats_lagged_for_future_fixtures"
+                        "same_match_postmatch_stats_lagged_for_future_fixtures"
                         if postmatch_stats_complete else "missing"
                     ),
                     "pre_match_technical_trends": prematch_trends_complete,
@@ -442,19 +454,19 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                     "player_match_stats": _has_complete_player_match_stats(player_stats),
                     "pre_match_player_form": _has_player_form(pre_match_player_form),
                     "pre_match_lineup": verified_lineup,
+                    "pre_match_availability": pre_match_availability_complete,
                 }
-                # Result-only admission is intentional: the baseline model
-                # derives pre-match Elo/form from earlier verified results.
-                # Optional feature families are recorded independently and
-                # enrich later retraining; none are fabricated or required.
-                feature_families["result_only_baseline"] = True
-                feature_families["optional_enrichment_count"] = sum((
-                    int(feature_families["team_stats_minimum_package"]),
-                    int(feature_families["verified_pre_match_odds"]),
-                    int(feature_families["player_match_stats"]),
-                    int(feature_families["pre_match_player_form"]),
-                    int(feature_families["pre_match_lineup"]),
+                feature_families["strict_training_eligible"] = all((
+                    feature_families["team_stats_minimum_package"],
+                    feature_families["player_match_stats"],
+                    feature_families["pre_match_player_form"],
+                    feature_families["pre_match_lineup"],
+                    feature_families["pre_match_availability"],
+                    feature_families["verified_pre_match_odds"],
                 ))
+                if not feature_families["strict_training_eligible"]:
+                    skipped_quality += 1
+                    continue
 
                 canonical = str(crawler.canonical_match_key or "")
                 provider_id = "crawler:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:56]
@@ -466,7 +478,8 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                 source_names = sorted(set(source_names))
                 pre_match_lineup = {
                     field: payload.get(field) for field in (
-                        "lineup_confirmed", "lineup_published_at", "formation",
+                        "lineup_confirmed", "lineup_published_at", "lineup_observed_at",
+                        "lineup_source_status", "lineup_observation_status", "formation",
                         "starting_xi", "substitutes", "absent_players",
                         "injury_suspension_list", "expected_starting_xi",
                     ) if _present(payload.get(field))
@@ -488,6 +501,7 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                         if isinstance(quote, dict) and _verified_odds_family({"_odds_quotes": [quote]}, kickoff)
                     ],
                     "pre_match_lineup": pre_match_lineup,
+                    "pre_match_availability": availability_report if pre_match_availability_complete else {},
                     "feature_quality": feature_families,
                     "training_admission_policy": "verified_result_identity_and_kickoff; optional_technical_player_lineup_odds_enrichment",
                     "feature_timing_policy": "postmatch_stats_are_lagged_until_a_later_fixture; never same_match_pre_match_inputs",
