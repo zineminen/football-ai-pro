@@ -212,6 +212,18 @@ def _verified_odds_family(payload: dict[str, Any], kickoff: datetime) -> bool:
         )
         if timestamp is not None and timestamp < kickoff and isinstance(quote.get("decimal_odds"), dict):
             return True
+        # Some licensed/public archives explicitly identify the first bookmaker
+        # price as an opening quote but do not publish its exact clock time. Accept
+        # only that labelled opening evidence; never fabricate a timestamp or infer
+        # pre-match status from a generic post-match capture time.
+        if (
+            quote.get("source_marks_opening") is True
+            and raw.get("quote_role") == "opening"
+            and raw.get("source_quote_time_status") == "opening_confirmed_by_dataset_label_exact_time_not_published"
+            and isinstance(quote.get("decimal_odds"), dict)
+            and all(_present(quote["decimal_odds"].get(side)) for side in ("home", "draw", "away"))
+        ):
+            return True
     return False
 
 
