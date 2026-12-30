@@ -19,7 +19,7 @@ from app.services.league_model import (
     train_league_model, MIN_TRAINING_MATCHES, MIN_RETRAIN_BATCH_MATCHES,
     MODEL_VERSION, count_training_eligible_matches,
 )
-from app.services.resource_gate import heavy_operation
+from app.services.resource_gate import acquire_heavy_operation, release_heavy_operation
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 log = logging.getLogger("fapro.worker")
@@ -77,11 +77,25 @@ def _execute(job_id: int) -> None:
             return
         league = job.league_key
         try:
-            log.info("training job waiting for memory gate job=%s league=%s", job.id, league)
-            with heavy_operation(f"training:{job.id}:{league}"):
-                log.info("training job acquired memory gate job=%s league=%s", job.id, league)
+            owner = f"training:{job.id}:{league}"
+            log.info("training job waiting for shared memory gate job=%s league=%s", job.id, league)
+            if not acquire_heavy_operation(owner, timeout=0):
+                # Another Render replica owns the global gate. Defer without
+                # consuming an attempt or spinning a second training workload.
+                job.status = "queued"
+                job.attempts = max(0, int(job.attempts or 0) - 1)
+                job.started_at = None
+                job.lease_owner = None
+                job.error = None
+                db.commit()
+                log.info("training job deferred; shared gate busy job=%s league=%s", job.id, league)
+                return
+            try:
+                log.info("training job acquired shared memory gate job=%s league=%s", job.id, league)
                 result = train_league_model(db, league)
-            log.info("training job released memory gate job=%s league=%s", job.id, league)
+            finally:
+                release_heavy_operation(owner)
+            log.info("training job released shared memory gate job=%s league=%s", job.id, league)
             db.refresh(job)
             job.result = result if isinstance(result, dict) else {"result": str(result)}
             if result.get("status") == "trained":
