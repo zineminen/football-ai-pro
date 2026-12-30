@@ -348,6 +348,8 @@ def _prioritize_fixture_identity_sources(sources: list[dict[str, Any]]) -> list[
         original_index, source = item
         name = str(source.get("name") or "")
         provider = str(source.get("provider") or "").strip().lower()
+        if name == "MinMaxxxer Betfair Exchange closing odds 2025-26":
+            return (-1, 0, original_index)
         if name in identity_priority:
             return (0, identity_priority[name], original_index)
         if provider in api_providers:
