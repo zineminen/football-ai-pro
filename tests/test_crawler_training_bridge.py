@@ -437,6 +437,14 @@ def test_canonical_fixture_aggregation_combines_evidence_from_sibling_quarantine
         "postmatch_player_stats": [
             {"player_id": "h1", "name": "Home Player", "minutes": 90, "side": "home"}
         ],
+        "postmatch_official_lineup": {
+            "source_status": "official_postmatch_report",
+            "source_url": "https://official.example/report",
+            "starting_xi": {
+                "home": [{"player_id": f"h{i}"} for i in range(11)],
+                "away": [{"player_id": f"a{i}"} for i in range(11)],
+            },
+        },
         "_source_observations": [{"source": "stats-b", "provider": "publisher-b"}],
     })
     historical_only = SimpleNamespace(payload={
@@ -452,6 +460,8 @@ def test_canonical_fixture_aggregation_combines_evidence_from_sibling_quarantine
     assert merged["postmatch_team_stats"]["corners"]["away"] == 3
     assert "possession" not in merged["postmatch_team_stats"]
     assert merged["postmatch_player_stats"][0]["player_id"] == "h1"
+    assert merged["postmatch_official_lineup"]["source_status"] == "official_postmatch_report"
+    assert len(merged["postmatch_official_lineup"]["starting_xi"]["home"]) == 11
     assert {row["source"] for row in merged["_source_observations"]} == {
         "results-a", "stats-b"
     }
