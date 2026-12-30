@@ -607,3 +607,40 @@ def test_partial_canonical_evidence_is_saved_but_stays_quarantined_and_not_train
         assert saved.validation_status == "accepted"
         assert len(saved.raw_record["canonical_data_blocks"]) == 20
         assert quarantined.status == "quarantined"
+
+
+def test_history_merge_fills_missing_fields_and_records_conflicts_without_overwrite():
+    from app.services.crawler_training_bridge import _merge_nonempty_json
+
+    conflicts = []
+    old = {
+        "postmatch_team_stats": {
+            "shots": {"home": 14},
+            "corners": {"home": 6, "away": 4},
+        },
+        "source_observations": [{"source": "historical-import", "observed_at": "2026-12-01T00:00:00+00:00"}],
+    }
+    incoming = {
+        "postmatch_team_stats": {
+            "shots": {"away": 9},
+            "corners": {"home": 7, "away": 4},
+        },
+        "source_observations": [{"source": "crawler-feed", "observed_at": "2026-12-20T10:00:00+00:00"}],
+    }
+    merged = _merge_nonempty_json(
+        old, incoming, conflicts=conflicts,
+        incoming_source="crawler-feed",
+        incoming_source_url="https://example.com/match",
+        observed_at="2026-12-20T10:00:00+00:00",
+    )
+    assert merged["postmatch_team_stats"]["shots"] == {"home": 14, "away": 9}
+    assert merged["postmatch_team_stats"]["corners"] == {"home": 6, "away": 4}
+    assert len(merged["source_observations"]) == 2
+    assert any(
+        item["field"] == "postmatch_team_stats.corners.home"
+        and item["existing_value"] == 6
+        and item["incoming_value"] == 7
+        and item["incoming_source"] == "crawler-feed"
+        and item["observed_at"] == "2026-12-20T10:00:00+00:00"
+        for item in conflicts
+    )
