@@ -17,7 +17,7 @@ from app.models_history import HistoricalMatchRecord  # register all tables
 from app.models_trained import LeagueModelArtifact
 from app.services.league_model import (
     train_league_model, MIN_TRAINING_MATCHES, MODEL_VERSION,
-    _strict_evidence_candidate_counts,
+    count_training_eligible_matches,
 )
 from app.services.resource_gate import heavy_operation
 
@@ -211,10 +211,10 @@ def _enqueue_stale_target_models() -> None:
             if int(match_count or 0) < MIN_TRAINING_MATCHES:
                 continue
 
-            # Use the same strict candidate preflight as the model trainer,
-            # so result-only rows never queue an expensive model fit.
-            _, strict_count = _strict_evidence_candidate_counts(db, league)
-            if int(strict_count) < MIN_TRAINING_MATCHES:
+            # Apply the exact per-match validator used by the trainer.
+            # Candidate JSON-key counts are insufficient evidence for admission.
+            strict_count = count_training_eligible_matches(db, league)
+            if strict_count < MIN_TRAINING_MATCHES:
                 continue
 
             home_ids = set(db.scalars(
