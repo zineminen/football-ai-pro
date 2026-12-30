@@ -178,7 +178,8 @@ def _enqueue_stale_target_models() -> None:
     )
     evidence_statuses = (
         "official_confirmed", "user_screenshot_confirmed",
-        "independently_cross_checked",
+        "independently_cross_checked", "cross_checked", "result_history_match",
+        "independent_result_source_and_accepted_history_match",
     )
     gate_name = (
         "verified_result_identity_and_kickoff; optional_technical_player_lineup_odds_enrichment"

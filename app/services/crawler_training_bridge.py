@@ -1,9 +1,9 @@
-"""Strict bridge from enriched crawler quarantine into league-local training history.
+"""Bridge verified adult men's results into league-local training history.
 
-Only completed adult men's fixtures with independently corroborated identity and
-scores, timezone-aware kickoff, and at least two usable pre-match/technical
-feature families are promoted. Post-match observations are retained as lagged
-history inputs, never as same-match pre-match features.
+A completed fixture can enter the result-first model once identity, kickoff and
+score are independently verified. Technical, player, lineup and odds evidence
+is attached independently as it becomes available; post-match observations are
+retained only as lagged inputs for later fixtures.
 """
 from __future__ import annotations
 
@@ -293,8 +293,8 @@ def _verified_odds_family(payload: dict[str, Any], kickoff: datetime) -> bool:
     return False
 
 
-def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
-    """Promote only complete, cross-checked historical fixtures; preserve all evidence."""
+def promote_completed_crawler_history(league_key: str, record_ids: set[int] | list[int] | None = None) -> dict[str, int]:
+    """Promote touched, result-verified fixtures; preserve optional enrichment evidence."""
     key = league_key.upper()
     league = get_league(key)
     if not league or not league.get("dataset"):
@@ -316,13 +316,17 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                 team_ids.setdefault(_identity_team(home_team, key), home_team_id)
             if away_team and away_team_id:
                 team_ids.setdefault(_identity_team(away_team, key), away_team_id)
-        row_ids = db.scalars(
-            select(CrawlerRecord.id).where(
-                CrawlerRecord.league_key == key,
-                CrawlerRecord.status == "quarantined",
-                CrawlerRecord.canonical_match_key.is_not(None),
-            ).order_by(CrawlerRecord.id.asc())
-        ).all()
+        row_query = select(CrawlerRecord.id).where(
+            CrawlerRecord.league_key == key,
+            CrawlerRecord.status == "quarantined",
+            CrawlerRecord.canonical_match_key.is_not(None),
+        )
+        if record_ids is not None:
+            selected_ids = sorted({int(item) for item in record_ids if item is not None})
+            if not selected_ids:
+                return {"history_promoted": 0, "history_skipped_quality": 0, "history_skipped_identity": 0}
+            row_query = row_query.where(CrawlerRecord.id.in_(selected_ids))
+        row_ids = db.scalars(row_query.order_by(CrawlerRecord.id.asc())).all()
         # Full JSON evidence can be large; process a bounded set of crawler rows
         # and commit each chunk instead of retaining every ORM payload at once.
         for batch_start in range(0, len(row_ids), 25):
@@ -439,23 +443,18 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                     "pre_match_player_form": _has_player_form(pre_match_player_form),
                     "pre_match_lineup": verified_lineup,
                 }
-                # Do not count xG twice when it is part of the same pre-match trend
-                # snapshot. Require a genuinely separate odds/player evidence family.
-                secondary_families = (
-                    "verified_pre_match_odds", "player_match_stats", "pre_match_player_form",
-                )
-                # Explicit training admission contract: all three independent
-                # evidence families must be present on the same historical fixture.
-                # Do not relax this to a two-of-three score or score-only fallback.
-                if not (
-                    postmatch_stats_complete
-                    and feature_families["player_match_stats"]
-                    and feature_families["pre_match_player_form"]
-                    and feature_families["pre_match_lineup"]
-                    and feature_families["verified_pre_match_odds"]
-                ):
-                    skipped_quality += 1
-                    continue
+                # Result-only admission is intentional: the baseline model
+                # derives pre-match Elo/form from earlier verified results.
+                # Optional feature families are recorded independently and
+                # enrich later retraining; none are fabricated or required.
+                feature_families["result_only_baseline"] = True
+                feature_families["optional_enrichment_count"] = sum((
+                    int(feature_families["team_stats_minimum_package"]),
+                    int(feature_families["verified_pre_match_odds"]),
+                    int(feature_families["player_match_stats"]),
+                    int(feature_families["pre_match_player_form"]),
+                    int(feature_families["pre_match_lineup"]),
+                ))
 
                 canonical = str(crawler.canonical_match_key or "")
                 provider_id = "crawler:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:56]
@@ -490,6 +489,7 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                     ],
                     "pre_match_lineup": pre_match_lineup,
                     "feature_quality": feature_families,
+                    "training_admission_policy": "verified_result_identity_and_kickoff; optional_technical_player_lineup_odds_enrichment",
                     "feature_timing_policy": "postmatch_stats_are_lagged_until_a_later_fixture; never same_match_pre_match_inputs",
                 }
                 record_values = {
@@ -543,7 +543,7 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                     existing.observed_at = now
                 crawler.status = "training_promoted"
                 crawler.reviewed_at = now
-                crawler.review_note = "Promoted after multi-source score verification and match-level feature quality gate."
+                crawler.review_note = "Promoted after multi-source score and identity verification; optional feature enrichment continues independently."
                 promoted += 1
             db.commit()
             db.expunge_all()

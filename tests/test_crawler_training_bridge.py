@@ -106,6 +106,7 @@ def test_pre_match_technical_trends_and_player_form_pass_training_quality_gate()
     }
     record = SimpleNamespace(
         kickoff_utc=datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc),
+        home_team_id="home", away_team_id="away", home_score=2, away_score=1,
         raw_record={
             "pre_match_team_technical_trends": {
                 **snapshot_dates,
@@ -141,13 +142,14 @@ def test_pre_match_technical_trends_and_player_form_pass_training_quality_gate()
     assert feature_family_count >= 3
 
 
-def test_pre_match_technical_trends_same_day_data_does_not_pass_quality_gate():
+def test_same_day_enrichment_is_ignored_but_verified_result_remains_trainable():
     from datetime import datetime, timezone
     from types import SimpleNamespace
     from app.services.league_model import _training_data_quality
 
     record = SimpleNamespace(
         kickoff_utc=datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc),
+        home_team_id="home", away_team_id="away", home_score=1, away_score=1,
         raw_record={
             "pre_match_team_technical_trends": {
                 "_derived_max_input_match_date": "2026-12-21",
@@ -168,7 +170,7 @@ def test_pre_match_technical_trends_same_day_data_does_not_pass_quality_gate():
         },
     )
     eligible, _ = _training_data_quality(record)
-    assert eligible is False
+    assert eligible is True
 
 
 def test_distinct_upstream_publishers_count_even_when_host_domain_is_shared():

@@ -789,7 +789,7 @@ def _draw_data_quality_audit(
         "score_labeled_records": len(score_labeled),
         "usable_model_rows": usable,
         "draw_count": sum(record.home_score == record.away_score for record in valid_records),
-        "label_source_policy": "accepted records with official_confirmed, user_screenshot_confirmed or independently_cross_checked evidence only",
+        "label_source_policy": "accepted records with official, user-confirmed or independently corroborated result evidence only",
         "verified_label_sources_only": True,
         "label_derivation": "deterministic full_time_home_score == full_time_away_score",
         "label_accuracy_claim": None,
@@ -887,11 +887,11 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     ).where(
         HistoricalMatchRecord.league_key == key,
         HistoricalMatchRecord.validation_status == "accepted",
-        HistoricalMatchRecord.evidence_status.in_(["official_confirmed", "user_screenshot_confirmed", "independently_cross_checked"]),
+        HistoricalMatchRecord.evidence_status.in_(["official_confirmed", "user_screenshot_confirmed", "independently_cross_checked", "cross_checked", "result_history_match", "independent_result_source_and_accepted_history_match"]),
         HistoricalMatchRecord.match_status.in_(["closed", "ended", "finished"]),
     ).order_by(HistoricalMatchRecord.kickoff_utc.asc(), HistoricalMatchRecord.id.asc())
-    # Stream history in bounded batches and retain only records that pass the
-    # real feature-quality gate. The previous implementation materialized every
+    # Stream history in bounded batches and retain only independently verified
+    # result labels with stable identities and kickoff. The previous implementation materialized every
     # accepted raw JSON payload (12k+ rows) before discovering that none were
     # eligible, exhausting the Render 512 MiB instance during every retry.
     deduplicated: dict[str, _TrainingRecord] = {}

@@ -3030,7 +3030,7 @@ async def _collect_registered_sources_unlocked(
     try:
         logger.info("crawler training promotion start league=%s", key)
         from app.services.crawler_training_bridge import promote_completed_crawler_history
-        history_training_summary = promote_completed_crawler_history(key)
+        history_training_summary = promote_completed_crawler_history(key, record_ids=touched_record_ids)
         logger.info(
             "crawler training promotion complete league=%s promoted=%s skipped_quality=%s skipped_identity=%s",
             key,
