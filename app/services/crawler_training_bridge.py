@@ -422,7 +422,11 @@ def _merge_nonempty_json(old: Any, new: Any) -> Any:
     return new
 
 
-def promote_completed_crawler_history(league_key: str, record_ids: set[int] | list[int] | None = None) -> dict[str, int]:
+def promote_completed_crawler_history(
+    league_key: str,
+    record_ids: set[int] | list[int] | None = None,
+    max_records: int | None = None,
+) -> dict[str, int]:
     """Promote touched, result-verified fixtures; preserve optional enrichment evidence."""
     key = league_key.upper()
     league = get_league(key)
@@ -453,8 +457,15 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
         if record_ids is not None:
             selected_ids = sorted({int(item) for item in record_ids if item is not None})
             if not selected_ids:
-                return {"history_promoted": 0, "history_skipped_quality": 0, "history_skipped_identity": 0}
+                return {"history_promoted": 0, "history_skipped_quality": 0, "history_skipped_identity": 0, "history_partial_enrichment": 0}
             row_query = row_query.where(CrawlerRecord.id.in_(selected_ids))
+        else:
+            # Drain the untouched quarantine backlog in bounded batches. Rows
+            # already reviewed are revisited only when a new collection pass
+            # explicitly touches their IDs, avoiding endless full-table scans.
+            row_query = row_query.where(CrawlerRecord.reviewed_at.is_(None))
+            if max_records is not None:
+                row_query = row_query.limit(max(1, int(max_records)))
         row_ids = db.scalars(row_query.order_by(CrawlerRecord.id.asc())).all()
         # Full JSON evidence can be large; process a bounded set of crawler rows
         # and commit each chunk instead of retaining every ORM payload at once.
@@ -512,10 +523,16 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
             for crawler in rows:
                 payload = _materialize_block_evidence(dict(crawler.payload or {}))
                 if payload.get("is_adult_competition") is not True:
+                    crawler.reviewed_at = now
+                    crawler.review_note = "Excluded: competition is not verified adult first-team football."
                     continue
                 if str(payload.get("match_status") or "").lower() not in COMPLETED:
+                    crawler.reviewed_at = now
+                    crawler.review_note = "Deferred: fixture does not have a verified completed status."
                     continue
                 if YOUTH_MARKERS.search(" ".join(str(payload.get(k) or "") for k in ("competition", "home_team", "away_team"))):
+                    crawler.reviewed_at = now
+                    crawler.review_note = "Excluded: youth competition or team marker detected."
                     continue
                 home, away = str(payload.get("home_team") or "").strip(), str(payload.get("away_team") or "").strip()
                 home_key, away_key = _identity_team(home, key), _identity_team(away, key)
@@ -569,6 +586,8 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                     existing.kickoff_utc = kickoff
                 if not (home_id and away_id and home_id != away_id and kickoff and score):
                     skipped_identity += 1
+                    crawler.reviewed_at = now
+                    crawler.review_note = "Held: required match identity, kickoff or final score is missing."
                     continue
                 existing_score = (
                     (int(existing.home_score), int(existing.away_score))
@@ -588,10 +607,14 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                 source_scores_agree, source_names = _independent_result_sources(observations, score)
                 if not (corroborated_existing or source_scores_agree):
                     skipped_identity += 1
+                    crawler.reviewed_at = now
+                    crawler.review_note = "Held: final result lacks an independent agreeing source or accepted history match."
                     continue
                 conflicts = payload.get("_field_conflicts") or []
                 if _has_material_identity_conflict(conflicts, observations, key, corroborated_existing):
                     skipped_identity += 1
+                    crawler.reviewed_at = now
+                    crawler.review_note = "Held: material match identity or result conflict remains unresolved."
                     continue
 
                 # Odds live in a normalized table; join exact canonical fixtures only.
@@ -742,6 +765,8 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                 elif (existing.home_score is not None and existing.away_score is not None
                       and (int(existing.home_score), int(existing.away_score)) != score):
                     skipped_identity += 1
+                    crawler.reviewed_at = now
+                    crawler.review_note = "Held: existing historical result conflicts with the incoming verified result."
                     continue
                 else:
                     # Enrichment is monotonic: empty/new partial fields must never
