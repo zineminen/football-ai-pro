@@ -236,38 +236,63 @@ async def _registered_collection_loop():
 
 
 async def _historical_complement_backfill():
-    """Merge the existing quarantine backlog into canonical history before fresh collection."""
-    logger.info("historical complement backfill task started leagues=%s", len(COLLECTION_LEAGUES))
+    """Complement quarantine evidence into history in short DB sessions."""
     await asyncio.sleep(10)
     from app.services.crawler_training_bridge import promote_completed_crawler_history
 
+    logger.info("historical complement backfill task started leagues=%s", len(COLLECTION_LEAGUES))
     for league_key in COLLECTION_LEAGUES:
         logger.info("historical complement backfill league started=%s", league_key)
-        for attempt in range(3):
+        processed = 0
+        for batch_number in range(100):
+            def next_quarantine_ids():
+                with SessionLocal() as db:
+                    return db.execute(
+                        text(
+                            "SELECT id FROM crawler_quarantine_records "
+                            "WHERE league_key = :league_key "
+                            "AND status = 'quarantined' "
+                            "AND canonical_match_key IS NOT NULL "
+                            "AND (reviewed_at IS NULL "
+                            "OR reviewed_at < now() - interval '6 hours' "
+                            "OR review_note LIKE 'Evidence remains in quarantine%') "
+                            "ORDER BY id ASC LIMIT 100"
+                        ),
+                        {"league_key": league_key},
+                    ).scalars().all()
+
             try:
+                record_ids = await asyncio.to_thread(next_quarantine_ids)
+                if not record_ids:
+                    break
                 result = await asyncio.to_thread(
                     promote_completed_crawler_history,
                     league_key,
-                    max_records=10000,
+                    record_ids=record_ids,
                 )
+                processed += len(record_ids)
                 logger.info(
-                    "historical complement backfill league=%s promoted=%s partial=%s skipped_quality=%s skipped_identity=%s",
-                    league_key,
+                    "historical complement batch league=%s batch=%s records=%s promoted=%s partial=%s skipped_quality=%s skipped_identity=%s",
+                    league_key, batch_number + 1, len(record_ids),
                     result.get("history_promoted", 0),
                     result.get("history_partial_enrichment", 0),
                     result.get("history_skipped_quality", 0),
                     result.get("history_skipped_identity", 0),
                 )
-                break
+                await asyncio.sleep(0.2)
             except Exception as exc:
                 logger.exception(
-                    "historical complement backfill failed league=%s attempt=%s",
-                    league_key, attempt + 1,
+                    "historical complement batch failed league=%s batch=%s error=%s",
+                    league_key, batch_number + 1, type(exc).__name__,
                 )
-                if attempt == 2:
-                    logger.error("historical complement backfill exhausted retries league=%s error=%s", league_key, type(exc).__name__)
-                else:
-                    await asyncio.sleep(15)
+                await asyncio.sleep(5)
+                # Keep the failed IDs untouched so the next bounded pass can retry.
+                break
+        logger.info(
+            "historical complement backfill league finished=%s processed=%s",
+            league_key, processed,
+        )
+    logger.info("historical complement backfill task finished")
 
 
 @app.on_event("startup")
