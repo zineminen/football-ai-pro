@@ -2290,13 +2290,24 @@ async def _collect_registered_sources_unlocked(
                                             subbed_in = roster_player.get("subbedIn")
                                             subbed_out = roster_player.get("subbedOut")
                                             starter = roster_player.get("starter") is True
+                                            subbed_in_flag = (
+                                                subbed_in is True
+                                                or (isinstance(subbed_in, dict) and subbed_in.get("didSub") is True)
+                                            )
+                                            player_minutes = roster_player.get("minutes")
+                                            try:
+                                                appeared_minutes = float(player_minutes or 0)
+                                            except (TypeError, ValueError):
+                                                appeared_minutes = 0
+                                            has_appearance = bool(starter or subbed_in_flag or appeared_minutes > 0)
                                             player = {
                                                 "player_id": player_id, "player_name": player_name, "name": player_name,
                                                 "team_id": team_id, "team": team_name, "side": side,
                                                 "jersey": athlete.get("jersey") or roster_player.get("jersey"),
                                                 "position": position, "starter": starter,
-                                                "appearances": roster_player.get("active", True),
+                                                "appearances": has_appearance,
                                                 "subbed_in": subbed_in, "subbed_out": subbed_out,
+                                                "minutes": appeared_minutes if player_minutes not in (None, "") else None,
                                                 "stats": {},
                                             }
                                             for field_name in ("minutes", "goals", "assists", "shots", "shots_on_target",
