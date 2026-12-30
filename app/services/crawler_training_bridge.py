@@ -885,6 +885,12 @@ def promote_completed_crawler_history(
                     "source_names": source_names,
                     "source_observations": observations,
                     "source_urls": sorted({str(item.get("source_url")) for item in observations if item.get("source_url")}),
+                    # Preserve the complete 20-block evidence package, including
+                    # blocks not currently consumed by the six-family training gate.
+                    # This lets future collection passes complement history without
+                    # losing venue/referee/table/workload/market/event/shot-map data.
+                    "canonical_data_blocks": payload.get("_block_payloads") or {},
+                    "data_block_manifest_version": "football-ai-pro-20-block-v1",
                     "postmatch_team_stats": stats,
                     "postmatch_player_stats": player_stats,
                     "pre_match_player_form": pre_match_player_form,
