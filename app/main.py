@@ -154,32 +154,35 @@ async def _registered_collection_loop():
                 "training lease recovery before collection failed error=%s",
                 type(recovery_exc).__name__,
             )
+        # One database preflight per full collection pass. Retrying separately
+        # for all eight leagues multiplied an outage into several minutes of
+        # needless connection attempts and delayed recovery.
+        database_ready = False
+        for db_attempt in range(5):
+            try:
+                def check_database():
+                    _initialize_database_once()
+                    with SessionLocal() as db:
+                        db.execute(text("SELECT 1"))
+                await asyncio.to_thread(check_database)
+                database_ready = True
+                break
+            except Exception as db_exc:
+                wait_seconds = min(30, 3 * (2 ** db_attempt))
+                logger.warning(
+                    "public crawler database preflight failed attempt=%s error=%s retry_in=%ss",
+                    db_attempt + 1, type(db_exc).__name__, wait_seconds,
+                )
+                if db_attempt < 4:
+                    await asyncio.sleep(wait_seconds)
+        if not database_ready:
+            logger.error("public crawler collection pass deferred: database unavailable")
+            await asyncio.sleep(30)
+            continue
+
+        database_lost = False
         for league_key in COLLECTION_LEAGUES:
             try:
-                # Render Postgres can briefly refuse a connection during
-                # maintenance/restarts. Probe with bounded backoff before entering
-                # the collector; a single transient refusal previously aborted an
-                # entire league pass before any source was attempted.
-                database_ready = False
-                for db_attempt in range(4):
-                    try:
-                        def check_database():
-                            _initialize_database_once()
-                            with SessionLocal() as db:
-                                db.execute(text("SELECT 1"))
-                        await asyncio.to_thread(check_database)
-                        database_ready = True
-                        break
-                    except Exception as db_exc:
-                        wait_seconds = min(20, 3 * (2 ** db_attempt))
-                        logger.warning(
-                            "public crawler database preflight failed league=%s attempt=%s error=%s retry_in=%ss",
-                            league_key, db_attempt + 1, type(db_exc).__name__, wait_seconds,
-                        )
-                        if db_attempt < 3:
-                            await asyncio.sleep(wait_seconds)
-                if not database_ready:
-                    raise RuntimeError("database_unavailable_after_bounded_preflight_retries")
                 def run_collection(current_league=league_key):
                     return asyncio.run(collect_registered_sources(
                         current_league, dry_run=False,
@@ -199,12 +202,17 @@ async def _registered_collection_loop():
                     league_key, promoted_count,
                     result.get("history_skipped_quality", result.get("fixtures_skipped_unverified", 0)),
                 )
-                # Defer all fits until every league has completed its collection
-                # pass; this prevents the trainer from overlapping the next league.
                 if promoted_count > 0:
                     promoted_for_retrain[league_key] = promoted_count
-            except Exception:
+            except Exception as crawler_exc:
                 logger.exception("public crawler failed for league=%s", league_key)
+                if type(crawler_exc).__name__ == "OperationalError":
+                    database_lost = True
+                    break
+        if database_lost:
+            logger.error("public crawler pass stopped after database connection loss")
+            await asyncio.sleep(30)
+            continue
         for current_league, promoted_count in promoted_for_retrain.items():
             try:
                 def queue_promoted_history(league=current_league):
