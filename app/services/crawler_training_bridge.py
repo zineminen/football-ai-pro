@@ -191,10 +191,26 @@ def _materialize_block_evidence(payload: dict[str, Any]) -> dict[str, Any]:
             result["postmatch_team_stats"] = team_stats
 
     player_block = blocks.get("17_postmatch_player_stats")
-    if isinstance(player_block, dict) and not isinstance(result.get("postmatch_player_stats"), list):
+    if isinstance(player_block, dict):
         rows = player_block.get("player_rows") or player_block.get("players")
         if isinstance(rows, list) and rows:
-            result["postmatch_player_stats"] = rows
+            existing_rows = result.get("postmatch_player_stats")
+            result["postmatch_player_stats"] = _merge_evidence_json(
+                existing_rows if isinstance(existing_rows, list) else [],
+                rows, "postmatch_player_stats",
+            )
+
+    # Merge rolling pre-match feature blocks with root snapshots before
+    # validating their source-date guards; neither location may hide the other.
+    for block_name, field_name in (
+        ("07_team_technical_trends", "derived_team_technical_trends"),
+        ("08_player_form", "derived_player_form"),
+    ):
+        block_value = blocks.get(block_name)
+        if isinstance(block_value, dict) and block_value:
+            result[field_name] = _merge_evidence_json(
+                result.get(field_name), block_value, field_name
+            )
 
     lineup_block = blocks.get("10_lineup")
     if isinstance(lineup_block, dict):
@@ -206,17 +222,23 @@ def _materialize_block_evidence(payload: dict[str, Any]) -> dict[str, Any]:
             "availability_report", "availability_observed_at",
             "expected_starting_xi", "expected_lineup_status",
         ):
-            if not _present(result.get(field)) and _present(lineup_block.get(field)):
-                result[field] = lineup_block[field]
+            if _present(lineup_block.get(field)):
+                result[field] = _merge_evidence_json(
+                    result.get(field), lineup_block[field], field
+                )
 
     odds_block = blocks.get("14_odds")
     if isinstance(odds_block, dict):
         quotes = odds_block.get("verified_quotes") or odds_block.get("odds_quotes") or odds_block.get("pre_match_odds_quotes")
-        if not result.get("_odds_quotes") and isinstance(quotes, list):
-            result["_odds_quotes"] = quotes
+        if isinstance(quotes, list) and quotes:
+            result["_odds_quotes"] = _merge_evidence_json(
+                result.get("_odds_quotes") or [], quotes, "_odds_quotes"
+            )
         opening = odds_block.get("opening_odds")
-        if not _present(result.get("odds_opening")) and _present(opening):
-            result["odds_opening"] = opening
+        if _present(opening):
+            result["odds_opening"] = _merge_evidence_json(
+                result.get("odds_opening"), opening, "odds_opening"
+            )
     return result
 
 
