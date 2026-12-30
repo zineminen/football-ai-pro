@@ -1,9 +1,10 @@
-"""Bridge verified adult men's results into league-local training history.
+"""Bridge only fully evidenced adult men's fixtures into league-local training history.
 
-A completed fixture can enter the result-first model once identity, kickoff and
-score are independently verified. Technical, player, lineup and odds evidence
-is attached independently as it becomes available; post-match observations are
-retained only as lagged inputs for later fixtures.
+A completed fixture is eligible only when team technical statistics, player
+match statistics, pre-match player form, a complete pre-kickoff XI, a two-team
+pre-match availability report, and verified pre-match odds are all present.
+Incomplete fixtures remain quarantined; post-match observations are lagged
+for future fixtures and never used as same-match pre-match inputs.
 """
 from __future__ import annotations
 
