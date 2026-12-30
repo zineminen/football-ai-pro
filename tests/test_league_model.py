@@ -1018,3 +1018,60 @@ def test_legacy_block_and_root_player_form_merge_without_overwriting_observed_va
     appearances = materialized["pre_match_player_form"]["player_last10_appearances"]
     assert "home" in appearances and "away" in appearances
     assert materialized["pre_match_player_form"]["_derived_max_input_match_date"] == "2026-12-20"
+
+
+
+def test_official_postmatch_match_report_xi_is_valid_historical_lineup_evidence():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from app.services.league_model import _training_data_quality
+
+    kickoff = datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc)
+    record = SimpleNamespace(
+        kickoff_utc=kickoff, home_team_id="home", away_team_id="away",
+        home_score=2, away_score=1,
+        raw_record={
+            "postmatch_team_stats": {
+                "shots": {"home": 12, "away": 8},
+                "shots_on_target": {"home": 5, "away": 3},
+                "corners": {"home": 6, "away": 4},
+                "possession": {"home": 54, "away": 46},
+            },
+            "postmatch_player_stats": [
+                {"player_id": f"{side}-{i}", "name": f"{side} player {i}",
+                 "team": side, "side": side, "minutes": 90, "starter": True}
+                for side in ("home", "away") for i in range(11)
+            ],
+            "pre_match_player_form": {
+                "_derived_max_input_match_date": "2026-12-18",
+                "_derived_as_of_match_date": "2026-12-20",
+                "player_last10_appearances": {
+                    side: [[{"minutes": 90, "starter": True} for _ in range(5)] for _ in range(8)]
+                    for side in ("home", "away")
+                },
+            },
+            "postmatch_official_lineup": {
+                "source_status": "official_postmatch_report",
+                "source_url": "https://official.example/match-report",
+                "starting_xi": {
+                    side: [{"player_id": f"{side}-{i}"} for i in range(11)]
+                    for side in ("home", "away")
+                },
+            },
+            "pre_match_availability": {
+                "source_status": "third_party_reported",
+                "teams": {
+                    side: {"status": "third_party_reported", "observed_at": "2026-12-21T10:00:00+00:00"}
+                    for side in ("home", "away")
+                },
+            },
+            "pre_match_odds_quotes": [{
+                "market_type": "european_1x2",
+                "source_quote_timestamp": "2026-12-21T14:20:00+00:00",
+                "decimal_odds": {"home": 2.1, "draw": 3.2, "away": 3.5},
+            }],
+        },
+    )
+    eligible, passed_families = _training_data_quality(record)
+    assert eligible is True
+    assert passed_families == 6
