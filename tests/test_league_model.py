@@ -805,7 +805,7 @@ def test_nonlinear_challenger_is_serializable_and_returns_valid_probabilities():
     assert abs(sum(probabilities) - 1.0) < 1e-8
 
 
-def test_result_verified_history_without_complete_technical_player_and_odds_data_is_excluded():
+def test_result_verified_history_can_train_before_optional_enrichment_is_complete():
     db = make_db()
     add_history(db, count=120)
     for record in db.query(HistoricalMatchRecord).all():
@@ -814,10 +814,11 @@ def test_result_verified_history_without_complete_technical_player_and_odds_data
 
     result = train_league_model(db, "EPL")
 
-    # Verified scores alone are not sufficient: all required evidence
-    # families must be present before a match enters training or validation.
-    assert result["status"] == "insufficient_verified_history"
-    assert result["verified_match_count"] == 0
-    assert result["training_quality_eligible_count"] == 0
-    assert result["excluded_incomplete_match_count"] == 120
-    assert result["model_created"] is False
+    # The core model derives pre-match Elo/form only from earlier verified
+    # results. Missing stats, player form, lineups and odds do not block its
+    # first fit; those fields remain unavailable until independently collected.
+    assert result["status"] == "trained"
+    assert result["verified_match_count"] == 120
+    assert result["training_quality_eligible_count"] == 120
+    assert result["excluded_incomplete_match_count"] == 0
+    assert result["model_created"] is True
