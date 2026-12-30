@@ -552,7 +552,8 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                 ):
                     # Replace only a date-only/placeholder archive time with a
                     # provider-published exact kickoff; never infer a clock time.
-                    existing.kickoff_utc = kickoff                if not (home_id and away_id and home_id != away_id and kickoff and score):
+                    existing.kickoff_utc = kickoff
+                if not (home_id and away_id and home_id != away_id and kickoff and score):
                     skipped_identity += 1
                     continue
                 existing_score = (
