@@ -1012,6 +1012,18 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
                     if item not in current_items:
                         current_items.append(item)
             merged[list_field] = current_items
+    incoming_blocks = incoming.get("_block_payloads")
+    if isinstance(incoming_blocks, dict) and incoming_blocks:
+        current_blocks = dict(merged.get("_block_payloads") or {})
+        for block_name, block_payload in incoming_blocks.items():
+            if not isinstance(block_payload, dict) or not block_payload:
+                continue
+            current_blocks[block_name] = _merge_observed_nested(
+                current_blocks.get(block_name), block_payload,
+                f"_block_payloads.{block_name}", source_name,
+                source_url, observed_at, conflicts,
+            )
+        merged["_block_payloads"] = current_blocks
     incoming_availability = incoming.get("availability_report")
     if isinstance(incoming_availability, dict) and incoming_availability:
         merged["availability_report"] = _merge_availability_report(
