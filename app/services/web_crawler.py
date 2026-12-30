@@ -2121,6 +2121,11 @@ async def _collect_registered_sources_unlocked(
                                                 ),
                                                 "stats": {},
                                                 "stat_categories": [],
+                                                "starter": athlete_row.get("starter") is True,
+                                                "appearances": athlete_row.get("appearances"),
+                                                "sub_ins": athlete_row.get("subIns", athlete_row.get("sub_ins")),
+                                                "subbed_in": athlete_row.get("subbedIn", athlete_row.get("subbed_in")),
+                                                "subbed_out": athlete_row.get("subbedOut", athlete_row.get("subbed_out")),
                                             })
                                             values = athlete_row.get("stats") or []
                                             for stat_index, stat_value in enumerate(values):
@@ -2133,16 +2138,148 @@ async def _collect_registered_sources_unlocked(
                                             if stat_category and stat_category not in player["stat_categories"]:
                                                 player["stat_categories"].append(stat_category)
                                 player_stats = list(players_by_key.values())
+                                official_lineups = {"home": [], "away": []}
+                                substitutes = []
+                                home_team_id = str(row.get("home_team_id") or "")
+                                away_team_id = str(row.get("away_team_id") or "")
+                                for player in player_stats:
+                                    player_team_id = str(player.get("team_id") or "")
+                                    player_side = (
+                                        "home" if player_team_id and player_team_id == home_team_id
+                                        else "away" if player_team_id and player_team_id == away_team_id
+                                        else None
+                                    )
+                                    player["side"] = player_side
+                                    lineup_entry = {
+                                        "player_id": player.get("player_id"),
+                                        "player_name": player.get("player_name"),
+                                        "position": player.get("position"),
+                                        "jersey": player.get("jersey"),
+                                    }
+                                    if player.get("starter") is True and player_side:
+                                        official_lineups[player_side].append(lineup_entry)
+                                    elif player.get("subbed_in") or player.get("appearances"):
+                                        substitutes.append({**lineup_entry, "side": player_side})
                                 if player_stats:
                                     row["postmatch_player_stats"] = player_stats
                                     summary_player_rows += len(player_stats)
                                     row["_espn_summary_event_id"] = str(row.get("event_id"))
+                                if any(official_lineups.values()):
+                                    row["postmatch_official_lineup"] = official_lineups
+                                if substitutes:
+                                    row["postmatch_substitutes"] = substitutes
+                                summary_plays = (
+                                    summary_payload.get("plays") or summary_payload.get("keyEvents")
+                                    or summary_payload.get("key_events") or []
+                                )
+                                summary_timeline = []
+                                summary_goals = []
+                                summary_shots = []
+                                for play in summary_plays if isinstance(summary_plays, list) else []:
+                                    if not isinstance(play, dict):
+                                        continue
+                                    play_type = play.get("type") if isinstance(play.get("type"), dict) else {}
+                                    type_text = play_type.get("text") or play_type.get("name") or play.get("typeText")
+                                    type_slug = play_type.get("slug") or play_type.get("abbreviation")
+                                    clock = play.get("clock") if isinstance(play.get("clock"), dict) else {}
+                                    team_obj = play.get("team") if isinstance(play.get("team"), dict) else {}
+                                    play_team_id = str(team_obj.get("id") or play.get("teamId") or "")
+                                    play_side = (
+                                        "home" if play_team_id and play_team_id == home_team_id
+                                        else "away" if play_team_id and play_team_id == away_team_id
+                                        else None
+                                    )
+                                    involved = play.get("athletesInvolved") or []
+                                    involved_players = [{
+                                        "player_id": str(person.get("id")) if person.get("id") is not None else None,
+                                        "name": person.get("fullName") or person.get("displayName"),
+                                    } for person in involved if isinstance(person, dict)]
+                                    scoring_play = play.get("scoringPlay") is True
+                                    event = {
+                                        "minute": clock.get("displayValue") or clock.get("value") or play.get("clock"),
+                                        "type": type_text,
+                                        "type_slug": type_slug,
+                                        "team": play_side,
+                                        "players": involved_players,
+                                        "scoring_play": scoring_play,
+                                        "yellow_card": "yellow" in str(type_slug or type_text or "").lower(),
+                                        "red_card": "red" in str(type_slug or type_text or "").lower(),
+                                        "penalty": "penalty" in str(type_slug or type_text or "").lower(),
+                                        "own_goal": "own-goal" in str(type_slug or type_text or "").lower(),
+                                    }
+                                    summary_timeline.append(event)
+                                    if scoring_play:
+                                        summary_goals.append(event)
+                                    coordinate = (
+                                        play.get("coordinate") if isinstance(play.get("coordinate"), dict)
+                                        else play.get("fieldPosition") if isinstance(play.get("fieldPosition"), dict)
+                                        else {}
+                                    )
+                                    x_raw = play.get("fieldPositionX", coordinate.get("x"))
+                                    y_raw = play.get("fieldPositionY", coordinate.get("y"))
+                                    try:
+                                        shot_x = float(x_raw) if x_raw not in (None, "") else None
+                                        shot_y = float(y_raw) if y_raw not in (None, "") else None
+                                    except (TypeError, ValueError):
+                                        shot_x = shot_y = None
+                                    is_shot = (
+                                        "shot" in str(type_slug or type_text or "").lower()
+                                        or scoring_play
+                                    )
+                                    if is_shot and shot_x is not None and shot_y is not None:
+                                        goal_x_raw = play.get("goalPositionX")
+                                        goal_y_raw = play.get("goalPositionY")
+                                        try:
+                                            goal_location = (
+                                                {"x": float(goal_x_raw), "y": float(goal_y_raw)}
+                                                if goal_x_raw not in (None, "") and goal_y_raw not in (None, "")
+                                                else None
+                                            )
+                                        except (TypeError, ValueError):
+                                            goal_location = None
+                                        summary_shots.append({
+                                            "x": shot_x, "y": shot_y,
+                                            "shot_location": {"x": shot_x, "y": shot_y},
+                                            "goal_location": goal_location,
+                                            "shot_foot_or_head": (
+                                                "header" if "header" in str(type_text or "").lower() else None
+                                            ),
+                                            "shot_scored": scoring_play,
+                                            "shot_blocked": "blocked" in str(type_slug or type_text or "").lower(),
+                                            "shot_zone": type_slug or type_text,
+                                            "shot_xg": None,
+                                            "shot_assist_player": (
+                                                involved_players[1]["name"] if len(involved_players) > 1 else None
+                                            ),
+                                            "player": involved_players[0]["name"] if involved_players else None,
+                                            "side": play_side,
+                                            "minute": event["minute"],
+                                        })
+                                if summary_timeline:
+                                    row["event_timeline"] = summary_timeline
+                                if summary_goals:
+                                    row["goal_events"] = summary_goals
+                                if summary_shots:
+                                    row["shot_map"] = summary_shots
                                 summary_box_teams = boxscore.get("teams") or []
                                 metric_names = {
                                     "totalShots": "shots", "shotsOnTarget": "shots_on_target",
                                     "wonCorners": "corners", "possessionPct": "possession",
                                     "foulsCommitted": "fouls", "yellowCards": "yellow_cards",
-                                    "redCards": "red_cards",
+                                    "redCards": "red_cards", "offsides": "offsides",
+                                    "saves": "saves", "shotPct": "shot_pct",
+                                    "penaltyKickGoals": "penalty_kick_goals",
+                                    "penaltyKickShots": "penalty_kick_shots",
+                                    "accuratePasses": "accurate_passes", "totalPasses": "total_passes",
+                                    "passPct": "pass_pct", "accurateCrosses": "accurate_crosses",
+                                    "totalCrosses": "total_crosses", "crossPct": "cross_pct",
+                                    "totalLongBalls": "total_long_balls",
+                                    "accurateLongBalls": "accurate_long_balls",
+                                    "longballPct": "longball_pct", "blockedShots": "blocked_shots",
+                                    "effectiveTackles": "effective_tackles", "totalTackles": "total_tackles",
+                                    "tacklePct": "tackle_pct", "interceptions": "interceptions",
+                                    "effectiveClearance": "effective_clearance",
+                                    "totalClearance": "total_clearance",
                                 }
                                 side_values = {"home": {}, "away": {}}
                                 for team_row in summary_box_teams if isinstance(summary_box_teams, list) else []:
