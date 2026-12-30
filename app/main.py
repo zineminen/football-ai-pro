@@ -244,7 +244,9 @@ async def _historical_complement_backfill():
     for league_key in COLLECTION_LEAGUES:
         logger.info("historical complement backfill league started=%s", league_key)
         processed = 0
-        for batch_number in range(100):
+        batch_number = 0
+        consecutive_failures = 0
+        while batch_number < 100:
             def next_quarantine_ids():
                 with SessionLocal() as db:
                     return db.execute(
@@ -271,6 +273,8 @@ async def _historical_complement_backfill():
                     record_ids=record_ids,
                 )
                 processed += len(record_ids)
+                batch_number += 1
+                consecutive_failures = 0
                 logger.info(
                     "historical complement batch league=%s batch=%s records=%s promoted=%s partial=%s skipped_quality=%s skipped_identity=%s",
                     league_key, batch_number + 1, len(record_ids),
@@ -281,13 +285,17 @@ async def _historical_complement_backfill():
                 )
                 await asyncio.sleep(0.2)
             except Exception as exc:
+                consecutive_failures += 1
                 logger.exception(
-                    "historical complement batch failed league=%s batch=%s error=%s",
-                    league_key, batch_number + 1, type(exc).__name__,
+                    "historical complement batch failed league=%s batch=%s failure=%s error=%s",
+                    league_key, batch_number + 1, consecutive_failures, type(exc).__name__,
                 )
-                await asyncio.sleep(5)
-                # Keep the failed IDs untouched so the next bounded pass can retry.
-                break
+                # Leave failed rows untouched and retry the same batch after the
+                # pool/database has had time to recover; do not skip the league.
+                if consecutive_failures >= 5:
+                    logger.error("historical complement paused after repeated failures league=%s", league_key)
+                    break
+                await asyncio.sleep(min(30, 5 * consecutive_failures))
         logger.info(
             "historical complement backfill league finished=%s processed=%s",
             league_key, processed,
