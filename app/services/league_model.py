@@ -175,7 +175,7 @@ def count_training_eligible_matches(db: Session, league_key: str) -> int:
     training jobs while the crawler is still collecting the required fields.
     """
     key = str(league_key or "").strip().upper()
-    if key not in LEAGUES:
+    if not get_league(key):
         return 0
     query = select(
         HistoricalMatchRecord.id.label("id"),
