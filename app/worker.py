@@ -16,8 +16,8 @@ from app.models import TrainingJob, WorkerHeartbeat
 from app.models_history import HistoricalMatchRecord  # register all tables
 from app.models_trained import LeagueModelArtifact
 from app.services.league_model import (
-    train_league_model, MIN_TRAINING_MATCHES, MODEL_VERSION,
-    count_training_eligible_matches,
+    train_league_model, MIN_TRAINING_MATCHES, MIN_RETRAIN_BATCH_MATCHES,
+    MODEL_VERSION, count_training_eligible_matches,
 )
 from app.services.resource_gate import heavy_operation
 
@@ -93,6 +93,46 @@ def _execute(job_id: int) -> None:
             job.finished_at = datetime.now(timezone.utc)
             db.commit()
             log.info("training job=%s league=%s status=%s", job_id, league, job.status)
+            if job.status == "completed":
+                # Re-check after the fit. If a full new strict batch arrived
+                # while this job was running, queue exactly one follow-up.
+                try:
+                    trained_count = int(result.get("sample_count") or 0)
+                    eligible_count = count_training_eligible_matches(db, league)
+                    if (
+                        trained_count >= MIN_TRAINING_MATCHES
+                        and eligible_count >= trained_count + MIN_RETRAIN_BATCH_MATCHES
+                    ):
+                        active_followup = db.scalar(select(TrainingJob.id).where(
+                            TrainingJob.league_key == league,
+                            TrainingJob.status.in_(("queued", "running")),
+                        ).limit(1))
+                        if active_followup is None:
+                            waiting = db.scalar(select(TrainingJob).where(
+                                TrainingJob.league_key == league,
+                                TrainingJob.status == "waiting_for_eligible_history",
+                            ).order_by(TrainingJob.id.desc()).limit(1))
+                            if waiting is not None:
+                                waiting.status = "queued"
+                                waiting.attempts = 0
+                                waiting.started_at = None
+                                waiting.finished_at = None
+                                waiting.lease_owner = None
+                                waiting.error = None
+                                waiting.result = None
+                            else:
+                                db.add(TrainingJob(
+                                    league_key=league, status="queued",
+                                    attempts=0, max_attempts=4,
+                                ))
+                            db.commit()
+                            log.info(
+                                "training follow-up queued league=%s trained=%s eligible=%s batch=%s",
+                                league, trained_count, eligible_count, MIN_RETRAIN_BATCH_MATCHES,
+                            )
+                except Exception:
+                    db.rollback()
+                    log.exception("training post-fit batch check failed job=%s league=%s", job_id, league)
         except Exception as exc:
             db.rollback()
             job = db.get(TrainingJob, job_id)
@@ -174,7 +214,7 @@ def _recover_interrupted_jobs() -> None:
 
 
 def _enqueue_stale_target_models() -> None:
-    """Queue initial/replacement fits once verified result history reaches the minimum."""
+    """Queue initial/replacement fits only when the next strict sample batch is ready."""
     target_leagues = (
         "EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A",
         "BUNDESLIGA", "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN",
@@ -204,10 +244,9 @@ def _enqueue_stale_target_models() -> None:
             )
             summary = db.execute(select(
                 func.count(HistoricalMatchRecord.id),
-                func.max(HistoricalMatchRecord.kickoff_utc),
                 func.max(HistoricalMatchRecord.observed_at),
             ).where(*filters)).one()
-            match_count, latest_kickoff, latest_observed = summary
+            match_count, latest_observed = summary
             if int(match_count or 0) < MIN_TRAINING_MATCHES:
                 continue
 
@@ -237,13 +276,17 @@ def _enqueue_stale_target_models() -> None:
             artifact = db.scalar(select(LeagueModelArtifact).where(
                 LeagueModelArtifact.league_key == league,
             ))
+            required_count = MIN_TRAINING_MATCHES
             if (
                 artifact is not None
                 and artifact.model_version == MODEL_VERSION
-                and artifact.last_training_match_at is not None
-                and latest_kickoff is not None
-                and artifact.last_training_match_at >= latest_kickoff
+                and artifact.status == "ready"
             ):
+                required_count = max(
+                    MIN_TRAINING_MATCHES,
+                    int(artifact.sample_count or 0) + MIN_RETRAIN_BATCH_MATCHES,
+                )
+            if strict_count < required_count:
                 continue
 
             latest_job = db.scalar(select(TrainingJob).where(
