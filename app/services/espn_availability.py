@@ -193,6 +193,71 @@ async def collect_espn_availability(league_key: str) -> dict:
                     if not has_accessible:
                         failures += 1
                         continue
+                    # Persist third-party injury/suspension observations on the
+                    # canonical crawler fixture as well as the audit snapshot, so
+                    # pre-match feature derivation can actually consume them.
+                    injury_rows = []
+                    for side in ("home", "away"):
+                        side_report = injuries.get(side) or {}
+                        for injury in side_report.get("records") or []:
+                            if not isinstance(injury, dict):
+                                continue
+                            athlete = injury.get("athlete") or injury.get("player") or {}
+                            athlete = athlete if isinstance(athlete, dict) else {}
+                            injury_rows.append({
+                                "side": side,
+                                "player_id": str(athlete.get("id")) if athlete.get("id") is not None else None,
+                                "player": athlete.get("displayName") or athlete.get("fullName") or injury.get("name"),
+                                "status": injury.get("status") or injury.get("type") or injury.get("details"),
+                                "source_status": "third_party_reported",
+                                "source_url": side_report.get("source_url"),
+                                "observed_at": now.isoformat(),
+                            })
+                    if injury_rows:
+                        try:
+                            from app.services.web_crawler import CrawlerRecord, canonical_match_key
+                            identity_payload = {
+                                "home_team": fixture.home_team,
+                                "away_team": fixture.away_team,
+                                "kickoff_utc": fixture.kickoff_utc.isoformat() if fixture.kickoff_utc else None,
+                                "match_date": fixture.kickoff_utc.date().isoformat() if fixture.kickoff_utc else None,
+                            }
+                            canonical = canonical_match_key(key, identity_payload)
+                            crawler_row = db.scalar(select(CrawlerRecord).where(
+                                CrawlerRecord.league_key == key,
+                                CrawlerRecord.canonical_match_key == canonical,
+                            )) if canonical else None
+                            if crawler_row is not None:
+                                merged_payload = dict(crawler_row.payload or {})
+                                merged_payload["injury_suspension_list"] = injury_rows
+                                merged_payload["absent_players"] = injury_rows
+                                merged_payload["availability_observed_at"] = now.isoformat()
+                                observations = list(merged_payload.get("_source_observations") or [])
+                                observations = [
+                                    item for item in observations
+                                    if not (isinstance(item, dict) and item.get("source") == "ESPN public availability crawler")
+                                ]
+                                observations.append({
+                                    "source": "ESPN public availability crawler",
+                                    "source_url": "https://site.api.espn.com/apis/site/v2/sports/soccer",
+                                    "source_record_id": str(event["event_id"]),
+                                    "observed_at": now.isoformat(),
+                                    "data_categories": ["10_lineup"],
+                                    "provided_fields": {"10_lineup": ["injury_suspension_list", "absent_players"]},
+                                    "field_values": {
+                                        "home_team": fixture.home_team, "away_team": fixture.away_team,
+                                        "kickoff_utc": identity_payload["kickoff_utc"],
+                                        "match_date": identity_payload["match_date"],
+                                    },
+                                    "data_values": {"injury_suspension_list": injury_rows},
+                                    "provider": "espn", "domain": "site.api.espn.com",
+                                })
+                                merged_payload["_source_observations"] = observations
+                                crawler_row.payload = merged_payload
+                        except Exception:
+                            # Keep the independently stored availability snapshot even
+                            # if the optional crawler-record enrichment cannot be mapped.
+                            pass
                     snapshot = DataSnapshot(
                         match_id=fixture.id,
                         source="ESPN public availability crawler",
