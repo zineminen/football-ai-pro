@@ -135,6 +135,10 @@ MIN_PROMOTED_ROWS_FOR_AUTO_RETRAIN = MIN_RETRAIN_BATCH_MATCHES
 
 
 async def _registered_collection_loop():
+    # Give the one-time history/quarantine complement pass priority over fresh network collection.
+    complement_task = getattr(app.state, "historical_complement_task", None)
+    if complement_task is not None:
+        await complement_task
     # Start after the API has completed startup and database initialization.
     await asyncio.sleep(120)
     logger.info("public crawler background loop started")
@@ -231,8 +235,42 @@ async def _registered_collection_loop():
         await asyncio.sleep(COLLECTION_INTERVAL_SECONDS)
 
 
+async def _historical_complement_backfill():
+    """Merge the existing quarantine backlog into canonical history before fresh collection."""
+    await asyncio.sleep(10)
+    from app.services.crawler_training_bridge import promote_completed_crawler_history
+
+    for league_key in COLLECTION_LEAGUES:
+        for attempt in range(3):
+            try:
+                result = await asyncio.to_thread(
+                    promote_completed_crawler_history,
+                    league_key,
+                    max_records=10000,
+                )
+                logger.info(
+                    "historical complement backfill league=%s promoted=%s partial=%s skipped_quality=%s skipped_identity=%s",
+                    league_key,
+                    result.get("history_promoted", 0),
+                    result.get("history_partial_enrichment", 0),
+                    result.get("history_skipped_quality", 0),
+                    result.get("history_skipped_identity", 0),
+                )
+                break
+            except Exception as exc:
+                logger.exception(
+                    "historical complement backfill failed league=%s attempt=%s",
+                    league_key, attempt + 1,
+                )
+                if attempt == 2:
+                    logger.error("historical complement backfill exhausted retries league=%s error=%s", league_key, type(exc).__name__)
+                else:
+                    await asyncio.sleep(15)
+
+
 @app.on_event("startup")
 async def start_registered_collection():
+    app.state.historical_complement_task = asyncio.create_task(_historical_complement_backfill())
     app.state.registered_collection_task = asyncio.create_task(_registered_collection_loop())
 
 
