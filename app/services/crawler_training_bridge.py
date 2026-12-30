@@ -12,7 +12,7 @@ import hashlib
 from datetime import datetime, timezone, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, or_
 
 from app.database import SessionLocal
 from app.leagues import get_league
@@ -607,7 +607,16 @@ def promote_completed_crawler_history(
             # Drain the untouched quarantine backlog in bounded batches. Rows
             # already reviewed are revisited only when a new collection pass
             # explicitly touches their IDs, avoiding endless full-table scans.
-            row_query = row_query.where(CrawlerRecord.reviewed_at.is_(None))
+            # Revisit never-promoted legacy rows and stale partial mirrors on
+            # a bounded cadence. Newly persisted partial evidence is not rescanned
+            # every five-minute collection pass, but it is retried after six hours
+            # or immediately when it still carries the old no-history-write note.
+            retry_cutoff = now - timedelta(hours=6)
+            row_query = row_query.where(or_(
+                CrawlerRecord.reviewed_at.is_(None),
+                CrawlerRecord.reviewed_at < retry_cutoff,
+                CrawlerRecord.review_note.like("Evidence remains in quarantine%"),
+            ))
             if max_records is not None:
                 row_query = row_query.limit(max(1, int(max_records)))
         row_ids = db.scalars(row_query.order_by(CrawlerRecord.id.asc())).all()
