@@ -3159,23 +3159,26 @@ async def _collect_registered_sources_unlocked(
     record_ids = []
     record_ids_by_month: dict[str, list[int]] = {}
     record_dates_by_month: dict[str, list[date]] = {}
-    if touched_record_ids:
-        with SessionLocal() as db:
-            touched_rows = db.execute(
-                select(CrawlerRecord.id, CrawlerRecord.canonical_match_key).where(
-                    *derivation_filter
-                ).order_by(CrawlerRecord.id.asc()).limit(256)
-            ).all()
-        for record_id, canonical_key in touched_rows:
-            parts = str(canonical_key or "").split(":")
-            try:
-                target_day = datetime.fromisoformat(parts[1]).date()
-            except (IndexError, ValueError):
-                continue
-            month_key = target_day.strftime("%Y-%m")
-            record_ids_by_month.setdefault(month_key, []).append(int(record_id))
-            record_dates_by_month.setdefault(month_key, []).append(target_day)
-            record_ids.append(int(record_id))
+    # Continue derivation for old quarantine records even when this source
+    # pass touched no new rows. The version marker makes this an incremental
+    # 256-record backlog drain; newly touched rows retain priority via the
+    # first branch of derivation_filter.
+    with SessionLocal() as db:
+        touched_rows = db.execute(
+            select(CrawlerRecord.id, CrawlerRecord.canonical_match_key).where(
+                *derivation_filter
+            ).order_by(CrawlerRecord.id.asc()).limit(256)
+        ).all()
+    for record_id, canonical_key in touched_rows:
+        parts = str(canonical_key or "").split(":")
+        try:
+            target_day = datetime.fromisoformat(parts[1]).date()
+        except (IndexError, ValueError):
+            continue
+        month_key = target_day.strftime("%Y-%m")
+        record_ids_by_month.setdefault(month_key, []).append(int(record_id))
+        record_dates_by_month.setdefault(month_key, []).append(target_day)
+        record_ids.append(int(record_id))
 
     logger.info(
         "crawler derivation start league=%s records=%s month_batches=%s per_cycle_limit=256",
@@ -3296,15 +3299,6 @@ async def _collect_registered_sources_unlocked(
                     )
                 elif summary_key not in history_training_summary:
                     history_training_summary[summary_key] = summary_value
-        # Also advance older quarantine rows that were not touched by this
-        # collection pass. This is bounded and never relaxes the six-family gate.
-        backlog_summary = promote_completed_crawler_history(key, max_records=250)
-        for summary_key, summary_value in backlog_summary.items():
-            if isinstance(summary_value, int) and not isinstance(summary_value, bool):
-                history_training_summary[summary_key] = (
-                    history_training_summary.get(summary_key, 0) + summary_value
-                )
-        history_training_summary["history_backlog_batch_size"] = 250
         history_training_summary["history_promotion_status"] = "completed"
         logger.info(
             "crawler training promotion complete league=%s promoted=%s skipped_quality=%s skipped_identity=%s partial_enrichment=%s",
