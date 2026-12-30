@@ -139,17 +139,72 @@ def _validated_pre_match_derived(payload: dict[str, Any], field: str, block_name
 
 
 def _has_player_form(value: dict[str, Any]) -> bool:
+    """Require meaningful last-five appearance histories for both squads."""
     appearances = value.get("player_last10_appearances")
     if not isinstance(appearances, dict):
         return False
     for side in ("home", "away"):
         players = appearances.get(side)
-        if not (
-            isinstance(players, list) and any(
-                isinstance(player_rows, list) and any(isinstance(item, dict) for item in player_rows)
-                for player_rows in players
-            )
-        ):
+        if not isinstance(players, list):
+            return False
+        usable_players = 0
+        for player_rows in players:
+            if not isinstance(player_rows, list) or len(player_rows) < 5:
+                continue
+            valid_rows = [
+                item for item in player_rows[:10]
+                if isinstance(item, dict)
+                and _present(item.get("minutes"))
+                and isinstance(item.get("starter"), bool)
+            ]
+            if len(valid_rows) >= 5:
+                usable_players += 1
+        if usable_players < 8:
+            return False
+    return True
+
+
+def _has_complete_player_match_stats(value: Any) -> bool:
+    if not isinstance(value, list):
+        return False
+    usable = []
+    starters = {"home": set(), "away": set()}
+    for player in value:
+        if not isinstance(player, dict):
+            continue
+        player_id = player.get("player_id") or player.get("id") or player.get("name")
+        side = str(player.get("side") or "").lower()
+        if side not in {"home", "away"}:
+            continue
+        if not player_id or not _present(player.get("name") or player.get("player_name")):
+            continue
+        if not _present(player.get("team")) or not _present(player.get("minutes")):
+            continue
+        if not isinstance(player.get("starter"), bool):
+            continue
+        usable.append(player)
+        if player.get("starter") is True:
+            starters[side].add(str(player_id))
+    return (
+        len(usable) >= 18
+        and len(starters["home"]) >= 8
+        and len(starters["away"]) >= 8
+    )
+
+
+def _has_complete_starting_xi(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    for side in ("home", "away"):
+        players = value.get(side)
+        if not isinstance(players, list):
+            return False
+        identities = {
+            str(player.get("player_id") or player.get("player") or player.get("player_name"))
+            for player in players if isinstance(player, dict)
+            and _present(player.get("player_id") or player.get("player") or player.get("player_name"))
+        }
+        if len(identities) < 11:
             return False
     return True
 
@@ -351,8 +406,7 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                     payload.get("lineup_confirmed") is True
                     and lineup_time is not None
                     and lineup_time < kickoff
-                    and isinstance(payload.get("starting_xi"), (dict, list))
-                    and bool(payload.get("starting_xi"))
+                    and _has_complete_starting_xi(payload.get("starting_xi"))
                 )
                 feature_families = {
                     "team_stats_minimum_package": postmatch_stats_complete or prematch_trends_complete,
@@ -367,7 +421,7 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                         and _present(stats["xg"].get("home")) and _present(stats["xg"].get("away"))
                     ),
                     "verified_pre_match_odds": _verified_odds_family(payload, kickoff),
-                    "player_match_stats": isinstance(player_stats, list) and len(player_stats) >= 10,
+                    "player_match_stats": _has_complete_player_match_stats(player_stats),
                     "pre_match_player_form": _has_player_form(pre_match_player_form),
                     "pre_match_lineup": verified_lineup,
                 }
