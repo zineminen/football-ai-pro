@@ -162,13 +162,15 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "name": "ESPN",
                 "provider": "espn",
                 "refresh_interval_minutes": 15,
-                "data_categories": ["01_match_basics", "02_team_identity", "03_venue", "04_referee", "05_result_labels"],
+                "data_categories": ["01_match_basics", "02_team_identity", "03_venue", "04_referee", "05_result_labels", "16_postmatch_team_stats", "18_event_timeline"],
                 "provided_fields": {
                     "01_match_basics": ["match_id", "competition_name", "kickoff_utc", "match_status"],
                     "02_team_identity": ["home_team_name_en", "away_team_name_en"],
                     "03_venue": ["venue_name", "venue_city", "venue_country", "venue_capacity"],
                     "04_referee": ["referee_name", "referee_country"],
                     "05_result_labels": ["full_time_score", "half_time_score"],
+                    "16_postmatch_team_stats": ["shots", "shots_on_target", "corners", "possession", "fouls"],
+                    "18_event_timeline": ["goal_events", "yellow_cards", "red_cards", "penalties", "substitutions"],
                 },
                 "required_fields": ["home_team", "away_team", "kickoff_utc"],
                 "url": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/scoreboard",
@@ -189,7 +191,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                     "02_team_identity": ["home_team_name_en", "away_team_name_en"],
                     "05_result_labels": ["full_time_score", "half_time_score"],
                 },
-                "url": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/scoreboard?dates={{past_180_days}}-{{today}}&limit=1000",
+                "url": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/scoreboard?dates={{calendar_year}}&limit=500",
                 "format": "json",
                 "timezone": tz,
                 "competition_scope": "adult_men_first_team",
@@ -1426,6 +1428,64 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
             "half_home_score": int(half_home) if half_home not in (None, "") else None,
             "half_away_score": int(half_away) if half_away not in (None, "") else None,
         }
+        if espn_competition:
+            row["event_id"] = str(record.get("id") or espn_competition.get("id") or "")
+            if espn_home.get("id") is not None:
+                row["home_team_id"] = str(espn_home["id"])
+            if espn_away.get("id") is not None:
+                row["away_team_id"] = str(espn_away["id"])
+            stat_names = {
+                "totalShots": "shots", "shotsOnTarget": "shots_on_target",
+                "wonCorners": "corners", "possessionPct": "possession",
+                "foulsCommitted": "fouls",
+            }
+            side_stats = {"home": {}, "away": {}}
+            for side, competitor in (("home", espn_home), ("away", espn_away)):
+                for stat in competitor.get("statistics") or []:
+                    if not isinstance(stat, dict):
+                        continue
+                    target = stat_names.get(str(stat.get("name") or ""))
+                    raw_value = stat.get("value", stat.get("displayValue"))
+                    if target and raw_value not in (None, ""):
+                        try:
+                            side_stats[side][target] = float(raw_value)
+                        except (TypeError, ValueError):
+                            continue
+            team_stats = {}
+            for metric in stat_names.values():
+                if metric in side_stats["home"] and metric in side_stats["away"]:
+                    team_stats[metric] = {
+                        "home": side_stats["home"][metric],
+                        "away": side_stats["away"][metric],
+                    }
+            if team_stats:
+                row["postmatch_team_stats"] = team_stats
+            detail_events = []
+            home_id = str(espn_home.get("id") or "")
+            away_id = str(espn_away.get("id") or "")
+            for detail in espn_competition.get("details") or []:
+                if not isinstance(detail, dict):
+                    continue
+                clock = detail.get("clock") if isinstance(detail.get("clock"), dict) else {}
+                event_team = str((detail.get("team") or {}).get("id") or "")
+                involved = detail.get("athletesInvolved") or []
+                detail_events.append({
+                    "minute": clock.get("displayValue") or clock.get("value"),
+                    "type": (detail.get("type") or {}).get("text"),
+                    "team": "home" if event_team and event_team == home_id else "away" if event_team and event_team == away_id else None,
+                    "players": [{
+                        "player_id": str(player.get("id")) if player.get("id") is not None else None,
+                        "name": player.get("fullName") or player.get("displayName"),
+                        "position": player.get("position"),
+                    } for player in involved if isinstance(player, dict)],
+                    "scoring_play": detail.get("scoringPlay") is True,
+                    "yellow_card": detail.get("yellowCard") is True,
+                    "red_card": detail.get("redCard") is True,
+                    "penalty": detail.get("penaltyKick") is True,
+                    "own_goal": detail.get("ownGoal") is True,
+                })
+            if detail_events:
+                row["event_timeline"] = detail_events
         if league_key and date_value and home and away:
             season_part = f":{season_value}" if season_value else ""
             row["source_record_id"] = str(record.get("id") or f"{league_key}{season_part}:{date_value}:{home}:{away}")
