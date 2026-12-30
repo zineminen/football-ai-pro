@@ -167,7 +167,7 @@ def _has_player_form(value: dict[str, Any]) -> bool:
 def _has_complete_player_match_stats(value: Any) -> bool:
     if not isinstance(value, list):
         return False
-    usable = []
+    usable_players = set()
     starters = {"home": set(), "away": set()}
     for player in value:
         if not isinstance(player, dict):
@@ -184,11 +184,12 @@ def _has_complete_player_match_stats(value: Any) -> bool:
             continue
         if not isinstance(player.get("starter"), bool):
             continue
-        usable.append(player)
+        player_key = (side, str(player_id))
+        usable_players.add(player_key)
         if player.get("starter") is True:
             starters[side].add(str(player_id))
     return (
-        len(usable) >= 18
+        len(usable_players) >= 18
         and len(starters["home"]) >= 8
         and len(starters["away"]) >= 8
     )
