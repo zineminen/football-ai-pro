@@ -898,9 +898,14 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
                             positions[str(player_id)] = len(current_items) - 1
                     else:
                         old_item = current_items[index] if isinstance(current_items[index], dict) else {}
-                        current_items[index] = _merge_source_observation(
-                            old_item, item, source_name, source_url, source_record_id, league_key
-                        )
+                        upgraded = dict(old_item)
+                        for field, value in item.items():
+                            if value not in (None, "", [], {}):
+                                if isinstance(upgraded.get(field), dict) and isinstance(value, dict):
+                                    upgraded[field] = {**upgraded[field], **value}
+                                else:
+                                    upgraded[field] = value
+                        current_items[index] = upgraded
             else:
                 for item in incoming_items:
                     if item not in current_items:
