@@ -1,6 +1,4 @@
-# Nine adult men's competitions are registered with isolated datasets and models.
-# Provider collection is enabled only where competition identity/coverage is verified.
-# Primeira Liga remains blocked until its Sportradar identity and history are verified.
+# Registered competitions and their dataset identifiers.
 LEAGUES = {
     "EPL": {
         "name": "English Premier League", "country": "England", "dataset": "epl",
@@ -37,7 +35,6 @@ LEAGUES = {
     "PRIMEIRA_LIGA": {
         "name": "Primeira Liga", "country": "Portugal", "dataset": "primeira_liga",
         "provider_collection_enabled": False,
-        "activation_status": "blocked_pending_verified_provider_identity_and_history",
     },
 }
 
