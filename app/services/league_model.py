@@ -101,7 +101,14 @@ def _compact_training_raw_record(raw: Any) -> dict[str, Any]:
 
 
 def _training_data_quality(record: Any) -> tuple[bool, int]:
-    """Require all user-mandated evidence families before a historical match trains."""
+    """Admit verified result rows; count optional enrichment families independently.
+
+    The base 1X2 model requires only a verified adult-league result, stable
+    distinct team identities, and a timezone-aware kickoff. Technical stats,
+    player match stats/form, pre-match XI, availability and odds are optional
+    enrichment families: their absence must not block result-first training.
+    Each optional family remains separately validated before use.
+    """
     kickoff = getattr(record, "kickoff_utc", None)
     if kickoff is not None and kickoff.tzinfo is None:
         return False, 0
@@ -171,7 +178,10 @@ def _training_data_quality(record: Any) -> tuple[bool, int]:
         availability_complete,
         odds_complete,
     )
-    return all(evidence_families), sum(int(item) for item in evidence_families)
+    # A result-verified match is trainable even when every optional family is
+    # absent. Optional features are admitted only by their own validated,
+    # kickoff-safe builders; they never become synthetic defaults.
+    return True, sum(int(item) for item in evidence_families)
 
 
 def _coerce_nonnegative_int(value: Any) -> int | None:
@@ -949,10 +959,12 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         seen_event_keys.add(event_key)
         current_quality = _training_data_quality(record)
         if not current_quality[0]:
-            # Missing any required evidence family: exclude this match from all
-            # training, calibration, and validation datasets.
+            # Invalid identity, kickoff or result labels remain excluded.
             continue
-        enhanced_feature_event_keys.add(event_key)
+        if current_quality[1] == 6:
+            # Track fully enriched rows for audit only; partial rows still train
+            # the result-first model using leakage-safe historical result features.
+            enhanced_feature_event_keys.add(event_key)
 
         previous = deduplicated.get(event_key)
         if previous is None:
@@ -1027,7 +1039,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             "strict_training_eligible_matches": enhanced_feature_eligible_count,
             "result_verified_matches_retained": result_verified_record_count,
             "excluded_incomplete_match_count": excluded_incomplete_count,
-            "training_data_quality_gate": "complete_team_technical_stats AND complete_player_match_stats AND pre_match_player_form AND verified_pre_match_XI AND pre_match_availability_for_both_teams AND verified_pre_match_odds",
+            "training_data_quality_gate": "verified_result_label AND stable_distinct_team_identity AND timezone_aware_kickoff; optional_feature_families_enriched_independently",
             "team_count": len(teams),
             "minimum_match_count": MIN_TRAINING_MATCHES,
             "minimum_team_count": MIN_TEAMS,
@@ -1062,8 +1074,8 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         if result_verified_record_count else 0.0
     )
     draw_data_audit["training_admission_policy"] = (
-        "complete_team_technical_stats AND complete_player_match_stats AND pre_match_player_form "
-        "AND verified_pre_match_XI AND pre_match_availability_for_both_teams AND verified_pre_match_odds"
+        "verified_result_label AND stable_distinct_team_identity AND timezone_aware_kickoff; "
+        "optional_feature_families_enriched_independently"
     )
     draw_feature_diagnostics = _feature_separation_diagnostics(challenger_rows[:split])
     # Release source/audit records before the repeated nested walk-forward fits.
