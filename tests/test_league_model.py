@@ -63,6 +63,20 @@ def add_history(db, count=120, include_half_time=False, league_key="EPL", eviden
                         "away": [[{"goals": 0, "assists": i % 2, "minutes": 85, "starter": True}]],
                     },
                 },
+                "pre_match_lineup": {
+                    "lineup_confirmed": True,
+                    "lineup_published_at": (start + timedelta(days=i) - timedelta(hours=1)).isoformat(),
+                    "starting_xi": {"home": ["home-player"], "away": ["away-player"]},
+                },
+                "pre_match_odds_quotes": [{
+                    "source_quote_timestamp": (start + timedelta(days=i) - timedelta(hours=2)).isoformat(),
+                    "decimal_odds": {"home": 2.1, "draw": 3.2, "away": 3.5},
+                }],
+                "postmatch_player_stats": [
+                    {"player_id": f"player-{i}-{n}", "team": home if n < 5 else away,
+                     "name": f"Player {n}", "minutes": 90 if n < 5 else 85}
+                    for n in range(10)
+                ],
             },
             observed_at=start + timedelta(days=i),
         ))
