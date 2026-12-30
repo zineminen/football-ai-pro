@@ -839,6 +839,9 @@ def test_model_trains_on_eligible_subset_without_waiting_for_all_history_enrichm
             record.raw_record = {}
             continue
         kickoff = record.kickoff_utc
+        # SQLite reads DateTime(timezone=True) as naive; fixture timestamps are UTC.
+        if kickoff.tzinfo is None:
+            kickoff = kickoff.replace(tzinfo=timezone.utc)
         observed_at = (kickoff - timedelta(hours=1)).isoformat()
         source_day = (kickoff.date() - timedelta(days=1)).isoformat()
         raw = dict(record.raw_record or {})
