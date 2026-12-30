@@ -2281,6 +2281,33 @@ async def _collect_registered_sources_unlocked(
                                 if not isinstance(summary_payload, dict):
                                     summary_errors.append("summary_payload_not_object")
                                     return
+                                # Upgrade date-only archive identities only from an exact,
+                                # timezone-aware kickoff timestamp published in the ESPN summary.
+                                summary_header = summary_payload.get("header") or {}
+                                summary_competitions = summary_header.get("competitions") or []
+                                kickoff_candidates = []
+                                for summary_competition in summary_competitions if isinstance(summary_competitions, list) else []:
+                                    if isinstance(summary_competition, dict):
+                                        kickoff_candidates.extend([
+                                            summary_competition.get("date"),
+                                            summary_competition.get("startDate"),
+                                        ])
+                                game_info = summary_payload.get("gameInfo") or {}
+                                if isinstance(game_info, dict):
+                                    kickoff_candidates.extend([game_info.get("date"), game_info.get("startDate")])
+                                for kickoff_candidate in kickoff_candidates:
+                                    if not isinstance(kickoff_candidate, str) or "T" not in kickoff_candidate:
+                                        continue
+                                    try:
+                                        exact_kickoff = datetime.fromisoformat(kickoff_candidate.replace("Z", "+00:00"))
+                                    except ValueError:
+                                        continue
+                                    if exact_kickoff.tzinfo is None or exact_kickoff.utcoffset() is None:
+                                        continue
+                                    row["kickoff_utc"] = exact_kickoff.astimezone(timezone.utc).isoformat()
+                                    row.pop("identity_only_date", None)
+                                    row.pop("source_timezone_status", None)
+                                    break
                                 boxscore = summary_payload.get("boxscore") or {}
                                 if not result.get("summary_structure_logged"):
                                     result["summary_structure_logged"] = True
