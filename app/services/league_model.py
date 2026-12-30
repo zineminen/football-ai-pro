@@ -35,7 +35,7 @@ from app.services.model_challenger import (
 
 MIN_TRAINING_MATCHES = 100
 MIN_TEAMS = 8
-MODEL_VERSION = "fapro-nonlinear-mlp-1.9-player-lineup-coverage"
+MODEL_VERSION = "fapro-nonlinear-mlp-2.0-result-first-enrichment"
 FEATURE_COUNT = 4
 
 
