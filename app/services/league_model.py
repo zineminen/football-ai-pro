@@ -19,6 +19,14 @@ from sqlalchemy.orm import Session
 from app.leagues import get_league
 from app.models_history import HistoricalMatchRecord
 from app.models_trained import LeagueModelArtifact
+from app.services.crawler_training_bridge import (
+    _aware as _evidence_aware,
+    _has_complete_player_match_stats,
+    _has_complete_starting_xi,
+    _has_player_form,
+    _stats_family,
+    _verified_odds_family,
+)
 from app.services.model_challenger import (
     build_challenger_rows,
     compare_challenger_walk_forward,
@@ -35,7 +43,7 @@ from app.services.model_challenger import (
 
 MIN_TRAINING_MATCHES = 100
 MIN_TEAMS = 8
-MODEL_VERSION = "fapro-nonlinear-mlp-2.0-result-first-enrichment"
+MODEL_VERSION = "fapro-nonlinear-mlp-2.1-strict-evidence-gate"
 FEATURE_COUNT = 4
 
 
@@ -93,13 +101,7 @@ def _compact_training_raw_record(raw: Any) -> dict[str, Any]:
 
 
 def _training_data_quality(record: Any) -> tuple[bool, int]:
-    """Admit verified result labels; enrich feature families independently when available.
-
-    The current champion's core inputs are generated chronologically from prior
-    accepted results (Elo and recent form). Same-match post-kickoff statistics,
-    player box scores, lineups and odds are optional lagged enrichments, never
-    prerequisites for fitting the initial result model.
-    """
+    """Require all user-mandated evidence families before a historical match trains."""
     kickoff = getattr(record, "kickoff_utc", None)
     if kickoff is not None and kickoff.tzinfo is None:
         return False, 0
@@ -114,34 +116,62 @@ def _training_data_quality(record: Any) -> tuple[bool, int]:
 
     raw = getattr(record, "raw_record", {}) or {}
     raw = raw if isinstance(raw, dict) else {}
-    stats = raw.get("postmatch_team_stats")
-    technical = isinstance(stats, dict) and all(
-        isinstance(stats.get(field), dict)
-        and stats[field].get("home") is not None
-        and stats[field].get("away") is not None
-        for field in ("shots", "shots_on_target", "corners", "possession")
-    )
+    technical_stats_complete = _stats_family(raw.get("postmatch_team_stats"))
     player_form = _quality_snapshot(raw, "pre_match_player_form", kickoff)
-    appearances = player_form.get("player_last10_appearances") if player_form else None
-    player_form_available = isinstance(appearances, dict) and all(
-        isinstance(appearances.get(side), list) and bool(appearances[side])
-        for side in ("home", "away")
+    player_form_complete = _has_player_form(player_form or {})
+    player_match_stats_complete = _has_complete_player_match_stats(
+        raw.get("postmatch_player_stats")
     )
-    player_stats = raw.get("postmatch_player_stats")
-    player_stats_available = isinstance(player_stats, list) and len(player_stats) >= 10
-    lineup = raw.get("pre_match_lineup")
-    lineup_available = isinstance(lineup, dict) and bool(lineup.get("starting_xi"))
-    odds_available = any(
-        isinstance(quote, dict)
-        and isinstance(quote.get("decimal_odds"), dict)
-        and all(quote["decimal_odds"].get(side) for side in ("home", "draw", "away"))
-        for quote in raw.get("pre_match_odds_quotes", [])
-    ) if isinstance(raw.get("pre_match_odds_quotes"), list) else False
-    enrichment_score = sum((
-        int(technical), int(player_form_available), int(player_stats_available),
-        int(lineup_available), int(odds_available),
-    ))
-    return True, enrichment_score
+
+    lineup = raw.get("pre_match_lineup") or {}
+    lineup_time = _evidence_aware(
+        lineup.get("lineup_published_at") or lineup.get("lineup_observed_at")
+    ) if isinstance(lineup, dict) else None
+    lineup_time_status_valid = (
+        isinstance(lineup, dict)
+        and (
+            bool(lineup.get("lineup_published_at"))
+            or lineup.get("lineup_source_status")
+            == "third_party_complete_team_sheets_observed_before_kickoff"
+        )
+    )
+    lineup_complete = (
+        isinstance(lineup, dict)
+        and lineup.get("lineup_confirmed") is True
+        and lineup_time is not None
+        and lineup_time < kickoff
+        and lineup_time_status_valid
+        and _has_complete_starting_xi(lineup.get("starting_xi"))
+    )
+
+    availability = raw.get("pre_match_availability") or {}
+    availability_time = _evidence_aware(availability.get("observed_at")) if isinstance(availability, dict) else None
+    availability_teams = availability.get("teams") if isinstance(availability, dict) else {}
+    availability_complete = (
+        isinstance(availability, dict)
+        and availability.get("source_status") == "third_party_reported"
+        and availability_time is not None
+        and availability_time < kickoff
+        and isinstance(availability_teams, dict)
+        and all(
+            isinstance(availability_teams.get(side), dict)
+            and availability_teams[side].get("status") == "third_party_reported"
+            for side in ("home", "away")
+        )
+    )
+
+    odds_complete = _verified_odds_family(
+        {"_odds_quotes": raw.get("pre_match_odds_quotes") or []}, kickoff
+    )
+    evidence_families = (
+        technical_stats_complete,
+        player_match_stats_complete,
+        player_form_complete,
+        lineup_complete,
+        availability_complete,
+        odds_complete,
+    )
+    return all(evidence_families), sum(int(item) for item in evidence_families)
 
 
 def _coerce_nonnegative_int(value: Any) -> int | None:
@@ -953,6 +983,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         ),
     )
     enhanced_feature_eligible_count = len(enhanced_feature_event_keys)
+    result_verified_record_count = len(seen_event_keys)
     del deduplicated, seen_event_keys, enhanced_feature_event_keys, result_stream
     last_training_match_at = records[-1].kickoff_utc if records else None
 
@@ -993,8 +1024,10 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             "dataset_key": league["dataset"],
             "verified_match_count": len(rows),
             "training_quality_eligible_count": enhanced_feature_eligible_count,
+            "strict_training_eligible_matches": enhanced_feature_eligible_count,
+            "result_verified_matches_retained": result_verified_record_count,
             "excluded_incomplete_match_count": excluded_incomplete_count,
-            "training_data_quality_gate": "verified_result_identity_and_kickoff; optional_technical_player_lineup_odds_enrichment",
+            "training_data_quality_gate": "complete_team_technical_stats AND complete_player_match_stats AND pre_match_player_form AND verified_pre_match_XI AND pre_match_availability_for_both_teams AND verified_pre_match_odds",
             "team_count": len(teams),
             "minimum_match_count": MIN_TRAINING_MATCHES,
             "minimum_team_count": MIN_TEAMS,
@@ -1024,7 +1057,8 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     )
     draw_data_audit["result_verified_matches_retained"] = len(valid_records)
     draw_data_audit["training_admission_policy"] = (
-        "verified_result_labels AND stable_team_identity AND kickoff; optional feature families are independently enriched"
+        "complete_team_technical_stats AND complete_player_match_stats AND pre_match_player_form "
+        "AND verified_pre_match_XI AND pre_match_availability_for_both_teams AND verified_pre_match_odds"
     )
     draw_feature_diagnostics = _feature_separation_diagnostics(challenger_rows[:split])
     # Release source/audit records before the repeated nested walk-forward fits.
