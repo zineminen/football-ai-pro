@@ -141,10 +141,12 @@ MIN_PROMOTED_ROWS_FOR_AUTO_RETRAIN = MIN_RETRAIN_BATCH_MATCHES
 
 
 async def _registered_collection_loop():
-    # Give the one-time history/quarantine complement pass priority over fresh network collection.
+    # Historical complement runs as a separate bounded background task. Do not
+    # hold up fresh multi-source collection until every legacy quarantine row
+    # has been revisited; both tasks retain their own small database batches.
     complement_task = getattr(app.state, "historical_complement_task", None)
     if complement_task is not None:
-        await complement_task
+        logger.info("historical complement remains active alongside network collection")
     # Start after the API has completed startup and database initialization.
     await asyncio.sleep(120)
     logger.info("public crawler background loop started")
@@ -263,12 +265,23 @@ async def _historical_complement_backfill():
 
         def next_quarantine_batch(league_key: str, after_id: int):
             with SessionLocal() as db:
+                # Target the 441 legacy quarantined history rows by their
+                # canonical fixture keys. Do not spend the one-time complement
+                # pass draining unrelated crawler rows before reaching them.
+                legacy_fixture_keys = select(
+                    HistoricalMatchRecord.raw_record["canonical_match_key"].as_string()
+                ).where(
+                    HistoricalMatchRecord.league_key == league_key,
+                    HistoricalMatchRecord.validation_status == "quarantined",
+                    HistoricalMatchRecord.training_eligible.is_(False),
+                    HistoricalMatchRecord.raw_record["canonical_match_key"].as_string().is_not(None),
+                )
                 return db.scalars(
                     select(CrawlerRecord.id)
                     .where(
                         CrawlerRecord.league_key == league_key,
                         CrawlerRecord.status == "quarantined",
-                        CrawlerRecord.canonical_match_key.is_not(None),
+                        CrawlerRecord.canonical_match_key.in_(legacy_fixture_keys),
                         CrawlerRecord.payload["is_adult_competition"].as_boolean().is_(True),
                         CrawlerRecord.payload["historical_only"].as_boolean().is_not(True),
                         CrawlerRecord.payload["match_status"].as_string().in_(("closed", "ended", "finished")),
