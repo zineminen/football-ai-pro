@@ -1262,3 +1262,37 @@ def test_pre_match_derivation_rejects_non_adult_target_even_with_adult_history()
     }
     assert derive_pre_match_features(youth_target, adult_history) == {}
     assert derive_pre_match_features(unknown_scope_target, adult_history) == {}
+
+def test_availability_report_merges_home_and_away_evidence_with_team_timestamps():
+    from app.services.web_crawler import _merge_source_observation
+
+    original = {
+        "home_team": "Home FC",
+        "away_team": "Away FC",
+        "availability_report": {
+            "source_status": "third_party_reported",
+            "observed_at": "2026-12-20T10:00:00+00:00",
+            "teams": {
+                "home": {"status": "third_party_reported", "injuries": [{"player_id": "h1"}]}
+            },
+        },
+    }
+    incoming = {
+        "availability_report": {
+            "source_status": "third_party_reported",
+            "observed_at": "2026-12-20T11:00:00+00:00",
+            "teams": {
+                "away": {"status": "third_party_reported", "injuries": [{"player_id": "a1"}]}
+            },
+        },
+    }
+    merged = _merge_source_observation(
+        original, incoming, "availability-feed", "https://example.com/availability",
+        "match-1", "EPL",
+    )
+    report = merged["availability_report"]
+    assert report["source_status"] == "third_party_reported"
+    assert report["teams"]["home"]["observed_at"] == "2026-12-20T10:00:00+00:00"
+    assert report["teams"]["away"]["observed_at"] == "2026-12-20T11:00:00+00:00"
+    assert report["teams"]["home"]["injuries"][0]["player_id"] == "h1"
+    assert report["teams"]["away"]["injuries"][0]["player_id"] == "a1"
