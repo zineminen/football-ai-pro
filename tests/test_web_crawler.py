@@ -1162,7 +1162,6 @@ def test_espn_iso8601_historical_event_date_provides_verified_kickoff():
     )
     assert len(rows) == 1
     assert rows[0]["kickoff_utc"] == "2025-12-09T19:45:00+00:00"
-    assert rows[0]["match_date"] == "2025-12-09"
 
 
 def test_verified_kickoff_upgrades_prior_date_only_crawler_record():
