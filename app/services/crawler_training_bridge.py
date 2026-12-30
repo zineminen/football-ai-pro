@@ -407,6 +407,94 @@ def _verified_odds_family(payload: dict[str, Any], kickoff: datetime) -> bool:
     return False
 
 
+def _merge_evidence_json(old: Any, new: Any, field: str | None = None) -> Any:
+    """Merge independently collected evidence without overwriting verified values.
+
+    Dict fields are merged recursively. Player/roster lists are joined by stable
+    player identity so a later source can fill missing attributes without
+    duplicating appearances. Conflicting populated scalar values are retained
+    from the first deterministic source and remain visible in source conflicts.
+    """
+    if not _present(old):
+        return new
+    if not _present(new):
+        return old
+    if isinstance(old, dict) and isinstance(new, dict):
+        merged = dict(old)
+        for key, value in new.items():
+            if not _present(value):
+                continue
+            merged[key] = _merge_evidence_json(merged.get(key), value, str(key))
+        return merged
+    if isinstance(old, list) and isinstance(new, list):
+        if field in {"postmatch_player_stats", "player_rows", "players", "starting_xi", "expected_starting_xi", "substitutes"}:
+            merged = list(old)
+            positions = {}
+            for index, item in enumerate(merged):
+                if isinstance(item, dict):
+                    identity = item.get("player_id") or item.get("id") or item.get("player") or item.get("player_name")
+                    if identity not in (None, ""):
+                        positions[str(identity)] = index
+            for item in new:
+                if not _present(item):
+                    continue
+                identity = None
+                if isinstance(item, dict):
+                    identity = item.get("player_id") or item.get("id") or item.get("player") or item.get("player_name")
+                if identity not in (None, "") and str(identity) in positions:
+                    index = positions[str(identity)]
+                    merged[index] = _merge_evidence_json(merged[index], item)
+                elif item not in merged:
+                    if identity not in (None, ""):
+                        positions[str(identity)] = len(merged)
+                    merged.append(item)
+            return merged
+        merged = list(old)
+        for item in new:
+            if item not in merged:
+                merged.append(item)
+        return merged
+    # Never let a later source silently replace a populated, potentially
+    # conflicting value. The conflict itself is retained in _field_conflicts.
+    return old
+
+
+def _aggregate_canonical_evidence(
+    anchor_payload: dict[str, Any], sibling_rows: list[Any], league_key: str,
+) -> dict[str, Any]:
+    """Aggregate evidence spread across quarantine rows for one canonical fixture."""
+    from app.services.web_crawler import _identity_team
+
+    result = dict(anchor_payload or {})
+    anchor_home = _identity_team(result.get("home_team"), league_key)
+    anchor_away = _identity_team(result.get("away_team"), league_key)
+    evidence_fields = (
+        "result_label", "match_status", "kickoff_utc", "competition",
+        "postmatch_team_stats", "postmatch_player_stats",
+        "derived_player_form", "derived_team_technical_trends",
+        "derived_as_of_match_date", "derived_max_input_match_date",
+        "lineup_confirmed", "lineup_observed_at", "lineup_source_status",
+        "lineup_observation_status", "lineup_published_at", "formation",
+        "starting_xi", "substitutes", "player_positions", "shirt_numbers",
+        "captain", "absent_players", "injury_suspension_list",
+        "availability_report", "expected_starting_xi", "expected_lineup_status",
+        "_odds_quotes", "_source_observations", "_field_conflicts",
+        "_block_payloads", "goal_events", "event_timeline", "shot_map",
+    )
+    for sibling in sibling_rows:
+        sibling_payload = sibling.payload if isinstance(sibling.payload, dict) else {}
+        if sibling_payload.get("is_adult_competition") is not True:
+            continue
+        if (_identity_team(sibling_payload.get("home_team"), league_key) != anchor_home
+                or _identity_team(sibling_payload.get("away_team"), league_key) != anchor_away):
+            continue
+        for field in evidence_fields:
+            incoming = sibling_payload.get(field)
+            if _present(incoming):
+                result[field] = _merge_evidence_json(result.get(field), incoming, field)
+    return result
+
+
 def _merge_nonempty_json(old: Any, new: Any) -> Any:
     """Recursively merge JSON evidence without replacing populated values by empties."""
     if isinstance(old, dict) and isinstance(new, dict):
@@ -480,17 +568,28 @@ def promote_completed_crawler_history(
                 select(CrawlerRecord).where(CrawlerRecord.id.in_(batch_ids))
                 .order_by(CrawlerRecord.id.asc())
             ).all()
-            batch_match_keys = [
+            batch_match_keys = sorted({
                 str(row.canonical_match_key) for row in rows
                 if row.canonical_match_key
-            ]
+            })
+            # A fixture may have multiple legacy/source-specific quarantine rows.
+            # Load all same-key evidence together, not merely the selected batch:
+            # otherwise evidence split across rows or batch boundaries is invisible.
+            sibling_rows = db.scalars(select(CrawlerRecord).where(
+                CrawlerRecord.league_key == key,
+                CrawlerRecord.canonical_match_key.in_(batch_match_keys),
+                CrawlerRecord.status.in_(("quarantined", "review_accepted", "training_promoted")),
+            ).order_by(CrawlerRecord.id.asc())).all() if batch_match_keys else []
+            siblings_by_match: dict[str, list[Any]] = {}
+            for sibling in sibling_rows:
+                siblings_by_match.setdefault(str(sibling.canonical_match_key), []).append(sibling)
             exact_kickoff_by_match = {}
-            for row in rows:
-                row_payload = row.payload if isinstance(row.payload, dict) else {}
+            for sibling in sibling_rows:
+                row_payload = sibling.payload if isinstance(sibling.payload, dict) else {}
                 if row_payload.get("kickoff_precision") == "provider_exact":
                     exact_kickoff = _aware(row_payload.get("kickoff_utc"))
-                    if exact_kickoff is not None and row.canonical_match_key:
-                        exact_kickoff_by_match[str(row.canonical_match_key)] = exact_kickoff
+                    if exact_kickoff is not None and sibling.canonical_match_key:
+                        exact_kickoff_by_match[str(sibling.canonical_match_key)] = exact_kickoff
             odds_by_match: dict[str, list[dict[str, Any]]] = {}
             if batch_match_keys:
                 odds_rows = db.scalars(select(OddsMarketSnapshot).where(
@@ -525,8 +624,28 @@ def promote_completed_crawler_history(
                     }
                     odds_by_match.setdefault(str(odds_row.canonical_match_key), []).append(quote)
 
-            for crawler in rows:
-                payload = _materialize_block_evidence(dict(crawler.payload or {}))
+            processed_match_keys: set[str] = set()
+            for selected_crawler in rows:
+                canonical_key = str(selected_crawler.canonical_match_key or "")
+                if canonical_key in processed_match_keys:
+                    continue
+                processed_match_keys.add(canonical_key)
+                same_match_rows = siblings_by_match.get(canonical_key, [selected_crawler])
+                # Prefer the verified adult first-team result row as the identity
+                # anchor; historical-only supplement rows may contribute evidence
+                # only after adult/team identity is independently established.
+                crawler = next((
+                    item for item in same_match_rows
+                    if isinstance(item.payload, dict)
+                    and item.payload.get("is_adult_competition") is True
+                    and item.payload.get("historical_only") is not True
+                    and str(item.payload.get("match_status") or "").lower() in COMPLETED
+                ), selected_crawler)
+                anchor_payload = dict(crawler.payload or {})
+                payload = _aggregate_canonical_evidence(
+                    anchor_payload, same_match_rows, key
+                )
+                payload = _materialize_block_evidence(payload)
                 if payload.get("is_adult_competition") is not True:
                     crawler.reviewed_at = now
                     crawler.review_note = "Excluded: competition is not verified adult first-team football."
@@ -815,9 +934,10 @@ def promote_completed_crawler_history(
                 if not strict_eligible:
                     skipped_quality += 1
                     partial_enrichment += 1
-                    crawler.status = "quarantined"
-                    crawler.review_note = "Evidence remains in quarantine; history write is deferred until all six strict evidence families pass."
-                    crawler.reviewed_at = now
+                    for sibling in same_match_rows:
+                        sibling.status = "quarantined"
+                        sibling.review_note = "Evidence aggregated by canonical fixture; history write is deferred until all six strict evidence families pass."
+                        sibling.reviewed_at = now
                     continue
                 record_values["training_eligible"] = True
                 record_values["quarantine_reasons"] = []
@@ -845,10 +965,11 @@ def promote_completed_crawler_history(
                     existing.quarantine_reasons = []
                     existing.record_fingerprint = record_values["record_fingerprint"]
                     existing.observed_at = now
-                crawler.status = "training_promoted"
-                crawler.review_note = "Promoted after canonical history merge and all six strict training evidence families passed."
+                for sibling in same_match_rows:
+                    sibling.status = "training_promoted"
+                    sibling.review_note = "Promoted after canonical aggregation with historical evidence and all six strict training evidence families passed."
+                    sibling.reviewed_at = now
                 promoted += 1
-                crawler.reviewed_at = now
             db.commit()
             db.expunge_all()
         db.commit()
