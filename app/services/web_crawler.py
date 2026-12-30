@@ -2028,6 +2028,187 @@ async def _collect_registered_sources_unlocked(
                     rows = parse_source_payload(response.content, response.headers.get("content-type", ""),
                                                 fmt, source.get("field_map", {}),
                                                 source_config=source, league_key=key)
+                if source.get("summary_enrichment") is True and provider == "espn":
+                    match_rows = {}
+                    for row in rows:
+                        if row.get("match_status") != "finished" or not row.get("event_id"):
+                            continue
+                        match_key_for_summary = canonical_match_key(key, row)
+                        if match_key_for_summary:
+                            match_rows[match_key_for_summary] = row
+                    already_complete = set()
+                    if match_rows:
+                        with SessionLocal() as summary_lookup_db:
+                            existing_summary_rows = summary_lookup_db.execute(select(
+                                CrawlerRecord.canonical_match_key, CrawlerRecord.payload,
+                            ).where(
+                                CrawlerRecord.league_key == key,
+                                CrawlerRecord.canonical_match_key.in_(list(match_rows.keys())),
+                            ).execution_options(stream_results=True, yield_per=128))
+                            for existing_key, existing_payload in existing_summary_rows:
+                                existing_player_rows = (
+                                    existing_payload.get("postmatch_player_stats")
+                                    if isinstance(existing_payload, dict) else None
+                                )
+                                if isinstance(existing_player_rows, list) and len(existing_player_rows) >= 10:
+                                    already_complete.add(existing_key)
+                            existing_summary_rows.close()
+                    summary_todo = [
+                        (match_key, row) for match_key, row in match_rows.items()
+                        if match_key not in already_complete
+                        and not (
+                            isinstance(row.get("postmatch_player_stats"), list)
+                            and len(row.get("postmatch_player_stats")) >= 10
+                        )
+                    ]
+                    summary_errors = []
+                    summary_player_rows = 0
+                    summary_semaphore = asyncio.Semaphore(2)
+
+                    async def fetch_espn_summary(match_key, row):
+                        nonlocal summary_player_rows
+                        template = str(source.get("summary_url_template") or "")
+                        summary_url = template.replace("{event_id}", quote(str(row.get("event_id"))))
+                        if not _safe_url(summary_url):
+                            summary_errors.append("unsafe_summary_url")
+                            return
+                        async with summary_semaphore:
+                            try:
+                                summary_response = await client.get(
+                                    summary_url, headers={"Accept": "application/json"}, timeout=35,
+                                )
+                                summary_response.raise_for_status()
+                                if len(summary_response.content) > 15_000_000:
+                                    summary_errors.append("summary_response_too_large")
+                                    return
+                                summary_payload = summary_response.json()
+                                if not isinstance(summary_payload, dict):
+                                    summary_errors.append("summary_payload_not_object")
+                                    return
+                                boxscore = summary_payload.get("boxscore") or {}
+                                player_groups = boxscore.get("players") or []
+                                players_by_key = {}
+                                for player_group in player_groups if isinstance(player_groups, list) else []:
+                                    if not isinstance(player_group, dict):
+                                        continue
+                                    team = player_group.get("team") or {}
+                                    team_id = str(team.get("id")) if team.get("id") is not None else None
+                                    team_name = team.get("displayName") or team.get("name")
+                                    for stat_group in player_group.get("statistics") or []:
+                                        if not isinstance(stat_group, dict):
+                                            continue
+                                        stat_keys = (
+                                            stat_group.get("keys") or stat_group.get("labels")
+                                            or stat_group.get("names") or []
+                                        )
+                                        for athlete_row in stat_group.get("athletes") or []:
+                                            if not isinstance(athlete_row, dict):
+                                                continue
+                                            athlete = athlete_row.get("athlete") or {}
+                                            player_id = str(athlete.get("id")) if athlete.get("id") is not None else None
+                                            player_name = athlete.get("fullName") or athlete.get("displayName")
+                                            player_key = player_id or f"{team_id or team_name}:{player_name or len(players_by_key)}"
+                                            player = players_by_key.setdefault(player_key, {
+                                                "player_id": player_id,
+                                                "player_name": player_name,
+                                                "team_id": team_id,
+                                                "team": team_name,
+                                                "jersey": athlete.get("jersey"),
+                                                "position": (
+                                                    (athlete.get("position") or {}).get("abbreviation")
+                                                    if isinstance(athlete.get("position"), dict)
+                                                    else athlete.get("position")
+                                                ),
+                                                "stats": {},
+                                                "stat_categories": [],
+                                            })
+                                            values = athlete_row.get("stats") or []
+                                            for stat_index, stat_value in enumerate(values):
+                                                stat_name = (
+                                                    stat_keys[stat_index] if stat_index < len(stat_keys)
+                                                    else f"stat_{stat_index}"
+                                                )
+                                                player["stats"][str(stat_name)] = stat_value
+                                            stat_category = stat_group.get("name")
+                                            if stat_category and stat_category not in player["stat_categories"]:
+                                                player["stat_categories"].append(stat_category)
+                                player_stats = list(players_by_key.values())
+                                if player_stats:
+                                    row["postmatch_player_stats"] = player_stats
+                                    summary_player_rows += len(player_stats)
+                                    row["_espn_summary_event_id"] = str(row.get("event_id"))
+                                summary_box_teams = boxscore.get("teams") or []
+                                metric_names = {
+                                    "totalShots": "shots", "shotsOnTarget": "shots_on_target",
+                                    "wonCorners": "corners", "possessionPct": "possession",
+                                    "foulsCommitted": "fouls", "yellowCards": "yellow_cards",
+                                    "redCards": "red_cards",
+                                }
+                                side_values = {"home": {}, "away": {}}
+                                for team_row in summary_box_teams if isinstance(summary_box_teams, list) else []:
+                                    if not isinstance(team_row, dict):
+                                        continue
+                                    side = team_row.get("homeAway")
+                                    if side not in ("home", "away"):
+                                        continue
+                                    for stat in team_row.get("statistics") or []:
+                                        if not isinstance(stat, dict):
+                                            continue
+                                        metric = metric_names.get(str(stat.get("name") or ""))
+                                        raw_value = stat.get("value", stat.get("displayValue"))
+                                        if metric and raw_value not in (None, ""):
+                                            try:
+                                                side_values[side][metric] = float(raw_value)
+                                            except (TypeError, ValueError):
+                                                continue
+                                team_stats = row.get("postmatch_team_stats")
+                                team_stats = team_stats if isinstance(team_stats, dict) else {}
+                                for metric in metric_names.values():
+                                    if metric in side_values["home"] and metric in side_values["away"]:
+                                        current = team_stats.get(metric)
+                                        if not isinstance(current, dict) or not (
+                                            current.get("home") is not None and current.get("away") is not None
+                                        ):
+                                            team_stats[metric] = {
+                                                "home": side_values["home"][metric],
+                                                "away": side_values["away"][metric],
+                                            }
+                                if team_stats:
+                                    row["postmatch_team_stats"] = team_stats
+                                header_competitions = (summary_payload.get("header") or {}).get("competitions") or []
+                                if header_competitions:
+                                    summary_competitors = header_competitions[0].get("competitors") or []
+                                    half_scores = {}
+                                    for competitor in summary_competitors:
+                                        if not isinstance(competitor, dict):
+                                            continue
+                                        side = competitor.get("homeAway")
+                                        linescores = competitor.get("linescores") or []
+                                        if side in ("home", "away") and linescores:
+                                            half_value = linescores[0].get("value", linescores[0].get("displayValue"))
+                                            try:
+                                                half_scores[side] = int(float(half_value))
+                                            except (TypeError, ValueError):
+                                                continue
+                                    if len(half_scores) == 2:
+                                        label = row.get("result_label")
+                                        label = label if isinstance(label, dict) else {}
+                                        label["half_home_score"] = half_scores["home"]
+                                        label["half_away_score"] = half_scores["away"]
+                                        row["result_label"] = label
+                            except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+                                summary_errors.append(f"{row.get('event_id')}:{type(exc).__name__}")
+
+                    await asyncio.gather(*(
+                        fetch_espn_summary(match_key, row) for match_key, row in summary_todo
+                    ))
+                    result["summary_fetch_attempted"] = len(summary_todo)
+                    result["summary_player_rows"] = summary_player_rows
+                    result["summary_fetch_errors"] = len(summary_errors)
+                    logger.info(
+                        "crawler ESPN summary enrichment league=%s attempted=%s player_rows=%s errors=%s already_complete=%s",
+                        key, len(summary_todo), summary_player_rows, len(summary_errors), len(already_complete),
+                    )
                 result["rows_seen"] = len(rows)
                 logger.info(
                     "crawler source parsed league=%s source=%s rows=%s",
