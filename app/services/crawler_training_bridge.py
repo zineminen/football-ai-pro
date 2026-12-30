@@ -302,7 +302,7 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
         return {"history_promoted": 0, "history_skipped_quality": 0, "history_skipped_identity": 0, "history_partial_enrichment": 0}
     from app.services.web_crawler import CrawlerRecord, _identity_team, YOUTH_MARKERS
 
-    promoted = skipped_identity = partial_enrichment = 0
+    promoted = skipped_quality = skipped_identity = partial_enrichment = 0
     now = datetime.now(timezone.utc)
     with SessionLocal() as db:
         prior_history = db.execute(
@@ -570,7 +570,7 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
         db.commit()
     return {
         "history_promoted": promoted,
-        "history_skipped_quality": 0,
+        "history_skipped_quality": skipped_quality,
         "history_skipped_identity": skipped_identity,
         "history_partial_enrichment": partial_enrichment,
     }
