@@ -441,6 +441,35 @@ def _merge_evidence_json(old: Any, new: Any, field: str | None = None) -> Any:
         return new
     if not _present(new):
         return old
+    if field in {"player_last5_appearances", "player_last10_appearances"} and isinstance(old, dict) and isinstance(new, dict):
+        # These histories are positional arrays without stable player IDs.
+        # Never concatenate them: that could count the same player twice and
+        # falsely satisfy the minimum-eight-player training gate.
+        def form_quality(value: Any) -> tuple[int, int, int]:
+            if not isinstance(value, list):
+                return (0, 0, 0)
+            usable = 0
+            rows_total = 0
+            for history in value:
+                if not isinstance(history, list):
+                    continue
+                valid = [
+                    row for row in history if isinstance(row, dict)
+                    and _present(row.get("minutes"))
+                    and isinstance(row.get("starter"), bool)
+                ]
+                rows_total += len(valid)
+                if len(valid) >= 5:
+                    usable += 1
+            return (usable, rows_total, len(value))
+        selected = dict(old)
+        for side in ("home", "away"):
+            left, right = old.get(side), new.get(side)
+            if not _present(left):
+                selected[side] = right
+            elif _present(right) and form_quality(right) > form_quality(left):
+                selected[side] = right
+        return selected
     if isinstance(old, dict) and isinstance(new, dict):
         merged = dict(old)
         for key, value in new.items():
