@@ -306,8 +306,8 @@ async def _historical_complement_backfill():
                         break
                     except Exception as exc:
                         logger.warning(
-                            "historical complement batch lookup retry league=%s cursor=%s attempt=%s error=%s",
-                            league_key, cursor_id, attempt + 1, type(exc).__name__,
+                            "historical complement batch lookup retry league=%s cursor=%s attempt=%s error=%s detail=%s",
+                            league_key, cursor_id, attempt + 1, type(exc).__name__, str(exc)[:400],
                         )
                         await asyncio.sleep(5 * (attempt + 1))
                 if record_ids is None:
@@ -328,8 +328,8 @@ async def _historical_complement_backfill():
                         break
                     except Exception as exc:
                         logger.warning(
-                            "historical complement batch retry league=%s cursor=%s attempt=%s error=%s",
-                            league_key, next_cursor, attempt + 1, type(exc).__name__,
+                            "historical complement batch retry league=%s cursor=%s attempt=%s error=%s detail=%s",
+                            league_key, next_cursor, attempt + 1, type(exc).__name__, str(exc)[:400],
                         )
                         await asyncio.sleep(10 * (attempt + 1))
                 if result is None:
