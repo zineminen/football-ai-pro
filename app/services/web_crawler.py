@@ -2237,6 +2237,47 @@ async def _collect_registered_sources_unlocked(
                                             if stat_category and stat_category not in player["stat_categories"]:
                                                 player["stat_categories"].append(stat_category)
                                 player_stats = list(players_by_key.values())
+                                # ESPN summary exposes team box-score statistics separately
+                                # from scoreboard competitors on some soccer events. Normalize
+                                # the bilateral core metrics before merging the summary into the
+                                # canonical match record.
+                                summary_team_stats = {}
+                                summary_team_aliases = {
+                                    "shots": "shots", "total shots": "shots",
+                                    "shots on target": "shots_on_target", "shots on goal": "shots_on_target",
+                                    "corners": "corners", "won corners": "corners",
+                                    "possession": "possession", "possession pct": "possession",
+                                    "ball possession": "possession", "fouls": "fouls",
+                                    "fouls committed": "fouls",
+                                }
+                                summary_teams = boxscore.get("teams") or []
+                                for team_group in summary_teams if isinstance(summary_teams, list) else []:
+                                    if not isinstance(team_group, dict):
+                                        continue
+                                    team_obj = team_group.get("team") or {}
+                                    team_id = str(team_obj.get("id") or team_group.get("teamId") or "")
+                                    side = (
+                                        "home" if team_id and team_id == str(row.get("home_team_id") or "")
+                                        else "away" if team_id and team_id == str(row.get("away_team_id") or "")
+                                        else None
+                                    )
+                                    if not side:
+                                        continue
+                                    for stat in team_group.get("statistics") or []:
+                                        if not isinstance(stat, dict):
+                                            continue
+                                        stat_name = str(stat.get("name") or stat.get("label") or stat.get("abbreviation") or "").strip().casefold()
+                                        target_stat = summary_team_aliases.get(stat_name)
+                                        raw_value = stat.get("value", stat.get("displayValue"))
+                                        if not target_stat or raw_value in (None, ""):
+                                            continue
+                                        try:
+                                            summary_team_stats.setdefault(target_stat, {})[side] = float(str(raw_value).replace("%", "").strip())
+                                        except (TypeError, ValueError):
+                                            continue
+                                for metric, sides in summary_team_stats.items():
+                                    if set(sides) == {"home", "away"}:
+                                        row.setdefault("postmatch_team_stats", {}).setdefault(metric, {}).update(sides)
                                 official_lineups = {"home": [], "away": []}
                                 substitutes = []
                                 home_team_id = str(row.get("home_team_id") or "")
