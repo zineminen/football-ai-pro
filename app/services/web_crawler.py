@@ -21,7 +21,7 @@ import unicodedata
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlparse, urljoin
 
 import httpx
 from fastapi import APIRouter, Header, HTTPException, Query
@@ -1993,6 +1993,23 @@ async def _collect_registered_sources_unlocked(
                 continue
             try:
                 response = await client.get(url, headers=request_headers, timeout=45 if request_headers else 25)
+                # Hugging Face resolves public dataset files through a 307 CDN redirect.
+                # Follow exactly one redirect only for this registered provider and
+                # only to a public Hugging Face-owned host; all other feeds retain the
+                # default no-redirect SSRF protection.
+                if provider == "minmaxxxer" and response.status_code in {301, 302, 303, 307, 308}:
+                    location = response.headers.get("location")
+                    redirected_url = urljoin(url, location) if location else ""
+                    redirected_host = urlparse(redirected_url).hostname or ""
+                    trusted_hf_host = (
+                        redirected_host == "huggingface.co"
+                        or redirected_host.endswith(".huggingface.co")
+                        or redirected_host.endswith(".xethub.hf.co")
+                        or redirected_host.endswith(".hf.co")
+                    )
+                    if not trusted_hf_host or not _safe_url(redirected_url):
+                        raise RuntimeError("minmaxxxer_redirect_host_not_allowlisted")
+                    response = await client.get(redirected_url, headers=request_headers, timeout=45)
                 response.raise_for_status()
                 if len(response.content) > 15_000_000:
                     result["reason"] = "response_too_large"
