@@ -822,7 +822,10 @@ def promote_completed_crawler_history(
             HistoricalMatchRecord.raw_record["canonical_match_key"].as_string().label("canonical_match_key"),
         ).where(
             HistoricalMatchRecord.league_key == key,
-            HistoricalMatchRecord.validation_status == "accepted",
+            # Reconcile legacy quarantined partial history rows in place when
+            # fresh canonical evidence eventually satisfies every strict gate.
+            # They remain ineligible until the complete aggregate passes below.
+            HistoricalMatchRecord.validation_status.in_(("accepted", "quarantined")),
             or_(
                 HistoricalMatchRecord.provider_match_id.in_(sorted(legacy_provider_keys))
                 if legacy_provider_keys else False,
