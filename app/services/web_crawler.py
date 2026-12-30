@@ -793,6 +793,70 @@ def canonical_match_key(league_key: str, row: dict[str, Any]) -> str | None:
     return f'{league_key}:{str(match_date)[:10]}:{home}:{away}'
 
 
+def _merge_availability_report(existing: Any, incoming: Any) -> dict[str, Any]:
+    """Combine bilateral availability observations while retaining per-team times."""
+    old = dict(existing) if isinstance(existing, dict) else {}
+    new = dict(incoming) if isinstance(incoming, dict) else {}
+    if not new:
+        return old
+
+    old_report_time = _parse_aware_utc(old.get("observed_at"))
+    new_report_time = _parse_aware_utc(new.get("observed_at"))
+    old_teams = old.get("teams") if isinstance(old.get("teams"), dict) else {}
+    new_teams = new.get("teams") if isinstance(new.get("teams"), dict) else {}
+    teams = dict(old_teams)
+    team_times = []
+
+    for side in ("home", "away"):
+        previous = dict(old_teams.get(side) or {}) if isinstance(old_teams.get(side), dict) else {}
+        incoming_team = dict(new_teams.get(side) or {}) if isinstance(new_teams.get(side), dict) else {}
+        if previous and not previous.get("observed_at") and old_report_time:
+            previous["observed_at"] = old_report_time.isoformat()
+        if incoming_team and not incoming_team.get("observed_at") and new_report_time:
+            incoming_team["observed_at"] = new_report_time.isoformat()
+        previous_time = _parse_aware_utc(previous.get("observed_at"))
+        incoming_time = _parse_aware_utc(incoming_team.get("observed_at"))
+        if incoming_team:
+            merged_team = dict(previous)
+            for field, value in incoming_team.items():
+                if value in (None, "", [], {}):
+                    continue
+                if field not in merged_team or merged_team.get(field) in (None, "", [], {}):
+                    merged_team[field] = value
+                elif incoming_time is not None and (
+                    previous_time is None or incoming_time >= previous_time
+                ):
+                    merged_team[field] = value
+            teams[side] = merged_team
+        final_team = teams.get(side)
+        if isinstance(final_team, dict):
+            observed = _parse_aware_utc(final_team.get("observed_at"))
+            if observed is not None:
+                team_times.append(observed)
+
+    result = dict(old)
+    for field, value in new.items():
+        if field in {"teams", "observed_at", "source_status"} or value in (None, "", [], {}):
+            continue
+        if field not in result or result.get(field) in (None, "", [], {}):
+            result[field] = value
+    if teams:
+        result["teams"] = teams
+    observed_candidates = [value for value in (old_report_time, new_report_time, *team_times) if value is not None]
+    if observed_candidates:
+        result["observed_at"] = max(observed_candidates).isoformat()
+    if all(
+        isinstance(teams.get(side), dict)
+        and teams[side].get("status") == "third_party_reported"
+        and _parse_aware_utc(teams[side].get("observed_at")) is not None
+        for side in ("home", "away")
+    ):
+        result["source_status"] = "third_party_reported"
+    else:
+        result["source_status"] = new.get("source_status") or old.get("source_status") or "incomplete"
+    return result
+
+
 def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any], source_name: str,
                               source_url: str, source_record_id: str,
                               league_key: str | None = None) -> dict[str, Any]:
@@ -822,6 +886,7 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
                 "_odds_quotes", "lineup_confirmed", "lineup_published_at",
                 "formation", "starting_xi", "substitutes", "absent_players",
                 "injury_suspension_list", "expected_starting_xi",
+                "availability_report", "availability_observed_at",
             ) if incoming.get(field) not in (None, "", [], {})
         },
         "provider": incoming.get("_source_provider"), "domain": incoming.get("_source_domain"),
@@ -855,7 +920,7 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
             and incoming.get("historical_only") is not True
             and (incoming.get("result_label") or incoming.get("match_status"))):
         merged.pop("historical_only", None)
-    protected = {'_source_observations', '_field_conflicts', '_odds_quotes', '_market_quotes', '_block_payloads', '_data_categories', '_provided_fields', '_source_provider', '_source_domain', 'historical_only', 'goal_events', 'event_timeline', 'shot_map', 'postmatch_player_stats', 'postmatch_team_stats', 'odds_opening'}
+    protected = {'_source_observations', '_field_conflicts', '_odds_quotes', '_market_quotes', '_block_payloads', '_data_categories', '_provided_fields', '_source_provider', '_source_domain', 'historical_only', 'goal_events', 'event_timeline', 'shot_map', 'postmatch_player_stats', 'postmatch_team_stats', 'odds_opening', 'availability_report', 'availability_observed_at'}
     incoming_quotes = incoming.get("_odds_quotes") if isinstance(incoming.get("_odds_quotes"), list) else []
     if incoming_quotes:
         retained_quotes = [q for q in (merged.get("_odds_quotes") or [])
@@ -911,6 +976,11 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
                     if item not in current_items:
                         current_items.append(item)
             merged[list_field] = current_items
+    incoming_availability = incoming.get("availability_report")
+    if isinstance(incoming_availability, dict) and incoming_availability:
+        merged["availability_report"] = _merge_availability_report(
+            merged.get("availability_report"), incoming_availability
+        )
     for dict_field in ("postmatch_team_stats", "odds_opening"):
         incoming_obj = incoming.get(dict_field)
         if isinstance(incoming_obj, dict) and incoming_obj:
