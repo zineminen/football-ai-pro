@@ -1712,16 +1712,17 @@ def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
         ),
         "market_quality": {
             "one_x_two": (
-                "draw_validation_blocked"
+                "blocked_strict_training_evidence" if not model_ready
+                else "draw_validation_blocked"
                 if draw_validation["status"] != "passed"
                 else "validated_better_than_prevalence_baseline"
                 if overall_quality_pass
                 else status_metrics.get("quality_status", "not_evaluated")
             ),
-            "handicap_1x2": ((artifact.metrics or {}).get("goal_margin_validation") or {}).get("quality_status", "not_evaluated"),
-            "home_goal_bands": ((artifact.metrics or {}).get("home_goal_validation") or {}).get("quality_status", "not_evaluated"),
-            "away_goal_bands": ((artifact.metrics or {}).get("away_goal_validation") or {}).get("quality_status", "not_evaluated"),
-            "goal_totals": ((artifact.metrics or {}).get("total_goal_validation") or {}).get("quality_status", "not_evaluated"),
+            "handicap_1x2": ((artifact.metrics or {}).get("goal_margin_validation") or {}).get("quality_status", "not_evaluated") if model_ready else "unavailable_strict_training_evidence",
+            "home_goal_bands": ((artifact.metrics or {}).get("home_goal_validation") or {}).get("quality_status", "not_evaluated") if model_ready else "unavailable_strict_training_evidence",
+            "away_goal_bands": ((artifact.metrics or {}).get("away_goal_validation") or {}).get("quality_status", "not_evaluated") if model_ready else "unavailable_strict_training_evidence",
+            "goal_totals": ((artifact.metrics or {}).get("total_goal_validation") or {}).get("quality_status", "not_evaluated") if model_ready else "unavailable_strict_training_evidence",
         },
         "modules": {
             "one_x_two": (
@@ -1753,7 +1754,7 @@ def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
                 and ((artifact.metrics or {}).get("total_goal_validation") or {}).get("quality_status") == "validated_better_than_prevalence_baseline"
                 else "trained_quality_warning" if multi_market_ready else "needs_retraining"
             ),
-            "half_time_full_time": "trained" if len(artifact_data.get("half_time_full_time_weights", [])) == 9 else "unavailable_no_verified_half_time_history",
+            "half_time_full_time": "trained" if model_ready and len(artifact_data.get("half_time_full_time_weights", [])) == 9 else "unavailable_strict_training_evidence" if not model_ready else "unavailable_no_verified_half_time_history",
             "corners": "unavailable_no_verified_corner_history",
             "set_pieces": "unavailable_no_verified_set_piece_history",
             "live_odds": "audit_only_not_model_input",
