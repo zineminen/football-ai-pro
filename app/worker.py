@@ -334,13 +334,16 @@ def _enqueue_stale_target_models() -> None:
 
 
 def _heartbeat_loop() -> None:
-    """Keep the worker lease alive while a long model fit is running."""
+    """Keep the worker lease alive while backing off during DB outages."""
+    sleep_seconds = 5
     while True:
         try:
             _touch_heartbeat()
+            sleep_seconds = 5
         except Exception:
             log.exception("training worker heartbeat update failed")
-        time.sleep(5)
+            sleep_seconds = min(60, sleep_seconds * 2)
+        time.sleep(sleep_seconds)
 
 
 def main() -> None:
