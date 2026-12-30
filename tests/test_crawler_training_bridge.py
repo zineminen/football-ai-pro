@@ -139,6 +139,8 @@ def test_pre_match_technical_trends_and_player_form_pass_training_quality_gate()
                 },
             },
             "pre_match_odds_quotes": [{
+                "market_type": "european_1x2",
+
                 "source_quote_timestamp": "2026-12-21T10:00:00+00:00",
                 "decimal_odds": {"home": 2.1, "draw": 3.2, "away": 3.5},
             }],
