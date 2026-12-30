@@ -1126,6 +1126,8 @@ def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict
     for match_date, payload in prior:
         players = payload.get("postmatch_player_stats") if isinstance(payload.get("postmatch_player_stats"), list) else []
         for player in players:
+            if not isinstance(player, dict) or player.get("appearances") is False:
+                continue
             player_team = player.get("team")
             if not player_team:
                 continue
@@ -1133,7 +1135,23 @@ def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict
                 if target_team and _identity_team(player_team) == _identity_team(target_team):
                     pid = str(player.get("player_id") or player.get("name") or "")
                     if pid:
-                        player_history[side].setdefault(pid, []).append((match_date, player))
+                        rows_for_player = player_history[side].setdefault(pid, [])
+                        existing_index = next(
+                            (index for index, (existing_date, _) in enumerate(rows_for_player)
+                             if existing_date == match_date),
+                            None,
+                        )
+                        if existing_index is None:
+                            rows_for_player.append((match_date, player))
+                        else:
+                            existing_player = rows_for_player[existing_index][1]
+                            def player_row_quality(item):
+                                return (
+                                    sum(1 for value in item.values() if value not in (None, "", [], {})),
+                                    float(item.get("minutes") or 0),
+                                )
+                            if player_row_quality(player) > player_row_quality(existing_player):
+                                rows_for_player[existing_index] = (match_date, player)
     for side, players_by_id in player_history.items():
         workload_rows, form_rows = [], []
         for pid, appearances in players_by_id.items():
