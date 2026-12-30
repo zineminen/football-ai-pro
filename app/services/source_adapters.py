@@ -162,7 +162,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "name": "ESPN",
                 "provider": "espn",
                 "refresh_interval_minutes": 15,
-                "data_categories": ["01_match_basics", "02_team_identity", "03_venue", "04_referee", "05_result_labels", "16_postmatch_team_stats", "18_event_timeline"],
+                "data_categories": ["01_match_basics", "02_team_identity", "03_venue", "04_referee", "05_result_labels", "10_lineup", "16_postmatch_team_stats", "18_event_timeline"],
                 "provided_fields": {
                     "01_match_basics": ["match_id", "competition_name", "kickoff_utc", "match_status"],
                     "02_team_identity": ["home_team_name_en", "away_team_name_en"],
@@ -178,6 +178,8 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "timezone": tz,
                 "competition_scope": "adult_men_first_team",
                 "record_kind": "fixture_and_result",
+                "summary_enrichment": True,
+                "summary_url_template": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/summary?event={{event_id}}",
             })
             feeds.append({
                 "name": "ESPN historical match details",
