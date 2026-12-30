@@ -1055,7 +1055,12 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     draw_data_audit["strict_training_eligible_coverage"] = (
         enhanced_feature_eligible_count / len(valid_records) if valid_records else 0.0
     )
-    draw_data_audit["result_verified_matches_retained"] = len(valid_records)
+    draw_data_audit["result_verified_matches_retained"] = result_verified_record_count
+    draw_data_audit["strict_training_eligible_matches"] = enhanced_feature_eligible_count
+    draw_data_audit["strict_training_eligible_coverage"] = (
+        enhanced_feature_eligible_count / result_verified_record_count
+        if result_verified_record_count else 0.0
+    )
     draw_data_audit["training_admission_policy"] = (
         "complete_team_technical_stats AND complete_player_match_stats AND pre_match_player_form "
         "AND verified_pre_match_XI AND pre_match_availability_for_both_teams AND verified_pre_match_odds"
