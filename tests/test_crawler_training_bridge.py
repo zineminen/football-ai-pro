@@ -118,8 +118,8 @@ def test_pre_match_technical_trends_and_player_form_pass_training_quality_gate()
             "pre_match_player_form": {
                 **snapshot_dates,
                 "player_last10_appearances": {
-                    "home": [[{"minutes": 90, "xg": 0.2}]],
-                    "away": [[{"minutes": 85, "xg": 0.1}]],
+                    "home": [[{"minutes": 90, "starter": True} for _ in range(5)] for _ in range(8)],
+                    "away": [[{"minutes": 85, "starter": True} for _ in range(5)] for _ in range(8)],
                 },
             },
             "pre_match_lineup": {
