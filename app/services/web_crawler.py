@@ -131,6 +131,20 @@ def _source_refresh_due(
     ))
     if state is None:
         return True, "first_collection"
+    # Recover interrupted source runs after a bounded lease. Deploys/restarts can
+    # leave a row in "fetching" forever; treating that as a first-time failure
+    # imposed a 24-hour backoff and prevented later sources from being reached.
+    if state.last_status == "fetching":
+        attempted = state.last_attempt_at
+        if attempted is not None:
+            if attempted.tzinfo is None:
+                attempted = attempted.replace(tzinfo=timezone.utc)
+            elapsed_since_attempt = (now - attempted.astimezone(timezone.utc)).total_seconds() / 60
+            stale_fetch_minutes = max(15, int(source.get("stale_fetch_retry_interval_minutes", 30)))
+            if elapsed_since_attempt < stale_fetch_minutes:
+                return False, "fetch_still_within_execution_lease"
+            return True, "stale_fetch_interrupted_retry_due"
+        return True, "stale_fetch_without_attempt_timestamp"
     # A source that has failed must not be hammered on every collection cycle.
     # Back off from the last attempt even when it has never had a successful fetch.
     failed_statuses = {
@@ -318,6 +332,10 @@ def _prioritize_fixture_identity_sources(sources: list[dict[str, Any]]) -> list[
     """Verify fixture identity first, then prioritize public website odds over API feeds."""
     identity_priority = {name: index for index, name in enumerate(_FIXTURE_SOURCE_PRIORITY)}
     odds_priority = {
+        # Historical odds enrichment is cheap and independent of the long
+        # identity/detail backfills. Run it before those feeds so a slow source
+        # cannot prevent the newly registered Championship exchange prices.
+        "MinMaxxxer Betfair Exchange closing odds 2025-26": -1,
         "Odds History Pinnacle": 0,
         "open-matchday-odds-1x2": 1,
         "open-matchday-odds-markets": 2,
