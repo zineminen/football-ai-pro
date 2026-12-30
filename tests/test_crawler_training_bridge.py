@@ -122,24 +122,49 @@ def test_pre_match_technical_trends_and_player_form_pass_training_quality_gate()
                     "away": [[{"minutes": 85, "starter": True} for _ in range(5)] for _ in range(8)],
                 },
             },
+            "postmatch_team_stats": {
+                "shots": {"home": 14, "away": 10},
+                "shots_on_target": {"home": 5, "away": 3},
+                "corners": {"home": 6, "away": 4},
+                "possession": {"home": 55, "away": 45},
+            },
             "pre_match_lineup": {
                 "lineup_confirmed": True,
                 "lineup_published_at": "2026-12-21T12:00:00+00:00",
-                "starting_xi": {"home": ["home-player"], "away": ["away-player"]},
+                "starting_xi": {
+                    "home": [{"player_id": f"home-xi-{p}"} for p in range(11)],
+                    "away": [{"player_id": f"away-xi-{p}"} for p in range(11)],
+                },
+            },
+            "pre_match_availability": {
+                "source_status": "third_party_reported",
+                "observed_at": "2026-12-21T11:00:00+00:00",
+                "teams": {
+                    "home": {"status": "third_party_reported"},
+                    "away": {"status": "third_party_reported"},
+                },
             },
             "pre_match_odds_quotes": [{
                 "source_quote_timestamp": "2026-12-21T10:00:00+00:00",
                 "decimal_odds": {"home": 2.1, "draw": 3.2, "away": 3.5},
             }],
             "postmatch_player_stats": [
-                {"player_id": f"player-{index}", "team": "home", "minutes": 90}
-                for index in range(10)
+                {
+                    "player_id": f"{side}-player-{index}",
+                    "side": side,
+                    "name": f"{side} player {index}",
+                    "team": side,
+                    "minutes": 90,
+                    "starter": index < 9,
+                }
+                for side in ("home", "away")
+                for index in range(9)
             ],
         },
     )
     eligible, feature_family_count = _training_data_quality(record)
     assert eligible is True
-    assert feature_family_count >= 3
+    assert feature_family_count == 6
 
 
 def test_same_day_enrichment_is_ignored_but_verified_result_remains_trainable():
@@ -170,7 +195,8 @@ def test_same_day_enrichment_is_ignored_but_verified_result_remains_trainable():
         },
     )
     eligible, _ = _training_data_quality(record)
-    assert eligible is True
+    # Same-day technical/player inputs cannot complete the required evidence set.
+    assert eligible is False
 
 
 def test_distinct_upstream_publishers_count_even_when_host_domain_is_shared():
