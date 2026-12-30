@@ -1292,6 +1292,8 @@ def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict
 def _compact_derivation_payload(
     payload: dict[str, Any], stats_cutoff_date: str | None = None,
     stats_ceiling_date: str | None = None,
+    detailed_team_keys: set[str] | None = None,
+    league_key: str | None = None,
 ) -> dict[str, Any]:
     """Keep outcomes for all history, detailed stats only in the relevant recent window."""
     match_day = None
@@ -1326,6 +1328,13 @@ def _compact_derivation_payload(
             )
         except ValueError:
             retain_match_stats = False
+    if detailed_team_keys is not None:
+        home_key = _identity_team(payload.get("home_team"), league_key)
+        away_key = _identity_team(payload.get("away_team"), league_key)
+        retain_match_stats = bool(
+            retain_match_stats
+            and ({home_key, away_key} & detailed_team_keys)
+        )
     stats = payload.get("postmatch_team_stats") if retain_match_stats else {}
     stats = stats if isinstance(stats, dict) else {}
     stat_fields = (
@@ -3033,32 +3042,9 @@ async def _collect_registered_sources_unlocked(
         month_dates = record_dates_by_month[month_key]
         stats_cutoff_date = (min(month_dates) - timedelta(days=365)).isoformat()
         stats_ceiling_date = max(month_dates).isoformat()
-        league_payloads = []
-        with SessionLocal() as db:
-            compact_rows = db.execute(
-                select(CrawlerRecord.payload).where(
-                    CrawlerRecord.league_key == key,
-                    CrawlerRecord.canonical_match_key.is_not(None),
-                    CrawlerRecord.status.in_(FEATURE_DERIVATION_RECORD_STATUSES),
-                ).order_by(CrawlerRecord.id.asc())
-                .execution_options(stream_results=True, yield_per=64)
-            )
-            for (raw_payload,) in compact_rows:
-                league_payloads.append(
-                    _compact_derivation_payload(
-                        raw_payload or {}, stats_cutoff_date, stats_ceiling_date,
-                    )
-                )
-            compact_rows.close()
-            del compact_rows
-        logger.info(
-            "crawler derivation month ready league=%s month=%s targets=%s history_rows=%s stats_window=%s..%s",
-            key, month_key, len(month_record_ids), len(league_payloads),
-            stats_cutoff_date, stats_ceiling_date,
-        )
-        gc.collect()
-
-        # Small ORM batches prevent retaining decoded source JSON in the identity map.
+        # Build detailed feature history for only the teams in this small target
+        # batch. League-wide scores remain available for standings, while player
+        # and technical-stat JSON for unrelated teams is discarded before storage.
         for batch_start in range(0, len(month_record_ids), 4):
             batch_ids = month_record_ids[batch_start:batch_start + 4]
             with SessionLocal() as db:
@@ -3066,6 +3052,33 @@ async def _collect_registered_sources_unlocked(
                     select(CrawlerRecord).where(CrawlerRecord.id.in_(batch_ids))
                     .order_by(CrawlerRecord.id.asc())
                 ).all()
+                detailed_team_keys = {
+                    _identity_team(team_name, key)
+                    for record in records_for_derivation
+                    for team_name in (
+                        (record.payload or {}).get("home_team"),
+                        (record.payload or {}).get("away_team"),
+                    )
+                    if team_name
+                }
+                league_payloads = []
+                compact_rows = db.execute(
+                    select(CrawlerRecord.payload).where(
+                        CrawlerRecord.league_key == key,
+                        CrawlerRecord.canonical_match_key.is_not(None),
+                        CrawlerRecord.status.in_(FEATURE_DERIVATION_RECORD_STATUSES),
+                    ).order_by(CrawlerRecord.id.asc())
+                    .execution_options(stream_results=True, yield_per=64)
+                )
+                for (raw_payload,) in compact_rows:
+                    league_payloads.append(
+                        _compact_derivation_payload(
+                            raw_payload or {}, stats_cutoff_date, stats_ceiling_date,
+                            detailed_team_keys, key,
+                        )
+                    )
+                compact_rows.close()
+                del compact_rows
                 for record in records_for_derivation:
                     payload = dict(record.payload or {})
                     canonical_parts = str(record.canonical_match_key or "").split(":")
@@ -3101,9 +3114,9 @@ async def _collect_registered_sources_unlocked(
                             result["acceptance_status"], 0
                         ) + 1
                 db.commit()
+            del league_payloads
+            del records_for_derivation
             gc.collect()
-        del league_payloads
-        gc.collect()
     logger.info(
         "crawler derivation complete league=%s updated=%s",
         key, derived_records_updated,
