@@ -584,7 +584,8 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                 linked_odds = odds_by_match.get(str(crawler.canonical_match_key or ""), [])
                 if linked_odds:
                     payload["_odds_quotes"] = list(payload.get("_odds_quotes") or []) + linked_odds
-                stats = payload.get("postmatch_team_stats")                player_stats = _normalized_player_match_stats(payload)
+                stats = payload.get("postmatch_team_stats")
+                player_stats = _normalized_player_match_stats(payload)
                 pre_match_player_form = _validated_pre_match_derived(payload, "derived_player_form", "08_player_form", kickoff)
                 pre_match_team_trends = _validated_pre_match_derived(payload, "derived_team_technical_trends", "07_team_technical_trends", kickoff)
                 postmatch_stats_complete = _stats_family(stats)
