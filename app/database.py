@@ -8,8 +8,10 @@ if settings.database_url.startswith("sqlite"):
 else:
     engine_options.update({
         "pool_recycle": 300,
-        "pool_size": 2,
-        "max_overflow": 2,
+        # The API, collection scheduler, durable training worker and history
+        # complement run concurrently on this single Render service.
+        "pool_size": 5,
+        "max_overflow": 5,
         "pool_timeout": 60,
         "pool_use_lifo": True,
         "connect_args": {"connect_timeout": 10},
