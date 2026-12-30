@@ -1011,9 +1011,9 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         if not current_quality[0]:
             # Invalid identity, kickoff or result labels remain excluded.
             continue
-        if current_quality[1] == 7:
-            # Audit fully enriched rows separately; partial result-verified rows
-            # still participate in leakage-safe result-first training.
+        if current_quality[0]:
+            # Only fully evidenced rows pass the gate above; count them for
+            # eligibility reporting and batch-trigger decisions.
             enhanced_feature_event_keys.add(event_key)
 
         previous = deduplicated.get(event_key)
@@ -1330,8 +1330,9 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         "strict_training_eligible_matches": enhanced_feature_eligible_count,
         "excluded_incomplete_match_count": excluded_incomplete_count,
         "training_data_quality_gate": (
-            "verified_result_label AND stable_distinct_team_identity AND timezone_aware_kickoff; "
-            "optional_feature_families_enriched_independently"
+            "complete_team_technical_stats AND complete_player_match_stats AND "
+            "pre_match_player_form AND verified_pre_match_XI AND "
+            "pre_match_availability_for_both_teams AND verified_pre_match_odds"
         ),
         "model_created": True,
         "team_count": len(teams),
