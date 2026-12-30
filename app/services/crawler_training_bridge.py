@@ -962,9 +962,42 @@ def promote_completed_crawler_history(
                 if not strict_eligible:
                     skipped_quality += 1
                     partial_enrichment += 1
+                    # Persist verified partial evidence as a non-training history
+                    # mirror. The crawler row remains quarantined and the history
+                    # marker stays false until all six independent evidence gates
+                    # pass. This is what allows later collection passes to build on
+                    # previously captured blocks instead of starting from zero.
+                    record_values["training_eligible"] = False
+                    record_values["raw_record"] = merged_raw
+                    record_values["quarantine_reasons"] = record_values["quarantine_reasons"] or [
+                        "strict_training_quality_gate_not_passed"
+                    ]
+                    if existing is None:
+                        record_values["validation_status"] = "quarantined"
+                        record_values["evidence_status"] = "partial_enrichment"
+                        existing = HistoricalMatchRecord(
+                            league_key=key, provider_match_id=provider_id, **record_values
+                        )
+                        db.add(existing)
+                    else:
+                        existing.raw_record = merged_raw
+                        existing.training_eligible = False
+                        existing.quarantine_reasons = record_values["quarantine_reasons"]
+                        existing.record_fingerprint = record_values["record_fingerprint"]
+                        existing.observed_at = now
+                        # Preserve an already accepted result identity; only the
+                        # training admission remains blocked by missing features.
+                        if existing.validation_status != "accepted":
+                            existing.validation_status = "quarantined"
+                        if existing.evidence_status not in (
+                            "official_confirmed", "user_screenshot_confirmed",
+                            "independently_cross_checked", "cross_checked",
+                            "result_history_match", "independent_result_source_and_accepted_history_match",
+                        ):
+                            existing.evidence_status = "partial_enrichment"
                     for sibling in same_match_rows:
                         sibling.status = "quarantined"
-                        sibling.review_note = "Evidence aggregated by canonical fixture; history write is deferred until all six strict evidence families pass."
+                        sibling.review_note = "Partial evidence saved to history; fixture remains quarantined until all six strict training evidence families pass."
                         sibling.reviewed_at = now
                     continue
                 record_values["training_eligible"] = True
