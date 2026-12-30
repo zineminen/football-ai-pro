@@ -250,9 +250,10 @@ details{margin-top:12px;color:#52617d;font-size:12px}summary{cursor:pointer;font
 <header class="hero"><div class="hero-brand"><div class="hero-mark">⚽</div><h1>Football AI Pro <span style="font-weight:500;opacity:.78">3.10</span></h1></div><p>独立联赛模型 · 实时数据核验 · 赛前预测与盘口对照</p><span class="hero-tag">8个联赛 · 模型独立隔离</span></header>
 <section class="card"><h2>系统状态</h2><div id="status" class="status">新版页面已加载，正在连接后端…</div><small>公开网站由爬虫采集；Sportradar 仅通过已配置的授权接口读取赛季目录与官方赛程，不抓取其网站；API-Football 暂不参与本轮映射。</small></section>
 <section class="card"><h2>直接运行已核验比赛</h2>
-<p><small>自动列出官方赛程已核验且赛前快照较新的比赛。列表通过仅代表基础数据门槛；运行时仍会检查联赛模型质量，未通过的比赛会被阻止，不会输出虚假概率。</small></p>
-<label>已核验比赛（运行时检查模型资格）</label><select id="readyMatch"><option value="">正在读取已核验比赛…</option></select>
-<div class="grid"><button id="readyRefresh" type="button">刷新比赛列表</button><button id="readyRun" type="button">运行在线模型</button></div>
+<p><small>按设备本地日期显示已登记的成年职业赛程；赛前快照缺失的比赛会保留在列表中并标注待补齐，未通过预测门槛时不会输出虚假概率。</small></p>
+<label for="readyDate">比赛日期（按设备本地时区）</label><input id="readyDate" type="date">
+<label>当日成年职业比赛（快照未齐全的比赛也会显示）</label><select id="readyMatch"><option value="">正在读取比赛赛程…</option></select>
+<div class="grid"><button id="readyRefresh" type="button">刷新比赛列表</button><button id="readyRun" type="button" disabled>运行在线模型</button></div>
 <div id="readyResult" class="status" style="margin-top:12px">等待加载。</div><div id="enrichmentResult" class="status" style="margin-top:12px">选择比赛后自动读取伤停、首发和盘口数据状态。</div></section>
 <section class="card"><div class="section-head"><div><span class="eyebrow">本场比赛数据</span><h2>所选模型比赛实时盘口</h2><p class="muted">仅显示上方已核验比赛对应的自动采集盘口数据。</p></div><span class="live-dot">实时源核验</span></div>
 <div id="liveMarketResult" class="market-result" aria-live="polite"><div class="empty-state">选择已核验比赛后，自动读取最近30分钟内带真实博彩公司来源报价时间的亚洲让球数据。</div></div>
@@ -261,7 +262,8 @@ details{margin-top:12px;color:#52617d;font-size:12px}summary{cursor:pointer;font
 <p><small>安全规则：缺少已核验赛前数据或有效联赛模型时，系统会拒绝预测，不会展示模拟概率。</small></p>
 <script>
 const box=document.getElementById('status');
-const readySel=document.getElementById('readyMatch'),readyOut=document.getElementById('readyResult'),readyRun=document.getElementById('readyRun'),readyRefresh=document.getElementById('readyRefresh'),enrichmentOut=document.getElementById('enrichmentResult');
+const readySel=document.getElementById('readyMatch'),readyOut=document.getElementById('readyResult'),readyRun=document.getElementById('readyRun'),readyRefresh=document.getElementById('readyRefresh'),readyDate=document.getElementById('readyDate'),enrichmentOut=document.getElementById('enrichmentResult');
+let readyMatchesCache=[];
 const LEAGUE_ZH={EPL:'英超',LALIGA:'西甲',SERIE_A:'意甲',BUNDESLIGA:'德甲',LIGUE_1:'法甲',J_LEAGUE:'日职',A_LEAGUE_MEN:'澳超',PRIMEIRA_LIGA:'葡超',EFL_CHAMPIONSHIP:'英冠'};
 const TEAM_ZH={
 'Arsenal':'阿森纳','Aston Villa':'阿斯顿维拉','Bournemouth':'伯恩茅斯','Brentford':'布伦特福德','Brighton & Hove Albion':'布莱顿','Brighton and Hove Albion':'布莱顿','Burnley':'伯恩利','Chelsea':'切尔西','Chelsea FC':'切尔西','Crystal Palace':'水晶宫','Everton':'埃弗顿','Fulham':'富勒姆','Leeds United':'利兹联','Liverpool':'利物浦','Manchester City':'曼城','Manchester United':'曼联','Newcastle United':'纽卡斯尔联','Nottingham Forest':'诺丁汉森林','Sunderland':'桑德兰','Tottenham Hotspur':'托特纳姆热刺','West Ham United':'西汉姆联','Wolverhampton Wanderers':'狼队',
@@ -274,8 +276,55 @@ const TEAM_ZH={
 };
 function teamZh(name){const raw=String(name||'');if(TEAM_ZH[raw])return TEAM_ZH[raw];return raw.replace(/ FC$/,'足球俱乐部').replace(/ United$/,'联队');}
 function leagueZh(key){return LEAGUE_ZH[key]||key;}
-async function loadReadyMatches(){readyOut.textContent='正在从数据库读取已核验赛程…';readyRefresh.disabled=true;try{const data=await fetchJson('/v1/matches/ready');readySel.innerHTML='';if(!data.matches||!data.matches.length){readySel.innerHTML='<option value="">暂无符合条件的比赛</option>';readyOut.innerHTML='<b>赛程检查结果：暂时没有可运行比赛。</b><p>系统尚未找到同时满足成年赛事、官方赛程核验、近期赛前数据快照和模型门槛的比赛。请稍后刷新。</p>';return;}for(const m of data.matches){const o=document.createElement('option');o.value=m.match_id;o.textContent=leagueZh(m.league_key)+'｜'+teamZh(m.home_team)+' vs '+teamZh(m.away_team)+'｜'+new Date(m.kickoff_utc).toLocaleString();readySel.appendChild(o);}readyOut.innerHTML='<b>赛程检查成功：找到 '+esc(data.count)+' 场基础数据快照合格的比赛。</b><p>请在上方列表选择比赛。列表显示联赛、主客队和开球时间；选中后仍须由在线模型执行最终质量门槛检查。</p>';showSelectedMatch();}catch(e){readyOut.innerHTML='<b>读取比赛列表失败。</b><p>'+esc(e.message)+'</p><p>可稍后点击“刷新比赛列表”重试。</p>';}finally{readyRefresh.disabled=false;}}
-function showSelectedMatch(){const o=readySel.options[readySel.selectedIndex];if(o&&o.value){const existing=readyOut.innerHTML;readyOut.innerHTML=existing+'<p><b>当前选择：</b>'+esc(o.textContent)+'</p>';loadEnrichment(o.value);}}
+function localDateKey(value){const d=new Date(value);if(Number.isNaN(d.getTime()))return '';return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+function renderReadyMatches(){
+ const day=readyDate.value;
+ const matches=readyMatchesCache.filter(m=>localDateKey(m.kickoff_utc)===day);
+ readySel.innerHTML='';
+ if(!matches.length){
+  readySel.innerHTML='<option value="">该日期没有已登记的目标联赛比赛</option>';
+  readyRun.disabled=true;
+  readyOut.innerHTML='<b>该日期暂无已登记赛程。</b><p>日期按设备本地时区筛选；刷新后会重新读取数据库中的成年职业比赛。</p>';
+  enrichmentOut.textContent='选择比赛后自动读取伤停、首发和盘口数据状态。';
+  return;
+ }
+ let readyCount=0;
+ for(const m of matches){
+  const isReady=m.data_readiness==='verified_pre_match_snapshot';
+  if(isReady)readyCount++;
+  const o=document.createElement('option');
+  o.value=m.match_id;
+  o.dataset.ready=isReady?'true':'false';
+  o.textContent=leagueZh(m.league_key)+'｜'+teamZh(m.home_team)+' vs '+teamZh(m.away_team)+'｜'+new Date(m.kickoff_utc).toLocaleString()+(isReady?'｜赛前快照已就绪':'｜赛前快照待补齐');
+  readySel.appendChild(o);
+ }
+ readyOut.innerHTML='<b>当日赛程：'+matches.length+' 场；基础赛前快照已就绪 '+readyCount+' 场。</b><p>未就绪的比赛仍可选择查看，但运行按钮会保持关闭，直到对应赛前快照通过核验。</p>';
+ showSelectedMatch();
+}
+async function loadReadyMatches(){
+ readyOut.textContent='正在读取全部已登记的成年职业赛程…';
+ readyRefresh.disabled=true;
+ try{
+  if(!readyDate.value){const now=new Date();readyDate.value=localDateKey(now.toISOString());}
+  const data=await fetchJson('/v1/matches/ready');
+  readyMatchesCache=Array.isArray(data.matches)?data.matches:[];
+  renderReadyMatches();
+ }catch(e){
+  readySel.innerHTML='<option value="">赛程读取失败</option>';
+  readyRun.disabled=true;
+  readyOut.innerHTML='<b>读取比赛列表失败。</b><p>'+esc(e.message)+'</p>';
+ }finally{readyRefresh.disabled=false;}
+}
+function showSelectedMatch(){
+ const o=readySel.options[readySel.selectedIndex];
+ if(o&&o.value){
+  const isReady=o.dataset.ready==='true';
+  readyRun.disabled=!isReady;
+  readyOut.innerHTML=readyOut.innerHTML+'<p><b>当前选择：</b>'+esc(o.textContent)+'</p>';
+  if(!isReady)readyOut.innerHTML+='<p>该场比赛已有赛程记录，但缺少最近6小时内通过核验的赛前基线快照，暂不能运行预测。</p>';
+  loadEnrichment(o.value);
+ }else{readyRun.disabled=true;}
+}
 function esc(v){return String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function pct(v){return Number.isFinite(Number(v))?Number(v).toFixed(2)+'%':'未提供';}
 function qualityZh(v){const m={validated_better_than_prevalence_baseline:'已优于简单基准，通过独立验证',below_or_not_proven_better_than_prevalence_baseline:'尚未证明优于简单基准',draw_validation_blocked:'平局专项未通过',blocked_draw_validation:'平局专项验证未通过，暂不具备正式推荐资格',no_nested_threshold_candidate:'未找到符合要求的平局阈值',research_only:'仅供研究',champion:'当前基准模型',challenger:'候选模型',production:'正式环境',development:'开发环境',completed:'已完成',partial:'部分完成',blocked:'已阻止',passed:'通过',failed:'未通过',trained:'已完成训练',unavailable:'暂不可用',not_evaluated:'尚未评估'};return m[v]||v||'未提供';}
@@ -343,8 +392,9 @@ function renderPrediction(data,matchLabel){
  const partialNotice=(p.draw_validation||{}).status!=='passed'?'<p class="notice"><b>平局专项状态：研究观察，非正式推荐。</b>胜平负及其他已训练模块照常输出；平局专项未通过独立验证，不阻塞数据采集、训练或其他市场模块，也不作为正式推荐。'+esc((p.draw_validation||{}).reason||oneX.quality_warning||'')+'</p>':'';
  readyOut.innerHTML='<div class="report"><h3>'+(p.status==='partial'?'模型已运行（研究结果）':'模型运行完成')+'</h3><p><b>比赛：</b>'+esc(name)+'</p><p><b>运行编号：</b>'+esc(runId)+'　<b>模型：</b>'+esc(model)+'</p>'+partialNotice+'<h4>一、胜平负概率</h4><div class="report-grid">'+items.map(a=>'<div class="metric"><b>'+a[0]+'</b><strong>'+a[1]+'</strong></div>').join('')+'</div><h4>二、让球胜平负（模型情景线，非博彩公司盘口）</h4><p>让球方向：'+(hs==='home'?(Number(line)>0?'主队受让':'主队让'):'客队让')+'，让球数：'+esc(line)+'</p><div class="report-grid">'+handicapItems.map(a=>'<div class="metric"><b>'+a[0]+'</b><strong>'+a[1]+'</strong></div>').join('')+'</div><p><b>让球模型验证：</b>'+esc(qualityZh(h.validation_quality))+'；'+(h.recommendation_eligible===true?'已通过独立验证，可作为候选方向。':'尚未通过独立验证，不作为可靠推荐。')+'</p>'+(h.quality_warning?'<p class="notice">'+esc(reasonZh(h.quality_warning))+'</p>':'')+'<h4>三、比分预测（训练模型）</h4>'+(score.status==='completed'?'<p>联合比分分布由主客队进球边际模型独立近似，4+为进球区间，不冒充精确比分。</p><div class="report-grid">'+scoreRows+'</div>':'<p class="notice">暂不可用：'+esc(reasonZh(score.reason||'该联赛模型尚未完成多市场重新训练'))+'</p>')+'<h4>四、总进球数预测</h4>'+(totals.status==='completed'?'<div class="report-grid">'+totalRows+'</div><p>独立验证：'+esc(totals.validation_quality||'未提供')+'；'+(totals.validation_quality==='validated_better_than_prevalence_baseline'?'已通过历史验证。':'尚未通过历史验证，结果仅供参考。')+'</p>'+(totals.quality_warning?'<p class="notice">'+esc(totals.quality_warning)+'</p>':''):'<p class="notice">暂不可用：'+esc(reasonZh(totals.reason||'该联赛模型尚未完成多市场重新训练'))+'</p>')+'<h4>五、半全场九种结果</h4>'+(htft.status==='completed'?'<p>训练样本：'+esc(htft.sample_count)+'场半场比分已核验比赛。</p><div class="report-grid">'+htftRows+'</div>':'<p class="notice">暂不可用：'+esc(reasonZh(htft.reason||'没有足够的经核验半场比分历史。'))+'</p>')+'<h4>六、其他模块真实状态</h4><div class="report-grid">'+moduleRows+'</div><h4>七、模型验证与数据范围</h4><p>训练样本：'+esc(sample)+'场；历史验证准确率：'+esc(validation)+'</p><p>'+esc(scope)+'</p><p class="notice">比分联合分布采用独立边际近似；半全场、角球、定位球、实时赔率和阵容尚未形成可验证的独立预测模型，不输出虚构概率。</p></div>';
 }
-async function runReadyPrediction(){const id=readySel.value;if(!id){readyOut.textContent='请先选择一场已核验比赛。';return;}const matchLabel=readySel.options[readySel.selectedIndex]?.textContent||'';readyRun.disabled=true;readyOut.textContent='正在调用在线模型并写入本次运行记录…';try{const response=await fetch('/v1/predictions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({match_id:Number(id)})});const data=await response.json();if(!response.ok){readyOut.innerHTML='<div class="report"><h3>本次未生成预测</h3><p>服务器返回 HTTP '+response.status+'。</p><p>'+esc(data.detail?.message||data.detail||data.message||'请查看原始返回信息。')+'</p><details open><summary>错误详情</summary><pre>'+esc(JSON.stringify(data,null,2))+'</pre></details></div>';return;}renderPrediction(data,matchLabel);loadMarketComparison(id);}catch(e){readyOut.textContent='运行失败：'+e.message;}finally{readyRun.disabled=false;}}
-readyRefresh.addEventListener('click',loadReadyMatches);readyRun.addEventListener('click',runReadyPrediction);readySel.addEventListener('change',()=>{const o=readySel.options[readySel.selectedIndex];if(o&&o.value){readyOut.innerHTML='<b>已选择比赛：</b><p>'+esc(o.textContent)+'</p><p>点击“运行在线模型”开始本场计算。</p>';loadEnrichment(o.value);}});
+async function runReadyPrediction(){const id=readySel.value;if(!id){readyOut.textContent='请先选择比赛。';return;}const selectedOption=readySel.options[readySel.selectedIndex];if(selectedOption?.dataset.ready!=='true'){readyOut.textContent='该比赛缺少通过核验的近期赛前快照，不能运行预测。';return;}const matchLabel=selectedOption?.textContent||'';readyRun.disabled=true;readyOut.textContent='正在调用在线模型并写入本次运行记录…';try{const response=await fetch('/v1/predictions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({match_id:Number(id)})});const data=await response.json();if(!response.ok){readyOut.innerHTML='<div class="report"><h3>本次未生成预测</h3><p>服务器返回 HTTP '+response.status+'。</p><p>'+esc(data.detail?.message||data.detail||data.message||'请查看原始返回信息。')+'</p><details open><summary>错误详情</summary><pre>'+esc(JSON.stringify(data,null,2))+'</pre></details></div>';return;}renderPrediction(data,matchLabel);loadMarketComparison(id);}catch(e){readyOut.textContent='运行失败：'+e.message;}finally{readyRun.disabled=false;}}
+readyRefresh.addEventListener('click',loadReadyMatches);readyRun.addEventListener('click',runReadyPrediction);readySel.addEventListener('change',()=>{const o=readySel.options[readySel.selectedIndex];if(o&&o.value){const isReady=o.dataset.ready==='true';readyRun.disabled=!isReady;readyOut.innerHTML='<b>已选择比赛：</b><p>'+esc(o.textContent)+'</p>'+(isReady?'<p>赛前快照已就绪，点击“运行在线模型”开始本场计算。</p>':'<p>赛前快照尚未通过核验，当前不能运行预测。</p>');loadEnrichment(o.value);}else{readyRun.disabled=true;}});
+readyDate.addEventListener('change',renderReadyMatches);
 async function fetchJson(url,timeoutMs=12000){const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),timeoutMs);try{const r=await fetch(url,{signal:controller.signal,cache:'no-store'});const body=await r.json();if(!r.ok)throw new Error('HTTP '+r.status+'：'+JSON.stringify(body));return body}catch(e){if(e.name==='AbortError')throw new Error(url+' 请求超时（12秒）');throw e}finally{clearTimeout(timer)}}
 async function init(){box.textContent='正在检查服务器、数据库和模型状态…';try{const s=await fetchJson('/v1/system/status');const pm=s.prediction_engine||{};box.innerHTML='<b>系统连接正常</b><p>运行版本：'+esc(s.version)+'；环境：'+esc(qualityZh(s.environment))+'</p><p>数据库：'+(s.database_configured?'已配置':'未配置')+'</p><p>数据采集：独立公开多来源爬虫；Sportradar 授权接口仅用于许可的数据读取；不抓取其网站。</p><p>联赛模型：'+esc(pm.ready_leagues??0)+' / '+esc(pm.total_leagues??7)+' 个模型已就绪。注意：模型就绪不代表每场比赛均有预测资格，仍须逐场通过数据质量检查。</p>';}catch(e){box.innerHTML='<b>系统状态读取失败</b><p>'+esc(e.message)+'。可刷新页面重试；当前无法确认服务状态。</p>';}}
 
@@ -1265,7 +1315,7 @@ def leagues():
 
 @app.get("/v1/matches/ready")
 def ready_matches(db: Session = Depends(get_db)):
-    """List preloaded upcoming fixtures that pass the same freshness gate as prediction."""
+    """List all upcoming adult target-league fixtures and annotate snapshot readiness."""
     now = datetime.now(timezone.utc)
     candidates = (
         db.query(Match)
@@ -1273,12 +1323,14 @@ def ready_matches(db: Session = Depends(get_db)):
             Match.status.in_(["scheduled", "not_started"]),
             Match.kickoff_utc.is_not(None),
             Match.kickoff_utc > now,
+            Match.is_adult_competition.is_(True),
+            Match.league_key.in_(MODEL_LEAGUES),
         )
         .order_by(Match.kickoff_utc.asc())
-        .limit(100)
+        .limit(300)
         .all()
     )
-    ready = []
+    listed = []
     required_sections = {"fixture", "recent_form", "team_statistics"}
     for match in candidates:
         snapshots = (
@@ -1314,22 +1366,20 @@ def ready_matches(db: Session = Depends(get_db)):
             if 0 <= age <= 6 * 60 * 60:
                 selected = snapshot
                 break
-        if selected is None:
-            continue
-        ready.append({
+        listed.append({
             "match_id": match.id,
             "league_key": match.league_key,
             "home_team": match.home_team,
             "away_team": match.away_team,
             "kickoff_utc": match.kickoff_utc.isoformat(),
             "provider_match_id": match.provider_match_id,
-            "snapshot_id": selected.id,
-            "snapshot_captured_at": selected.captured_at.isoformat(),
-            "prediction_scope": "limited_1x2_historical_baseline",
-            "data_readiness": "verified_pre_match_snapshot",
-            "prediction_eligibility": "checked_at_prediction_run",
+            "snapshot_id": selected.id if selected is not None else None,
+            "snapshot_captured_at": selected.captured_at.isoformat() if selected is not None else None,
+            "prediction_scope": "limited_1x2_historical_baseline" if selected is not None else None,
+            "data_readiness": "verified_pre_match_snapshot" if selected is not None else "pending_pre_match_snapshot",
+            "prediction_eligibility": "checked_at_prediction_run" if selected is not None else "blocked_missing_pre_match_snapshot",
         })
-    return {"status": "ok", "count": len(ready), "matches": ready}
+    return {"status": "ok", "count": len(listed), "ready_count": sum(1 for item in listed if item["snapshot_id"] is not None), "matches": listed}
 
 @app.post("/v1/matches/{match_id}/sync-fixture")
 async def sync_match_fixture(match_id: int, db: Session = Depends(get_db)):
