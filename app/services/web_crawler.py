@@ -1385,7 +1385,7 @@ def _compact_derivation_payload(
     )
     players = payload.get("postmatch_player_stats") if retain_match_stats else []
     player_fields = (
-        "team", "player_id", "name", "starter", "minutes", "goals",
+        "team", "player_id", "name", "starter", "appearances", "minutes", "goals",
         "assists", "shots", "yellow", "red", "rating", "passes",
         "tackles", "xg", "xa",
     )
