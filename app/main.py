@@ -42,6 +42,17 @@ with engine.begin() as connection:
     if "schedule_offsets" not in season_catalog_columns:
         connection.execute(text("ALTER TABLE sportradar_season_catalogs ADD COLUMN schedule_offsets JSON"))
     crawler_tables = set(inspect(connection).get_table_names())
+    if "historical_match_records" in crawler_tables:
+        history_columns = {column["name"] for column in inspect(connection).get_columns("historical_match_records")}
+        if "training_eligible" not in history_columns:
+            connection.execute(text(
+                "ALTER TABLE historical_match_records "
+                "ADD COLUMN training_eligible BOOLEAN NOT NULL DEFAULT FALSE"
+            ))
+        connection.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_history_league_training_eligible "
+            "ON historical_match_records (league_key, training_eligible)"
+        ))
     if "crawler_quarantine_records" in crawler_tables:
         crawler_columns = {column["name"] for column in inspect(connection).get_columns("crawler_quarantine_records")}
         if "canonical_match_key" not in crawler_columns:
