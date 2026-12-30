@@ -573,6 +573,8 @@ def test_partial_canonical_evidence_is_saved_but_stays_quarantined_and_not_train
             source_record_id="fixture-2026-12-20",
             canonical_match_key=canonical, canonical_identity_checked=True,
             status="quarantined", quality_score=90, reasons=[],
+            reviewed_at=kickoff,
+            review_note="Evidence remains in quarantine; history write is deferred until all six strict evidence families pass.",
             payload={
                 "is_adult_competition": True,
                 "competition": "Premier League",
@@ -590,7 +592,7 @@ def test_partial_canonical_evidence_is_saved_but_stays_quarantined_and_not_train
         db.commit()
         crawler_id = crawler.id
 
-    result = bridge.promote_completed_crawler_history("EPL", record_ids={crawler_id})
+    result = bridge.promote_completed_crawler_history("EPL", max_records=50)
     assert result["history_promoted"] == 0
     assert result["history_partial_enrichment"] == 1
 
