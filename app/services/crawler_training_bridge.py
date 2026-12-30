@@ -309,6 +309,7 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                 observations = [
                     item for item in (payload.get("_source_observations") or [])
                     if isinstance(item, dict) and item.get("source")
+                    and str(item.get("provider") or item.get("source") or "").lower() != "football-data.co.uk"
                 ]
                 source_scores_agree, source_names = _independent_result_sources(observations, score)
                 if not (corroborated_existing or source_scores_agree):
