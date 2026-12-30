@@ -880,6 +880,8 @@ def _required_training_sample_count(db: Session, league_key: str) -> int:
         artifact is not None
         and artifact.model_version == MODEL_VERSION
         and artifact.status == "ready"
+        and count_training_eligible_matches(db, league_key) >= int(artifact.sample_count or 0)
+        and count_training_eligible_matches(db, league_key) >= MIN_TRAINING_MATCHES
     ):
         return max(
             MIN_TRAINING_MATCHES,
