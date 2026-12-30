@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -8,6 +9,7 @@ from app.database import Base
 from app.models_history import HistoricalMatchRecord
 from app.services.league_model import (
     _build_rows,
+    _training_data_quality,
     _draw_validation_gate,
     _walk_forward_validation,
     get_league_model_status,
@@ -278,6 +280,20 @@ def test_walk_forward_validation_never_splits_shared_kickoff_groups():
     assert all("validation_start_group" in item and "validation_end_group" in item for item in metrics["fold_details"])
     assert all(item["validation_start_group"] == str(group_keys[item["train_matches"]]) for item in metrics["fold_details"])
     assert all(item["validation_end_group"] == str(group_keys[item["train_matches"] + item["validation_matches"] - 1]) for item in metrics["fold_details"])
+
+
+def test_result_verified_match_trains_without_optional_enrichment():
+    record = SimpleNamespace(
+        kickoff_utc=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        home_team_id="home-1",
+        away_team_id="away-1",
+        home_score=1,
+        away_score=0,
+        raw_record={},
+    )
+    # Technical/player/lineup/availability/odds enrichment is not a
+    # prerequisite for the result-first model's base training rows.
+    assert _training_data_quality(record) == (True, 0)
 
 
 def test_training_blocks_when_verified_sample_is_too_small():
