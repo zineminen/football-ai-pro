@@ -305,8 +305,8 @@ details{margin-top:12px;color:#52617d;font-size:12px}summary{cursor:pointer;font
 <header class="hero"><div class="hero-brand"><div class="hero-mark">⚽</div><h1>Football AI Pro <span style="font-weight:500;opacity:.78">3.10</span></h1></div><p>独立联赛模型 · 实时数据核验 · 赛前预测与盘口对照</p><span class="hero-tag">8个联赛 · 模型独立隔离</span></header>
 <section class="card"><h2>系统状态</h2><div id="status" class="status">新版页面已加载，正在连接后端…</div><small>公开网站由爬虫采集；Sportradar 仅通过已配置的授权接口读取赛季目录与官方赛程，不抓取其网站；API-Football 暂不参与本轮映射。</small></section>
 <section class="card"><h2>直接运行已核验比赛</h2>
-<p><small>按美国东部日期显示已登记的成年职业赛程；赛前快照缺失的比赛会保留在列表中并标注待补齐，未通过预测门槛时不会输出虚假概率。</small></p>
-<label for="readyDate">比赛日期（美国东部时间）</label><input id="readyDate" type="date">
+<p><small>按北京时间日期显示已登记的成年职业赛程；赛前快照缺失的比赛会保留在列表中并标注待补齐，未通过预测门槛时不会输出虚假概率。</small></p>
+<label for="readyDate">比赛日期（北京时间）</label><input id="readyDate" type="date">
 <label>当日成年职业比赛（快照未齐全的比赛也会显示）</label><select id="readyMatch"><option value="">正在读取比赛赛程…</option></select>
 <div class="grid"><button id="readyRefresh" type="button">刷新比赛列表</button><button id="readyRun" type="button" disabled>运行在线模型</button></div>
 <div id="readyResult" class="status" style="margin-top:12px">等待加载。</div><div id="enrichmentResult" class="status" style="margin-top:12px">选择比赛后自动读取伤停、首发和盘口数据状态。</div></section>
@@ -345,7 +345,7 @@ function renderReadyMatches(){
  if(!matches.length){
   readySel.innerHTML='<option value="">该日期没有已登记的目标联赛比赛</option>';
   readyRun.disabled=true;
-  readyOut.innerHTML='<b>该日期暂无已登记赛程。</b><p>日期按美国东部时区筛选；刷新后会重新读取数据库中的成年职业比赛。</p>';
+  readyOut.innerHTML='<b>该日期暂无已登记赛程。</b><p>日期按北京时间筛选；刷新后会重新读取数据库中的成年职业比赛。</p>';
   enrichmentOut.textContent='选择比赛后自动读取伤停、首发和盘口数据状态。';
   return;
  }
