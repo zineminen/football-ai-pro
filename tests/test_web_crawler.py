@@ -1199,6 +1199,7 @@ def test_compact_history_attributes_espn_players_from_same_match_roster_only():
     payload = {
         "match_date": "2025-12-09",
         "match_status": "finished",
+        "result_label": {"home_score": 1, "away_score": 0},
         "home_team": "Blackburn Rovers",
         "away_team": "Oxford United",
         "is_adult_competition": True,
@@ -1224,9 +1225,20 @@ def test_compact_history_attributes_espn_players_from_same_match_roster_only():
     compact = _compact_derivation_payload(payload)
     rows = compact["postmatch_player_stats"]
     by_id = {row["player_id"]: row for row in rows}
+    assert compact["is_adult_competition"] is True
     assert by_id["h1"]["team"] == "Blackburn Rovers"
     assert by_id["a1"]["team"] == "Oxford United"
     assert by_id["unknown"].get("team") is None
+
+    from app.services.web_crawler import derive_pre_match_features
+    derived = derive_pre_match_features({
+        "is_adult_competition": True,
+        "home_team": "Blackburn Rovers",
+        "away_team": "Oxford United",
+        "match_date": "2025-12-10",
+        "kickoff_utc": "2025-12-10T15:00:00+00:00",
+    }, [compact])
+    assert derived["derived_team_form"]["last5_results"]["home"] == ["W"]
 
 
 def test_pre_match_derivation_rejects_non_adult_target_even_with_adult_history():
