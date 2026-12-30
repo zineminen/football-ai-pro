@@ -799,15 +799,13 @@ def promote_completed_crawler_history(
         if not row_ids:
             return {"history_promoted": 0, "history_skipped_quality": 0, "history_skipped_identity": 0, "history_partial_enrichment": 0}
 
-        candidate_identity_rows = db.execute(
-            select(CrawlerRecord.canonical_match_key, CrawlerRecord.payload)
-            .where(CrawlerRecord.id.in_(row_ids))
-        ).all()
         candidate_match_keys = sorted({
-            str(match_key) for match_key, _payload in candidate_identity_rows if match_key
+            str(match_key) for match_key in db.scalars(
+                select(CrawlerRecord.canonical_match_key).where(CrawlerRecord.id.in_(row_ids))
+            ).all() if match_key
         })
         legacy_provider_keys = set()
-        for match_key, _payload in candidate_identity_rows:
+        for match_key in candidate_match_keys:
             parts = str(match_key or "").split(":")
             if len(parts) >= 4:
                 legacy_provider_keys.add(
