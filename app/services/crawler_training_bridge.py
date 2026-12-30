@@ -497,7 +497,8 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                     }
                     odds_by_match.setdefault(str(odds_row.canonical_match_key), []).append(quote)
 
-            for crawler in rows:                payload = _materialize_block_evidence(dict(crawler.payload or {}))
+            for crawler in rows:
+                payload = _materialize_block_evidence(dict(crawler.payload or {}))
                 if payload.get("is_adult_competition") is not True:
                     continue
                 if str(payload.get("match_status") or "").lower() not in COMPLETED:
