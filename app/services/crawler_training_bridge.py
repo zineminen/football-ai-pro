@@ -692,6 +692,15 @@ def _persist_identity_verified_partial(
         incoming_source_url=latest.get("source_url") or crawler.source_url,
         observed_at=str(latest.get("observed_at") or crawler.pulled_at or datetime.now(timezone.utc).isoformat()),
     )
+    # Preserve the complete 20-block schema even when a block is currently
+    # empty. The generic non-empty JSON merger intentionally drops empty dicts,
+    # but the canonical manifest must retain every declared block key so later
+    # source passes can fill it without changing the schema.
+    old_blocks = old_raw.get("canonical_data_blocks")
+    old_blocks = old_blocks if isinstance(old_blocks, dict) else {}
+    incoming_blocks = payload.get("_block_payloads")
+    incoming_blocks = incoming_blocks if isinstance(incoming_blocks, dict) else {}
+    merged_raw["canonical_data_blocks"] = {**old_blocks, **incoming_blocks}
     if conflicts:
         merged_raw["_field_conflicts"] = conflicts
 
