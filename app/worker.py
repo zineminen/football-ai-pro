@@ -15,7 +15,10 @@ from app.database import Base, engine, SessionLocal
 from app.models import TrainingJob, WorkerHeartbeat
 from app.models_history import HistoricalMatchRecord  # register all tables
 from app.models_trained import LeagueModelArtifact
-from app.services.league_model import train_league_model, MIN_TRAINING_MATCHES, MODEL_VERSION
+from app.services.league_model import (
+    train_league_model, MIN_TRAINING_MATCHES, MODEL_VERSION,
+    _strict_evidence_candidate_counts,
+)
 from app.services.resource_gate import heavy_operation
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
@@ -208,52 +211,9 @@ def _enqueue_stale_target_models() -> None:
             if int(match_count or 0) < MIN_TRAINING_MATCHES:
                 continue
 
-            # Fast candidate preflight: result-only rows must never enqueue a
-            # model fit. The model's Python gate still validates every field;
-            # this SQL gate prevents repeatedly launching expensive jobs when
-            # the six required evidence families are absent altogether.
-            dialect = db.get_bind().dialect.name
-            if dialect == "postgresql":
-                strict_count = db.execute(text("""
-                    SELECT COUNT(*)
-                      FROM historical_match_records
-                     WHERE league_key = :league
-                       AND validation_status = 'accepted'
-                       AND evidence_status IN (
-                           'official_confirmed', 'user_screenshot_confirmed',
-                           'independently_cross_checked', 'cross_checked',
-                           'result_history_match',
-                           'independent_result_source_and_accepted_history_match'
-                       )
-                       AND match_status IN ('closed', 'ended', 'finished')
-                       AND jsonb_typeof(raw_record::jsonb->'postmatch_team_stats') = 'object'
-                       AND jsonb_typeof(raw_record::jsonb->'postmatch_player_stats') = 'array'
-                       AND CASE WHEN jsonb_typeof(raw_record::jsonb->'postmatch_player_stats') = 'array'
-                                THEN jsonb_array_length(raw_record::jsonb->'postmatch_player_stats') >= 18
-                                ELSE FALSE END
-                       AND jsonb_typeof(raw_record::jsonb->'pre_match_player_form') = 'object'
-                       AND jsonb_typeof(raw_record::jsonb->'pre_match_lineup') = 'object'
-                       AND jsonb_typeof(raw_record::jsonb->'pre_match_availability') = 'object'
-                       AND jsonb_typeof(raw_record::jsonb->'pre_match_odds_quotes') = 'array'
-                       AND CASE WHEN jsonb_typeof(raw_record::jsonb->'pre_match_odds_quotes') = 'array'
-                                THEN jsonb_array_length(raw_record::jsonb->'pre_match_odds_quotes') > 0
-                                ELSE FALSE END
-                """), {"league": league}).scalar() or 0
-            elif dialect == "sqlite":
-                strict_count = db.execute(text("""
-                    SELECT COUNT(*)
-                      FROM historical_match_records
-                     WHERE league_key = :league
-                       AND validation_status = 'accepted'
-                       AND json_type(raw_record, '$.postmatch_team_stats') = 'object'
-                       AND json_type(raw_record, '$.postmatch_player_stats') = 'array'
-                       AND json_type(raw_record, '$.pre_match_player_form') = 'object'
-                       AND json_type(raw_record, '$.pre_match_lineup') = 'object'
-                       AND json_type(raw_record, '$.pre_match_availability') = 'object'
-                       AND json_type(raw_record, '$.pre_match_odds_quotes') = 'array'
-                """), {"league": league}).scalar() or 0
-            else:
-                strict_count = 0
+            # Use the same strict candidate preflight as the model trainer,
+            # so result-only rows never queue an expensive model fit.
+            _, strict_count = _strict_evidence_candidate_counts(db, league)
             if int(strict_count) < MIN_TRAINING_MATCHES:
                 continue
 
