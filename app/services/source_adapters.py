@@ -204,6 +204,52 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "competition_scope": "adult_men_first_team",
                 "record_kind": "fixture_and_result",
             })
+            # Backfill the prior calendar year from ESPN's public scoreboard +
+            # per-event summary endpoint. This expands match-level team/player
+            # evidence instead of repeatedly polling the current-year feed.
+            historical_year = datetime.now(timezone.utc).year - 1
+            feeds.append({
+                "name": f"ESPN historical match details {historical_year}",
+                "provider": "espn",
+                "refresh_interval_minutes": 10080,
+                "missing_retry_interval_minutes": 10080,
+                "identity_only_date": True,
+                "allow_finished_identity_only": True,
+                "data_categories": ["01_match_basics", "02_team_identity", "05_result_labels", "16_postmatch_team_stats", "17_postmatch_player_stats", "18_event_timeline"],
+                "provided_fields": {
+                    "01_match_basics": ["match_id", "competition_name", "match_status"],
+                    "02_team_identity": ["home_team_name_en", "away_team_name_en"],
+                    "05_result_labels": ["full_time_score", "half_time_score"],
+                    "16_postmatch_team_stats": ["shots", "shots_on_target", "corners", "possession", "fouls"],
+                    "17_postmatch_player_stats": ["player_id", "player_name", "team", "minutes", "goals", "assists", "shots", "fouls", "starter", "position", "jersey", "appearances", "sub_ins", "subbed_in", "subbed_out"],
+                    "18_event_timeline": ["goal_events", "yellow_cards", "red_cards", "penalties", "substitutions"],
+                },
+                "url": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/scoreboard?dates={historical_year}&limit=500",
+                "summary_enrichment": True,
+                "summary_url_template": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/summary?event={{event_id}}",
+                "format": "json",
+                "timezone": tz,
+                "competition_scope": "adult_men_first_team",
+                "record_kind": "fixture_and_result",
+            })
+        if league == "EPL":
+            feeds.append({
+                "name": "MinMaxxxer EPL opening odds 2025-26",
+                "provider": "minmaxxxer",
+                "refresh_interval_minutes": 10080,
+                "missing_retry_interval_minutes": 10080,
+                "url": "https://huggingface.co/datasets/minmaxxxer/premier-league-closing-odds-2025-26/resolve/main/premier_league_2025_26_closing_odds.csv",
+                "format": "csv",
+                "record_kind": "minmaxxxer_opening_odds",
+                "historical_only": True,
+                "identity_only_date": True,
+                "allow_finished_identity_only": True,
+                "competition_scope": "adult_men_first_team",
+                "data_categories": ["14_odds"],
+                "provided_fields": {"14_odds": ["opening_1x2_no_vig_probabilities", "opening_odds_consensus"]},
+                "source_license": "CC-BY-4.0",
+                "source_attribution": "MinMaxxxer, Premier League 2025-26 Closing Odds and Results",
+            })
         if league == "J_LEAGUE":
             feeds.append({
                 "name": "openfootball-world-japan",
@@ -281,65 +327,8 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                     "14_odds": ["publication_time_1x2_odds", "source_quote_date", "quote_time_status"],
                 },
             })
-        sportmonks_leagues = {
-            "EPL": ("Premier League", ["Premier League"], "England"),
-            "EFL_CHAMPIONSHIP": ("Championship", ["Championship", "EFL Championship"], "England"),
-            "LALIGA": ("La Liga", ["La Liga", "Primera Division"], "Spain"),
-            "SERIE_A": ("Serie A", ["Serie A"], "Italy"),
-            "BUNDESLIGA": ("Bundesliga", ["Bundesliga"], "Germany"),
-            "LIGUE_1": ("Ligue 1", ["Ligue 1"], "France"),
-            "J_LEAGUE": ("J1 League", ["J1 League", "J League"], "Japan"),
-            "A_LEAGUE_MEN": ("A-League", ["A-League", "A-League Men"], "Australia"),
-        }
-        league_name, league_aliases, country_name = sportmonks_leagues[league]
-        feeds.append({
-            "name": "SportMonks odds and match detail",
-            "provider": "sportmonks",
-            "refresh_interval_minutes": 5,
-            "url": "https://api.sportmonks.com/v3/football/fixtures/between/{past_week_iso}/{week_ahead_iso}",
-            "format": "json",
-            "record_kind": "sportmonks_fixture_odds",
-            "league_name": league_name,
-            "league_aliases": league_aliases,
-            "country_name": country_name,
-            "auth_env_var": "SPORTMONKS_API_TOKEN",
-            "auth_header": "Authorization",
-            "competition_scope": "adult_men_first_team",
-            "data_categories": ["03_venue", "04_referee", "10_lineup", "14_odds", "15_market_movement", "16_postmatch_team_stats", "17_postmatch_player_stats", "18_event_timeline"],
-            "provided_fields": {                "03_venue": ["venue_name", "venue_city", "venue_country", "venue_capacity"],
-                "04_referee": ["referee_id", "referee_name", "referee_country"],
-                "10_lineup": ["lineup_confirmed", "lineup_published_at", "formation", "starting_xi", "substitutes", "player_positions", "shirt_numbers", "captain", "absent_players", "injury_suspension_list", "expected_starting_xi", "expected_lineup_status"],
-                "14_odds": ["european_1x2_odds", "asian_handicap_odds", "over_under_odds", "bookmaker", "multi_bookmaker_average"],
-                "15_market_movement": ["current_line", "current_water", "line_change_timestamp", "bookmaker_disagreement", "odds_volatility"],
-                "16_postmatch_team_stats": ["possession", "shots", "shots_on_target", "passes", "pass_completion_rate", "fouls", "corners", "offsides", "yellow_cards", "red_cards", "blocked_shots", "saves", "crosses", "crosses_completed", "cross_completion_rate", "tackles", "interceptions", "xg", "xgot", "xa", "big_chances", "box_shots", "box_touches"],
-                "17_postmatch_player_stats": ["player_rating", "minutes", "goals", "assists", "shots", "key_passes", "crosses", "tackles", "interceptions", "clearances", "blocks", "saves", "xg", "xa"],
-                "18_event_timeline": ["goals", "yellow_cards", "red_cards", "substitutions", "var", "penalties", "own_goals", "stoppage_time", "event_time", "player", "team", "event_sequence"],
-            },
-        })
-        understat_leagues = {
-            "EPL": ("EPL", "Premier League"),
-            "LALIGA": ("La_Liga", "La Liga"),
-            "SERIE_A": ("Serie_A", "Serie A"),
-            "BUNDESLIGA": ("Bundesliga", "Bundesliga"),
-            "LIGUE_1": ("Ligue_1", "Ligue 1"),
-        }
-        if league in understat_leagues:
-            league_slug, league_name = understat_leagues[league]
-            feeds.append({
-                "name": "Understat shot locations",
-                "provider": "understat",
-                "refresh_interval_minutes": 1440,
-                "url": f"https://understat.com/getLeagueData/{league_slug}/{{season_year}}",
-                "format": "json",
-                "record_kind": "understat_shot_map",
-                "league_slug": league_slug,
-                "league_name": league_name,
-                "competition_scope": "adult_men_first_team",
-                "data_categories": ["19_shot_map"],
-                "provided_fields": {
-                    "19_shot_map": ["shot_location", "shot_foot_or_head", "shot_scored", "shot_blocked", "shot_zone", "shot_xg", "shot_assist_player"],
-                },
-            })
+        # SportMonks (HTTP 403) and Understat (invalid JSON responses)
+        # are intentionally removed from the public crawler registry.
         registry[league] = feeds
     return registry
 
@@ -1336,6 +1325,86 @@ def _parse_sportmonks_fixture_records(records: list[dict[str, Any]], source_conf
         output.append({key: value for key, value in row.items() if value not in (None, "", [], {})})
     return output
 
+def _parse_minmaxxxer_opening_odds_records(records: list[dict[str, Any]],
+                                               source_config: dict[str, Any],
+                                               league_key: str | None) -> list[dict[str, Any]]:
+    """Normalize explicitly labelled opening consensus probabilities without inventing quote times."""
+    if not league_key:
+        return []
+    output: list[dict[str, Any]] = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        home = str(record.get("home_team") or "").strip()
+        away = str(record.get("away_team") or "").strip()
+        kickoff_raw = str(record.get("kickoff_utc") or "").strip()
+        if not (home and away and kickoff_raw):
+            continue
+        try:
+            kickoff = datetime.fromisoformat(kickoff_raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if kickoff.tzinfo is None or kickoff.utcoffset() is None:
+            continue
+        probabilities = {}
+        valid = True
+        for side, field in (("home", "open_home_prob"), ("draw", "open_draw_prob"), ("away", "open_away_prob")):
+            try:
+                value = float(record.get(field))
+            except (TypeError, ValueError):
+                valid = False
+                break
+            if not 0 < value < 1:
+                valid = False
+                break
+            probabilities[side] = value
+        if not valid or abs(sum(probabilities.values()) - 1.0) > 0.03:
+            continue
+        decimal_odds = {side: 1.0 / value for side, value in probabilities.items()}
+        match_id = str(record.get("match_id") or "").strip()
+        date_value = str(record.get("date_uk") or kickoff.date().isoformat()).strip()
+        row = {
+            "source_record_id": match_id or f"minmaxxxer:{league_key}:{kickoff.date()}:{_team_key(home)}:{_team_key(away)}",
+            "source_match_id": match_id or None,
+            "match_id": match_id or None,
+            "competition": "Premier League",
+            "competition_category": "adult_men_first_team",
+            "is_adult_competition": True,
+            "home_team": home,
+            "away_team": away,
+            "kickoff_utc": kickoff.astimezone(timezone.utc).isoformat(),
+            "match_date": date_value,
+            "match_status": "finished",
+            "historical_only": True,
+            "_data_categories": ["14_odds"],
+            "_odds_quotes": [{
+                "bookmaker": "market_consensus_no_vig",
+                "market_type": "european_1x2",
+                "handicap_line": None,
+                "decimal_odds": decimal_odds,
+                "source_marks_opening": True,
+                "source_quote_timestamp": None,
+                "captured_at": None,
+                "raw": {
+                    "quote_role": "opening",
+                    "opening_no_vig_probabilities": probabilities,
+                    "source_quote_time_status": "opening_confirmed_by_dataset_label_exact_time_not_published",
+                    "source_license": source_config.get("source_license"),
+                    "source_attribution": source_config.get("source_attribution"),
+                    "source_match_id": match_id or None,
+                },
+            }],
+        }
+        try:
+            home_score = int(float(record.get("home_goals")))
+            away_score = int(float(record.get("away_goals")))
+            row["result_label"] = {"home_score": home_score, "away_score": away_score}
+        except (TypeError, ValueError):
+            pass
+        output.append(row)
+    return output
+
+
 def parse_source_payload(payload: bytes, content_type: str, fmt: str,
                          field_map: dict[str, str] | None = None,
                          source_config: dict[str, Any] | None = None,
@@ -1378,6 +1447,8 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
     else:
         raise SourceConfigError(f"unsupported format: {fmt}")
     record_kind = source_config.get("record_kind")
+    if record_kind == "minmaxxxer_opening_odds":
+        return _parse_minmaxxxer_opening_odds_records(records, source_config, league_key)
     if record_kind == "oddslike_history":
         return _parse_oddslike_history_records(records, source_config, league_key)
     if record_kind == "understat_shot_map":
