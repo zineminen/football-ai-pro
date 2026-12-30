@@ -17,6 +17,7 @@ from sqlalchemy import select
 from app.database import SessionLocal
 from app.leagues import get_league
 from app.models_history import HistoricalMatchRecord
+from app.models import OddsMarketSnapshot
 
 
 COMPLETED = {"finished", "closed", "ended"}
@@ -463,8 +464,40 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                 select(CrawlerRecord).where(CrawlerRecord.id.in_(batch_ids))
                 .order_by(CrawlerRecord.id.asc())
             ).all()
-            for crawler in rows:
-                payload = _materialize_block_evidence(dict(crawler.payload or {}))
+            batch_match_keys = [
+                str(row.canonical_match_key) for row in rows
+                if row.canonical_match_key
+            ]
+            odds_by_match: dict[str, list[dict[str, Any]]] = {}
+            if batch_match_keys:
+                odds_rows = db.scalars(select(OddsMarketSnapshot).where(
+                    OddsMarketSnapshot.league_key == key,
+                    OddsMarketSnapshot.canonical_match_key.in_(batch_match_keys),
+                    OddsMarketSnapshot.is_pre_kickoff.is_(True),
+                    OddsMarketSnapshot.quality_status.in_(("accessible", "opening_observed")),
+                ).order_by(OddsMarketSnapshot.captured_at.asc())).all()
+                for odds_row in odds_rows:
+                    if not odds_row.captured_at or not odds_row.kickoff_utc:
+                        continue
+                    captured_at = _aware(odds_row.captured_at)
+                    odds_kickoff = _aware(odds_row.kickoff_utc)
+                    if captured_at is None or odds_kickoff is None or captured_at >= odds_kickoff:
+                        continue
+                    raw_odds = odds_row.raw_payload or {}
+                    quote_time = raw_odds.get("source_quote_timestamp") or raw_odds.get("source_opening_timestamp") or captured_at.isoformat()
+                    quote = {
+                        "bookmaker": odds_row.bookmaker,
+                        "market_type": odds_row.market_type,
+                        "handicap_line": odds_row.handicap_line,
+                        "decimal_odds": odds_row.decimal_odds or {},
+                        "captured_at": captured_at.isoformat(),
+                        "source_quote_timestamp": quote_time,
+                        "source_marks_opening": odds_row.snapshot_stage == "opening",
+                        "raw": {**raw_odds, "snapshot_stage": odds_row.snapshot_stage, "quality_status": odds_row.quality_status, "source_quote_timestamp": quote_time},
+                    }
+                    odds_by_match.setdefault(str(odds_row.canonical_match_key), []).append(quote)
+
+            for crawler in rows:                payload = _materialize_block_evidence(dict(crawler.payload or {}))
                 if payload.get("is_adult_competition") is not True:
                     continue
                 if str(payload.get("match_status") or "").lower() not in COMPLETED:
@@ -540,8 +573,11 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                     skipped_identity += 1
                     continue
 
-                stats = payload.get("postmatch_team_stats")
-                player_stats = _normalized_player_match_stats(payload)
+                # Odds live in a normalized table; join exact canonical fixtures only.
+                linked_odds = odds_by_match.get(str(crawler.canonical_match_key or ""), [])
+                if linked_odds:
+                    payload["_odds_quotes"] = list(payload.get("_odds_quotes") or []) + linked_odds
+                stats = payload.get("postmatch_team_stats")                player_stats = _normalized_player_match_stats(payload)
                 pre_match_player_form = _validated_pre_match_derived(payload, "derived_player_form", "08_player_form", kickoff)
                 pre_match_team_trends = _validated_pre_match_derived(payload, "derived_team_technical_trends", "07_team_technical_trends", kickoff)
                 postmatch_stats_complete = _stats_family(stats)
