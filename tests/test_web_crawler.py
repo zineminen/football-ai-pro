@@ -1190,3 +1190,39 @@ def test_verified_kickoff_upgrades_prior_date_only_crawler_record():
     assert merged["kickoff_utc"] == "2025-12-09T19:45:00+00:00"
     assert "identity_only_date" not in merged
     assert "source_timezone_status" not in merged
+
+
+def test_compact_history_attributes_espn_players_from_same_match_roster_only():
+    from app.services.web_crawler import _compact_derivation_payload
+
+    payload = {
+        "match_date": "2025-12-09",
+        "match_status": "finished",
+        "home_team": "Blackburn Rovers",
+        "away_team": "Oxford United",
+        "is_adult_competition": True,
+        "postmatch_player_stats": [
+            {
+                "player_id": "h1", "player_name": "Home Player", "name": "Home Player",
+                "team": None, "side": None, "minutes": 90, "starter": True,
+            },
+            {
+                "player_id": "a1", "player_name": "Away Player", "name": "Away Player",
+                "team": None, "side": None, "minutes": 90, "starter": True,
+            },
+            {
+                "player_id": "unknown", "player_name": "Unknown Player", "name": "Unknown Player",
+                "team": None, "side": None, "minutes": 10, "starter": False,
+            },
+        ],
+        "postmatch_official_lineup": {
+            "home": [{"player_id": "h1"}],
+            "away": [{"player_id": "a1"}],
+        },
+    }
+    compact = _compact_derivation_payload(payload)
+    rows = compact["postmatch_player_stats"]
+    by_id = {row["player_id"]: row for row in rows}
+    assert by_id["h1"]["team"] == "Blackburn Rovers"
+    assert by_id["a1"]["team"] == "Oxford United"
+    assert by_id["unknown"].get("team") is None
