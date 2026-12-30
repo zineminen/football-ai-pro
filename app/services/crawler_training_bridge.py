@@ -523,6 +523,7 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                     "source": "public_crawler_multi_source",
                     "evidence_status": "result_history_match" if corroborated_existing else "cross_checked",
                     "validation_status": "accepted",
+                    "training_eligible": True,
                     "quarantine_reasons": [],
                     "record_fingerprint": hashlib.sha256(
                         (canonical + "|" + str(score[0]) + "|" + str(score[1])).encode("utf-8")
@@ -557,6 +558,7 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                     existing.raw_record = merged_raw
                     existing.evidence_status = ("independent_result_source_and_accepted_history_match" if corroborated_existing else "independently_cross_checked")
                     existing.validation_status = "accepted"
+                    existing.training_eligible = True
                     existing.quarantine_reasons = []
                     existing.observed_at = now
                 crawler.status = "training_promoted"
