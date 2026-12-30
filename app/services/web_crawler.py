@@ -2269,13 +2269,43 @@ async def _collect_registered_sources_unlocked(
                                         if isinstance(summary_payload.get("plays"), dict) else [],
                                     )
                                 player_groups = boxscore.get("players") or []
+                                player_group_rows = (
+                                    list(player_groups.values()) if isinstance(player_groups, dict)
+                                    else player_groups if isinstance(player_groups, list) else []
+                                )
+                                team_forms_for_players = boxscore.get("form") or []
                                 players_by_key = {}
-                                for player_group in player_groups if isinstance(player_groups, list) else []:
+                                for group_index, player_group in enumerate(player_group_rows):
                                     if not isinstance(player_group, dict):
                                         continue
                                     team = player_group.get("team") or {}
-                                    team_id = str(team.get("id")) if team.get("id") is not None else None
-                                    team_name = team.get("displayName") or team.get("name")
+                                    form_group = (
+                                        team_forms_for_players[group_index]
+                                        if isinstance(team_forms_for_players, list) and group_index < len(team_forms_for_players)
+                                        else {}
+                                    )
+                                    form_team = form_group.get("team") if isinstance(form_group, dict) else {}
+                                    form_team = form_team if isinstance(form_team, dict) else {}
+                                    team_id_value = team.get("id") or player_group.get("teamId") or form_team.get("id")
+                                    team_id = str(team_id_value) if team_id_value is not None else None
+                                    team_name = (
+                                        team.get("displayName") or team.get("name")
+                                        or form_team.get("displayName") or form_team.get("name")
+                                    )
+                                    explicit_side = str(
+                                        player_group.get("homeAway") or player_group.get("side")
+                                        or player_group.get("location") or ""
+                                    ).strip().lower()
+                                    if explicit_side not in {"home", "away"}:
+                                        explicit_side = None
+                                    if not team_id and explicit_side == "home":
+                                        team_id = str(row.get("home_team_id") or "") or None
+                                    elif not team_id and explicit_side == "away":
+                                        team_id = str(row.get("away_team_id") or "") or None
+                                    if not team_name and explicit_side == "home":
+                                        team_name = row.get("home_team")
+                                    elif not team_name and explicit_side == "away":
+                                        team_name = row.get("away_team")
                                     for stat_group in player_group.get("statistics") or []:
                                         if not isinstance(stat_group, dict):
                                             continue
@@ -2343,6 +2373,9 @@ async def _collect_registered_sources_unlocked(
                                                         pass
                                             player["name"] = player.get("player_name")
                                             player["team"] = player.get("team") or team_name
+                                            player["team_id"] = player.get("team_id") or team_id
+                                            if explicit_side:
+                                                player["side"] = explicit_side
                                             stat_category = stat_group.get("name")
                                             if stat_category and stat_category not in player["stat_categories"]:
                                                 player["stat_categories"].append(stat_category)
