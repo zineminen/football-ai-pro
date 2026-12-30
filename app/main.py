@@ -16,7 +16,7 @@ from app.database import Base, engine, get_db, SessionLocal
 from app.models import Match, DataSnapshot, ModelRun, SportradarSeasonCatalog, OddsMarketSnapshot, TrainingJob, WorkerHeartbeat
 from app.models_history import HistoricalMatchRecord  # register history table before create_all
 from app.models_trained import LeagueModelArtifact  # register trained model artifacts
-from app.services.league_model import train_league_model, get_league_model_status, MODEL_VERSION
+from app.services.league_model import train_league_model, get_league_model_status, MODEL_VERSION, MIN_TRAINING_MATCHES, count_training_eligible_matches
 from app.services.fixture_sync import find_verified_upcoming_fixture
 from app.schemas import MatchCreate, MatchOut, PredictionRequest
 from app.leagues import LEAGUES
@@ -862,9 +862,18 @@ def _enqueue_training_job(
     running = next((job for job in active_jobs if job.status == "running"), None)
     if running is not None and not queue_after_active:
         return running
-    # When new history is promoted during a running training job, keep exactly
-    # one follow-up queued so those new rows are not missed by the active fit.
+
+    eligible_count = count_training_eligible_matches(db, league_key)
+    latest = db.query(TrainingJob).filter(
+        TrainingJob.league_key == league_key,
+    ).order_by(TrainingJob.id.desc()).first()
+
     if running is not None and queue_after_active:
+        # Queue a follow-up only when the new history brings the strict,
+        # fully evidenced sample above the minimum. Partial enrichment alone
+        # must not create another doomed training run.
+        if eligible_count < MIN_TRAINING_MATCHES:
+            return running
         pending = db.query(TrainingJob).filter(
             TrainingJob.league_key == league_key,
             TrainingJob.status == "queued",
@@ -877,12 +886,46 @@ def _enqueue_training_job(
         db.refresh(job)
         return job
 
-    # A failed zero-eligible-history run must not be re-enqueued every few
-    # seconds by multiple internal callers. Retry only after accepted history
-    # has actually been imported or enriched since that run finished.
-    latest = db.query(TrainingJob).filter(
-        TrainingJob.league_key == league_key,
-    ).order_by(TrainingJob.id.desc()).first()
+    if latest is not None and latest.status == "waiting_for_eligible_history":
+        if eligible_count < MIN_TRAINING_MATCHES:
+            return latest
+        latest.status = "queued"
+        latest.attempts = 0
+        latest.started_at = None
+        latest.finished_at = None
+        latest.lease_owner = None
+        latest.error = None
+        latest.result = None
+        db.commit()
+        db.refresh(latest)
+        return latest
+
+    if eligible_count < MIN_TRAINING_MATCHES:
+        # Persist one waiting state instead of repeatedly launching workers
+        # against a large accepted-results table with too few fully enriched
+        # matches. It becomes a real queued job when the eligible count reaches
+        # MIN_TRAINING_MATCHES.
+        if latest is not None:
+            return latest
+        waiting = TrainingJob(
+            league_key=league_key,
+            status="waiting_for_eligible_history",
+            attempts=0,
+            max_attempts=4,
+            result={
+                "status": "waiting_for_eligible_history",
+                "eligible_match_count": eligible_count,
+                "minimum_match_count": MIN_TRAINING_MATCHES,
+            },
+        )
+        db.add(waiting)
+        db.commit()
+        db.refresh(waiting)
+        return waiting
+
+    # A failed zero-eligible-history run must not be retried against unchanged
+    # evidence. New fully enriched history changes observed_at and permits a
+    # new run once the minimum eligible sample is available.
     if (
         latest is not None
         and latest.status == "failed"
@@ -898,10 +941,6 @@ def _enqueue_training_job(
             finished_at = finished_at.replace(tzinfo=timezone.utc)
         if latest_observed_at is not None and latest_observed_at.tzinfo is None:
             latest_observed_at = latest_observed_at.replace(tzinfo=timezone.utc)
-        # Do not retry an insufficient-data job until new accepted history
-        # arrives. This prevents repeated empty training runs; once enough
-        # fully enriched matches have been promoted, the newer observed_at
-        # timestamp permits the next training attempt.
         if latest_observed_at is None or (
             finished_at is not None and latest_observed_at <= finished_at
         ):
@@ -912,7 +951,6 @@ def _enqueue_training_job(
     db.commit()
     db.refresh(job)
     return job
-
 
 _RETRAIN_STATUS_CACHE_TTL_SECONDS = 15
 _retrain_status_cache: dict | None = None
