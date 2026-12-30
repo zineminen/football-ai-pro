@@ -124,6 +124,16 @@ def _training_data_quality(record: Any) -> tuple[bool, int]:
     raw = getattr(record, "raw_record", {}) or {}
     raw = raw if isinstance(raw, dict) else {}
     technical_stats_complete = _stats_family(raw.get("postmatch_team_stats"))
+    technical_trends = _quality_snapshot(raw, "pre_match_team_technical_trends", kickoff)
+    technical_trends_complete = (
+        isinstance(technical_trends, dict)
+        and all(
+            isinstance(technical_trends.get(metric), dict)
+            and _present(technical_trends[metric].get("home"))
+            and _present(technical_trends[metric].get("away"))
+            for metric in ("shots", "shots_on_target", "corners", "rolling_possession")
+        )
+    )
     player_form = _quality_snapshot(raw, "pre_match_player_form", kickoff)
     player_form_complete = _has_player_form(player_form or {})
     player_match_stats_complete = _has_complete_player_match_stats(
@@ -172,6 +182,7 @@ def _training_data_quality(record: Any) -> tuple[bool, int]:
     )
     evidence_families = (
         technical_stats_complete,
+        technical_trends_complete,
         player_match_stats_complete,
         player_form_complete,
         lineup_complete,
@@ -972,7 +983,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         if not current_quality[0]:
             # Invalid identity, kickoff or result labels remain excluded.
             continue
-        if current_quality[1] == 6:
+        if current_quality[1] == 7:
             # Track fully enriched rows for audit only; partial rows still train
             # the result-first model using leakage-safe historical result features.
             enhanced_feature_event_keys.add(event_key)
