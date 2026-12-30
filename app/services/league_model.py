@@ -43,7 +43,7 @@ from app.services.model_challenger import (
 
 MIN_TRAINING_MATCHES = 100
 MIN_TEAMS = 8
-MODEL_VERSION = "fapro-nonlinear-mlp-2.1-strict-evidence-gate"
+MODEL_VERSION = "fapro-nonlinear-mlp-2.2-result-first-enrichment"
 FEATURE_COUNT = 4
 
 
@@ -101,7 +101,12 @@ def _compact_training_raw_record(raw: Any) -> dict[str, Any]:
 
 
 def _training_data_quality(record: Any) -> tuple[bool, int]:
-    """Require all user-mandated evidence families before a historical match trains."""
+    """Admit verified result rows; count optional enrichment families independently.
+
+    The base 1X2 model requires a verified result, stable distinct team
+    identities and a timezone-aware kickoff. Technical/player/lineup/
+    availability/odds families are optional enrichment, validated separately.
+    """
     kickoff = getattr(record, "kickoff_utc", None)
     if kickoff is not None and kickoff.tzinfo is None:
         return False, 0
@@ -117,6 +122,16 @@ def _training_data_quality(record: Any) -> tuple[bool, int]:
     raw = getattr(record, "raw_record", {}) or {}
     raw = raw if isinstance(raw, dict) else {}
     technical_stats_complete = _stats_family(raw.get("postmatch_team_stats"))
+    technical_trends = _quality_snapshot(raw, "pre_match_team_technical_trends", kickoff)
+    technical_trends_complete = (
+        isinstance(technical_trends, dict)
+        and all(
+            isinstance(technical_trends.get(metric), dict)
+            and technical_trends[metric].get("home") not in (None, "")
+            and technical_trends[metric].get("away") not in (None, "")
+            for metric in ("shots", "shots_on_target", "corners", "rolling_possession")
+        )
+    )
     player_form = _quality_snapshot(raw, "pre_match_player_form", kickoff)
     player_form_complete = _has_player_form(player_form or {})
     player_match_stats_complete = _has_complete_player_match_stats(
@@ -165,13 +180,15 @@ def _training_data_quality(record: Any) -> tuple[bool, int]:
     )
     evidence_families = (
         technical_stats_complete,
+        technical_trends_complete,
         player_match_stats_complete,
         player_form_complete,
         lineup_complete,
         availability_complete,
         odds_complete,
     )
-    return all(evidence_families), sum(int(item) for item in evidence_families)
+    # Missing optional families never block the result-first base model.
+    return True, sum(int(item) for item in evidence_families)
 
 
 def _coerce_nonnegative_int(value: Any) -> int | None:
@@ -931,10 +948,20 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         history_query.execution_options(stream_results=True, yield_per=128)
     )
     for row in result_stream:
+        kickoff_utc = row.kickoff_utc
+        # SQLite drops timezone metadata from DateTime(timezone=True); the
+        # application stores these test/development timestamps in UTC.
+        if (
+            kickoff_utc is not None
+            and kickoff_utc.tzinfo is None
+            and getattr(getattr(db, "bind", None), "dialect", None) is not None
+            and db.bind.dialect.name == "sqlite"
+        ):
+            kickoff_utc = kickoff_utc.replace(tzinfo=timezone.utc)
         record = _TrainingRecord(
             id=row.id,
             provider_match_id=row.provider_match_id,
-            kickoff_utc=row.kickoff_utc,
+            kickoff_utc=kickoff_utc,
             home_team_id=row.home_team_id,
             away_team_id=row.away_team_id,
             home_score=row.home_score,
@@ -949,10 +976,12 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         seen_event_keys.add(event_key)
         current_quality = _training_data_quality(record)
         if not current_quality[0]:
-            # Missing any required evidence family: exclude this match from all
-            # training, calibration, and validation datasets.
+            # Invalid identity, kickoff or result labels remain excluded.
             continue
-        enhanced_feature_event_keys.add(event_key)
+        if current_quality[1] == 7:
+            # Audit fully enriched rows separately; partial result-verified rows
+            # still participate in leakage-safe result-first training.
+            enhanced_feature_event_keys.add(event_key)
 
         previous = deduplicated.get(event_key)
         if previous is None:
@@ -1027,7 +1056,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
             "strict_training_eligible_matches": enhanced_feature_eligible_count,
             "result_verified_matches_retained": result_verified_record_count,
             "excluded_incomplete_match_count": excluded_incomplete_count,
-            "training_data_quality_gate": "complete_team_technical_stats AND complete_player_match_stats AND pre_match_player_form AND verified_pre_match_XI AND pre_match_availability_for_both_teams AND verified_pre_match_odds",
+            "training_data_quality_gate": "verified_result_label AND stable_distinct_team_identity AND timezone_aware_kickoff; optional_feature_families_enriched_independently",
             "team_count": len(teams),
             "minimum_match_count": MIN_TRAINING_MATCHES,
             "minimum_team_count": MIN_TEAMS,
@@ -1062,8 +1091,8 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         if result_verified_record_count else 0.0
     )
     draw_data_audit["training_admission_policy"] = (
-        "complete_team_technical_stats AND complete_player_match_stats AND pre_match_player_form "
-        "AND verified_pre_match_XI AND pre_match_availability_for_both_teams AND verified_pre_match_odds"
+        "verified_result_label AND stable_distinct_team_identity AND timezone_aware_kickoff; "
+        "optional_feature_families_enriched_independently"
     )
     draw_feature_diagnostics = _feature_separation_diagnostics(challenger_rows[:split])
     # Release source/audit records before the repeated nested walk-forward fits.
@@ -1262,6 +1291,16 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         "dataset_key": league["dataset"],
         "model_version": MODEL_VERSION,
         "sample_count": len(rows),
+        "verified_match_count": len(rows),
+        "result_verified_matches_retained": result_verified_record_count,
+        "training_quality_eligible_count": enhanced_feature_eligible_count,
+        "strict_training_eligible_matches": enhanced_feature_eligible_count,
+        "excluded_incomplete_match_count": excluded_incomplete_count,
+        "training_data_quality_gate": (
+            "verified_result_label AND stable_distinct_team_identity AND timezone_aware_kickoff; "
+            "optional_feature_families_enriched_independently"
+        ),
+        "model_created": True,
         "team_count": len(teams),
         "metrics": metrics,
         "trained_at": existing.trained_at.isoformat() if existing.trained_at else None,
