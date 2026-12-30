@@ -2364,12 +2364,12 @@ async def _collect_registered_sources_unlocked(
                                     )
                                 player_groups = boxscore.get("players") or []
                                 player_group_rows = (
-                                    list(player_groups.values()) if isinstance(player_groups, dict)
-                                    else player_groups if isinstance(player_groups, list) else []
+                                    list(player_groups.items()) if isinstance(player_groups, dict)
+                                    else [("", item) for item in player_groups] if isinstance(player_groups, list) else []
                                 )
                                 team_forms_for_players = boxscore.get("form") or []
                                 players_by_key = {}
-                                for group_index, player_group in enumerate(player_group_rows):
+                                for group_index, (group_key, player_group) in enumerate(player_group_rows):
                                     if not isinstance(player_group, dict):
                                         continue
                                     team = player_group.get("team") or {}
@@ -2388,7 +2388,7 @@ async def _collect_registered_sources_unlocked(
                                     )
                                     explicit_side = str(
                                         player_group.get("homeAway") or player_group.get("side")
-                                        or player_group.get("location") or ""
+                                        or player_group.get("location") or group_key or ""
                                     ).strip().lower()
                                     if explicit_side not in {"home", "away"}:
                                         explicit_side = None
