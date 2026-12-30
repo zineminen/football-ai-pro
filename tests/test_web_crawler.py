@@ -1133,3 +1133,61 @@ def test_oddslike_archive_parser_keeps_unexposed_quote_time_unverified():
     assert quote["decimal_odds"] == {"home": 8.30, "draw": 4.70, "away": 1.24}
     assert quote["raw"]["source_quote_timestamp"] is None
     assert quote["raw"]["quote_time_status"] == "not_exposed_by_source"
+
+
+def test_espn_iso8601_historical_event_date_provides_verified_kickoff():
+    import json
+    from app.services.source_adapters import parse_source_payload
+
+    payload = json.dumps({"events": [{
+        "id": "744832",
+        "date": "2025-12-09T19:45:00Z",
+        "competitions": [{
+            "competitors": [
+                {"homeAway": "home", "team": {"displayName": "Blackburn Rovers"}, "score": "1"},
+                {"homeAway": "away", "team": {"displayName": "Oxford United"}, "score": "1"},
+            ],
+            "status": {"type": {"completed": True}},
+        }],
+    }]}).encode()
+    rows = parse_source_payload(
+        payload, "application/json", "json",
+        source_config={
+            "identity_only_date": False,
+            "competition_scope": "adult_men_first_team",
+            "timezone": "Europe/London",
+            "record_kind": "fixture_and_result",
+        },
+        league_key="EFL_CHAMPIONSHIP",
+    )
+    assert len(rows) == 1
+    assert rows[0]["kickoff_utc"] == "2025-12-09T19:45:00+00:00"
+    assert rows[0]["match_date"] == "2025-12-09"
+
+
+def test_verified_kickoff_upgrades_prior_date_only_crawler_record():
+    from app.services.web_crawler import _merge_source_observation
+
+    existing = {
+        "home_team": "Blackburn Rovers",
+        "away_team": "Oxford United",
+        "match_date": "2025-12-09",
+        "identity_only_date": True,
+        "source_timezone_status": "unknown_not_used_for_kickoff",
+    }
+    incoming = {
+        "home_team": "Blackburn Rovers",
+        "away_team": "Oxford United",
+        "match_date": "2025-12-09",
+        "kickoff_utc": "2025-12-09T19:45:00+00:00",
+        "_source_provider": "espn",
+        "_data_categories": ["01_match_basics"],
+    }
+    merged = _merge_source_observation(
+        existing, incoming, "ESPN historical match details 2025",
+        "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.2/summary?event=744832",
+        "744832", "EFL_CHAMPIONSHIP",
+    )
+    assert merged["kickoff_utc"] == "2025-12-09T19:45:00+00:00"
+    assert "identity_only_date" not in merged
+    assert "source_timezone_status" not in merged
