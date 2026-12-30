@@ -520,17 +520,17 @@ def _parse_oddslike_history_records(records: list[dict[str, Any]],
             continue
         values = {str(key).strip().casefold(): value for key, value in record.items()}
         date_value = str(values.get("date") or "").strip()
-        if not re.fullmatch(r"\d{4}-\\d{2}-\\d{2}", date_value):
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_value):
             continue
         fixture = str(values.get("fixture") or "").strip()
-        teams = re.split(r"\s+vs\\.?\\s+", fixture, maxsplit=1, flags=re.IGNORECASE)
+        teams = re.split(r"\s+vs\.?\s+", fixture, maxsplit=1, flags=re.IGNORECASE)
         if len(teams) != 2:
             continue
         home, away = (team.strip() for team in teams)
         if not home or not away:
             continue
         odds_text = str(values.get("odds h/d/a") or values.get("odds") or "")
-        odds_values = re.findall(r"(?<![A-Za-z])\\d+(?:\\.\\d+)?", odds_text)
+        odds_values = re.findall(r"(?<![A-Za-z])\d+(?:\.\d+)?", odds_text)
         if len(odds_values) < 3:
             continue
         try:
@@ -542,7 +542,7 @@ def _parse_oddslike_history_records(records: list[dict[str, Any]],
         except (TypeError, ValueError):
             continue
         score_text = str(values.get("score") or "").strip()
-        score_match = re.search(r"(\\d+)\\s*[:–-]\\s*(\\d+)", score_text)
+        score_match = re.search(r"(\d+)\s*[:–-]\s*(\d+)", score_text)
         home_score = int(score_match.group(1)) if score_match else None
         away_score = int(score_match.group(2)) if score_match else None
         match_id = f"oddslike:{league_key or 'unknown'}:{date_value}:{home.casefold()}:{away.casefold()}"
