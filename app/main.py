@@ -242,43 +242,86 @@ async def _registered_collection_loop():
 
 
 async def _historical_complement_backfill():
-    """Drain quarantine records in bounded ID batches without full-table scans."""
+    """Drain quarantine in small batches under a cross-instance PostgreSQL lease."""
     await asyncio.sleep(10)
     from app.services.crawler_training_bridge import promote_completed_crawler_history
     from app.services.web_crawler import CrawlerRecord
 
-    logger.info("historical complement backfill task started leagues=%s batch_size=100", len(COLLECTION_LEAGUES))
+    # Prevent old/new Render instances from running overlapping backfills during deploys.
+    advisory_lock_key = 730361002
+    lock_connection = engine.connect()
+    try:
+        acquired = bool(lock_connection.execute(
+            text("SELECT pg_try_advisory_lock(:lock_key)"),
+            {"lock_key": advisory_lock_key},
+        ).scalar())
+        if not acquired:
+            logger.info("historical complement skipped: another instance owns the database lease")
+            return
 
-    def next_quarantine_batch(league_key: str, after_id: int):
-        with SessionLocal() as db:
-            return db.scalars(
-                select(CrawlerRecord.id)
-                .where(
-                    CrawlerRecord.league_key == league_key,
-                    CrawlerRecord.status == "quarantined",
-                    CrawlerRecord.canonical_match_key.is_not(None),
-                    CrawlerRecord.id > after_id,
-                )
-                .order_by(CrawlerRecord.id.asc())
-                .limit(100)
-            ).all()
+        logger.info("historical complement backfill task started leagues=%s batch_size=10", len(COLLECTION_LEAGUES))
 
-    for league_key in COLLECTION_LEAGUES:
-        cursor_id = 0
-        batches = 0
-        totals = {"history_promoted": 0, "history_partial_enrichment": 0,
-                  "history_skipped_quality": 0, "history_skipped_identity": 0}
-        while batches < 100:
-            try:
-                record_ids = await asyncio.to_thread(next_quarantine_batch, league_key, cursor_id)
+        def next_quarantine_batch(league_key: str, after_id: int):
+            with SessionLocal() as db:
+                return db.scalars(
+                    select(CrawlerRecord.id)
+                    .where(
+                        CrawlerRecord.league_key == league_key,
+                        CrawlerRecord.status == "quarantined",
+                        CrawlerRecord.canonical_match_key.is_not(None),
+                        CrawlerRecord.id > after_id,
+                    )
+                    .order_by(CrawlerRecord.id.asc())
+                    .limit(10)
+                ).all()
+
+        for league_key in COLLECTION_LEAGUES:
+            cursor_id = 0
+            batches = 0
+            totals = {"history_promoted": 0, "history_partial_enrichment": 0,
+                      "history_skipped_quality": 0, "history_skipped_identity": 0}
+            while batches < 1000:
+                record_ids = None
+                for attempt in range(3):
+                    try:
+                        record_ids = await asyncio.to_thread(next_quarantine_batch, league_key, cursor_id)
+                        break
+                    except Exception as exc:
+                        logger.warning(
+                            "historical complement batch lookup retry league=%s cursor=%s attempt=%s error=%s",
+                            league_key, cursor_id, attempt + 1, type(exc).__name__,
+                        )
+                        await asyncio.sleep(5 * (attempt + 1))
+                if record_ids is None:
+                    logger.error("historical complement stopped after lookup failures league=%s cursor=%s", league_key, cursor_id)
+                    break
                 if not record_ids:
                     break
-                cursor_id = max(int(item) for item in record_ids)
-                result = await asyncio.to_thread(
-                    promote_completed_crawler_history,
-                    league_key,
-                    record_ids=record_ids,
-                )
+
+                next_cursor = max(int(item) for item in record_ids)
+                result = None
+                for attempt in range(3):
+                    try:
+                        result = await asyncio.to_thread(
+                            promote_completed_crawler_history,
+                            league_key,
+                            record_ids=record_ids,
+                        )
+                        break
+                    except Exception as exc:
+                        logger.warning(
+                            "historical complement batch retry league=%s cursor=%s attempt=%s error=%s",
+                            league_key, next_cursor, attempt + 1, type(exc).__name__,
+                        )
+                        await asyncio.sleep(10 * (attempt + 1))
+                if result is None:
+                    logger.error(
+                        "historical complement stopped after commit failures league=%s cursor=%s; batch remains retryable",
+                        league_key, cursor_id,
+                    )
+                    break
+
+                cursor_id = next_cursor
                 batches += 1
                 for name in totals:
                     totals[name] += int(result.get(name, 0) or 0)
@@ -290,22 +333,23 @@ async def _historical_complement_backfill():
                     result.get("history_skipped_quality", 0),
                     result.get("history_skipped_identity", 0),
                 )
-                await asyncio.sleep(0.2)
-            except Exception as exc:
-                logger.exception(
-                    "historical complement batch failed league=%s cursor=%s batch=%s error=%s",
-                    league_key, cursor_id, batches + 1, type(exc).__name__,
-                )
-                await asyncio.sleep(15)
-                # Do not spin on a failed batch or overload the database.
-                break
-        logger.info(
-            "historical complement league finished league=%s batches=%s cursor=%s promoted=%s partial=%s skipped_quality=%s skipped_identity=%s",
-            league_key, batches, cursor_id, totals["history_promoted"],
-            totals["history_partial_enrichment"], totals["history_skipped_quality"],
-            totals["history_skipped_identity"],
-        )
-    logger.info("historical complement backfill task finished")
+                await asyncio.sleep(0.5)
+
+            logger.info(
+                "historical complement league finished league=%s batches=%s cursor=%s promoted=%s partial=%s skipped_quality=%s skipped_identity=%s",
+                league_key, batches, cursor_id, totals["history_promoted"],
+                totals["history_partial_enrichment"], totals["history_skipped_quality"],
+                totals["history_skipped_identity"],
+            )
+        logger.info("historical complement backfill task finished")
+    finally:
+        try:
+            lock_connection.execute(
+                text("SELECT pg_advisory_unlock(:lock_key)"),
+                {"lock_key": advisory_lock_key},
+            )
+        finally:
+            lock_connection.close()
 
 
 @app.on_event("startup")
