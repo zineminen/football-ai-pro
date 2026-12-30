@@ -1016,6 +1016,16 @@ def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict
     teams = {"home": target.get("home_team"), "away": target.get("away_team")}
     prior = []
     for payload in league_payloads:
+        # Enforce the adult first-team boundary at the feature derivation layer,
+        # not only at final training admission. Missing age/category evidence is
+        # not treated as adult, and youth markers are excluded explicitly.
+        if payload.get("is_adult_competition") is not True:
+            continue
+        if YOUTH_MARKERS.search(" ".join(
+            str(payload.get(field) or "")
+            for field in ("competition", "home_team", "away_team")
+        )):
+            continue
         match_date = _date_key(payload.get("match_date") or payload.get("kickoff_utc"))
         labels = payload.get("result_label") if isinstance(payload.get("result_label"), dict) else {}
         if (match_date and match_date < target_date
