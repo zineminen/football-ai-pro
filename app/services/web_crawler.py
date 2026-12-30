@@ -2214,7 +2214,7 @@ async def _collect_registered_sources_unlocked(
                             side = str(player.get("side") or "").strip().lower()
                             if side not in {"home", "away"} or not player_id:
                                 continue
-                            if not (player.get("team") and player.get("name") or player.get("player_name")):
+                            if not (player.get("team") and (player.get("name") or player.get("player_name"))):
                                 continue
                             if player.get("minutes") is None or not isinstance(player.get("starter"), bool):
                                 continue
@@ -2226,6 +2226,16 @@ async def _collect_registered_sources_unlocked(
                             and len(starters["home"]) >= 8
                             and len(starters["away"]) >= 8
                         )
+
+                    def summary_record_has_exact_kickoff(payload):
+                        if not isinstance(payload, dict) or payload.get("identity_only_date") is True:
+                            return False
+                        raw_kickoff = payload.get("kickoff_utc")
+                        try:
+                            parsed_kickoff = datetime.fromisoformat(str(raw_kickoff).replace("Z", "+00:00"))
+                        except (TypeError, ValueError):
+                            return False
+                        return parsed_kickoff.tzinfo is not None and parsed_kickoff.utcoffset() is not None
 
                     already_complete = set()
                     if match_rows:
@@ -2241,13 +2251,19 @@ async def _collect_registered_sources_unlocked(
                                     existing_payload.get("postmatch_player_stats")
                                     if isinstance(existing_payload, dict) else None
                                 )
-                                if summary_players_have_team_attribution(existing_player_rows):
+                                if (
+                                    summary_players_have_team_attribution(existing_player_rows)
+                                    and summary_record_has_exact_kickoff(existing_payload)
+                                ):
                                     already_complete.add(existing_key)
                             existing_summary_rows.close()
                     summary_todo_all = [
                         (match_key, row) for match_key, row in match_rows.items()
                         if match_key not in already_complete
-                        and not summary_players_have_team_attribution(row.get("postmatch_player_stats"))
+                        and not (
+                            summary_players_have_team_attribution(row.get("postmatch_player_stats"))
+                            and summary_record_has_exact_kickoff(row)
+                        )
                     ]
                     # A full league season can contain hundreds of ESPN summaries.
                     # Loading every roster and box score in one pass exceeded the
