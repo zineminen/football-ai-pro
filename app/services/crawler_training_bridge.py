@@ -173,7 +173,9 @@ def _has_complete_player_match_stats(value: Any) -> bool:
         if not isinstance(player, dict):
             continue
         player_id = player.get("player_id") or player.get("id") or player.get("name")
-        side = str(player.get("side") or "").lower()
+        side_raw = str(player.get("side") or "").strip().lower()
+        side = {"h": "home", "home": "home", "1": "home",
+                "a": "away", "away": "away", "2": "away"}.get(side_raw)
         if side not in {"home", "away"}:
             continue
         if not player_id or not _present(player.get("name") or player.get("player_name")):
