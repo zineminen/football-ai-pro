@@ -129,7 +129,25 @@ def _source_refresh_due(
         CrawlerSourceState.league_key == league_key,
         CrawlerSourceState.source_name == source["name"],
     ))
-    if state is None or state.last_success_at is None:
+    if state is None:
+        return True, "first_collection"
+    # A source that has failed must not be hammered on every collection cycle.
+    # Back off from the last attempt even when it has never had a successful fetch.
+    failed_statuses = {
+        "http_error", "parse_or_fetch_error", "isolated_source_failure",
+        "missing_credentials", "coverage_missing", "league_lookup_error",
+        "unsafe_url", "source_state_write_failed",
+    }
+    if state.last_status in failed_statuses or state.last_success_at is None:
+        attempted = state.last_attempt_at
+        if attempted is not None:
+            if attempted.tzinfo is None:
+                attempted = attempted.replace(tzinfo=timezone.utc)
+            elapsed_since_attempt = (now - attempted.astimezone(timezone.utc)).total_seconds() / 60
+            retry_after = max(60, int(source.get("error_retry_interval_minutes", 1440)))
+            if elapsed_since_attempt < retry_after:
+                return False, "failed_source_retry_backoff"
+            return True, "failed_source_retry_due"
         return True, "first_collection"
     last = state.last_success_at
     if last.tzinfo is None:
