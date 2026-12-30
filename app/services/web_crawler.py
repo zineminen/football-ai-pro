@@ -2720,22 +2720,34 @@ async def _collect_registered_sources_unlocked(
                     }
                     existing_by_key: dict[str, int | CrawlerRecord] = {}
                     openmatchday_reference_map: dict[str, int] = {}
-                    identity_rows = db.execute(select(
-                        CrawlerRecord.id,
-                        CrawlerRecord.canonical_match_key,
-                        CrawlerRecord.payload["openmatchday_match_id"].as_string(),
-                    ).where(
-                        CrawlerRecord.league_key == key,
-                        CrawlerRecord.canonical_match_key.is_not(None),
-                    ).order_by(CrawlerRecord.id.asc()).execution_options(
-                        stream_results=True, yield_per=256
-                    ))
-                    for record_id, canonical_key, external_id in identity_rows:
-                        if canonical_key:
-                            existing_by_key.setdefault(canonical_key, record_id)
-                        if external_id and external_id in external_ids:
-                            openmatchday_reference_map.setdefault(external_id, record_id)
-                    identity_rows.close()
+                    candidate_match_keys = {
+                        candidate for row in rows
+                        if (candidate := canonical_match_key(key, row))
+                    }
+                    if candidate_match_keys:
+                        identity_rows = db.execute(select(
+                            CrawlerRecord.id,
+                            CrawlerRecord.canonical_match_key,
+                        ).where(
+                            CrawlerRecord.league_key == key,
+                            CrawlerRecord.canonical_match_key.in_(candidate_match_keys),
+                        ).execution_options(stream_results=True, yield_per=128))
+                        for record_id, canonical_key in identity_rows:
+                            if canonical_key:
+                                existing_by_key.setdefault(canonical_key, record_id)
+                        identity_rows.close()
+                    if external_ids:
+                        reference_rows = db.execute(select(
+                            CrawlerRecord.id,
+                            CrawlerRecord.payload["openmatchday_match_id"].as_string(),
+                        ).where(
+                            CrawlerRecord.league_key == key,
+                            CrawlerRecord.payload["openmatchday_match_id"].as_string().in_(external_ids),
+                        ).execution_options(stream_results=True, yield_per=64))
+                        for record_id, external_id in reference_rows:
+                            if external_id:
+                                openmatchday_reference_map.setdefault(external_id, record_id)
+                        reference_rows.close()
 
                     def load_existing(reference_id):
                         if isinstance(reference_id, CrawlerRecord):
