@@ -12,12 +12,15 @@ logger = logging.getLogger("fapro.worker.supervisor")
 
 
 def _supervise_training_worker() -> None:
+    retry_delay = 15
     while True:
         try:
             training_worker_main()
+            retry_delay = 15
         except Exception:
             logger.exception("in-process training worker stopped; retrying")
-            time.sleep(15)
+            time.sleep(retry_delay)
+            retry_delay = min(120, retry_delay * 2)
 
 
 _worker_thread = threading.Thread(
