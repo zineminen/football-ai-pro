@@ -186,8 +186,10 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "name": "ESPN historical match details",
                 "provider": "espn",
                 "refresh_interval_minutes": 10080,
-                "missing_retry_interval_minutes": 1440,
-                "identity_only_date": True,
+                "missing_retry_interval_minutes": 5,
+                "required_fields": ["home_team", "away_team", "kickoff_utc"],
+                # ESPN event.date is a provider-issued ISO-8601 kickoff timestamp.
+                "identity_only_date": False,
                 "allow_finished_identity_only": True,
                 "data_categories": ["01_match_basics", "02_team_identity", "05_result_labels", "16_postmatch_team_stats", "17_postmatch_player_stats", "18_event_timeline", "19_shot_map"],
                 "provided_fields": {
@@ -215,8 +217,10 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "name": f"ESPN historical match details {historical_year}",
                 "provider": "espn",
                 "refresh_interval_minutes": 10080,
-                "missing_retry_interval_minutes": 10080,
-                "identity_only_date": True,
+                "missing_retry_interval_minutes": 5,
+                "required_fields": ["home_team", "away_team", "kickoff_utc"],
+                # ESPN event.date is a provider-issued ISO-8601 kickoff timestamp.
+                "identity_only_date": False,
                 "allow_finished_identity_only": True,
                 "data_categories": ["01_match_basics", "02_team_identity", "05_result_labels", "16_postmatch_team_stats", "17_postmatch_player_stats", "18_event_timeline"],
                 "provided_fields": {
@@ -240,8 +244,10 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "name": f"ESPN historical match details {current_year}",
                 "provider": "espn",
                 "refresh_interval_minutes": 10080,
-                "missing_retry_interval_minutes": 10080,
-                "identity_only_date": True,
+                "missing_retry_interval_minutes": 5,
+                "required_fields": ["home_team", "away_team", "kickoff_utc"],
+                # ESPN event.date is a provider-issued ISO-8601 kickoff timestamp.
+                "identity_only_date": False,
                 "allow_finished_identity_only": True,
                 "data_categories": ["01_match_basics", "02_team_identity", "05_result_labels", "16_postmatch_team_stats", "17_postmatch_player_stats", "18_event_timeline"],
                 "provided_fields": {
