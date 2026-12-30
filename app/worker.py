@@ -22,7 +22,7 @@ logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 log = logging.getLogger("fapro.worker")
 WORKER_ID = f"{socket.gethostname()}:{os.getpid()}"
 POLL_SECONDS = int(os.getenv("TRAINING_WORKER_POLL_SECONDS", "5"))
-RECOVERY_STALE_SECONDS = int(os.getenv("TRAINING_WORKER_STALE_SECONDS", "180"))
+RECOVERY_STALE_SECONDS = int(os.getenv("TRAINING_WORKER_STALE_SECONDS", "90"))
 HEARTBEAT_SECONDS = 30
 _last_heartbeat = 0.0
 
