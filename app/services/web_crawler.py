@@ -1389,10 +1389,47 @@ def _compact_derivation_payload(
         "assists", "shots", "yellow", "red", "rating", "passes",
         "tackles", "xg", "xa",
     )
-    compact_players = [
-        {field: player.get(field) for field in player_fields if field in player}
-        for player in players if isinstance(player, dict)
-    ] if isinstance(players, list) else []
+    # ESPN frequently omits player.team/side from box-score rows while
+    # returning the same match's home/away roster. Attribute only by exact
+    # player ID membership in that same match; never infer from name alone.
+    roster_team_by_player: dict[str, str] = {}
+    for roster_field in ("postmatch_official_lineup", "starting_xi"):
+        roster = payload.get(roster_field)
+        if not isinstance(roster, dict):
+            continue
+        for side in ("home", "away"):
+            team_name = payload.get("home_team") if side == "home" else payload.get("away_team")
+            for roster_player in roster.get(side) or []:
+                if not isinstance(roster_player, dict):
+                    continue
+                player_id = (
+                    roster_player.get("player_id")
+                    or roster_player.get("id")
+                    or roster_player.get("player")
+                )
+                if player_id not in (None, "") and team_name:
+                    roster_team_by_player.setdefault(str(player_id), str(team_name))
+    compact_players = []
+    if isinstance(players, list):
+        for player in players:
+            if not isinstance(player, dict):
+                continue
+            compact = {
+                field: player.get(field) for field in player_fields if field in player
+            }
+            if not compact.get("name") and player.get("player_name"):
+                compact["name"] = player["player_name"]
+            if not compact.get("team"):
+                player_id = player.get("player_id") or player.get("id")
+                side = str(player.get("side") or "").strip().lower()
+                if side in {"home", "away"}:
+                    compact["team"] = (
+                        payload.get("home_team") if side == "home"
+                        else payload.get("away_team")
+                    )
+                elif player_id not in (None, ""):
+                    compact["team"] = roster_team_by_player.get(str(player_id))
+            compact_players.append(compact)
     return {
         "match_date": match_day.isoformat() if match_day else payload.get("match_date"),
         "kickoff_utc": payload.get("kickoff_utc"),
