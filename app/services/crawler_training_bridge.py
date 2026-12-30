@@ -545,7 +545,7 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                             if value not in merged_values:
                                 merged_values.append(value)
                         merged_raw[list_field] = merged_values
-                    for object_field in ("postmatch_team_stats", "feature_quality", "pre_match_lineup"):
+                    for object_field in ("postmatch_team_stats", "feature_quality", "pre_match_lineup", "pre_match_availability"):
                         merged_raw[object_field] = {
                             **(old_raw.get(object_field) or {}),
                             **(raw.get(object_field) or {}),
