@@ -383,3 +383,34 @@ def test_player_stats_team_side_uses_verified_team_ids():
     })
     assert rows[0]["side"] == "home" and rows[0]["team"] == "Home FC"
     assert rows[1]["side"] == "away" and rows[1]["team"] == "Away FC"
+
+
+def test_verified_odds_requires_complete_pre_match_european_1x2():
+    from datetime import datetime, timezone
+    from app.services.crawler_training_bridge import _verified_odds_family
+
+    kickoff = datetime(2025, 12, 9, 20, 0, tzinfo=timezone.utc)
+    asian_only = {
+        "_odds_quotes": [{
+            "market_type": "asian_handicap",
+            "captured_at": "2025-12-09T18:00:00+00:00",
+            "decimal_odds": {"home": 1.91, "away": 1.95},
+        }],
+    }
+    complete_1x2 = {
+        "_odds_quotes": [{
+            "market_type": "european_1x2",
+            "captured_at": "2025-12-09T18:00:00+00:00",
+            "decimal_odds": {"home": 2.1, "draw": 3.2, "away": 3.6},
+        }],
+    }
+    post_kickoff = {
+        "_odds_quotes": [{
+            "market_type": "european_1x2",
+            "captured_at": "2025-12-09T21:00:00+00:00",
+            "decimal_odds": {"home": 2.1, "draw": 3.2, "away": 3.6},
+        }],
+    }
+    assert _verified_odds_family(asian_only, kickoff) is False
+    assert _verified_odds_family(complete_1x2, kickoff) is True
+    assert _verified_odds_family(post_kickoff, kickoff) is False
