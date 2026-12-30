@@ -744,6 +744,19 @@ def _persist_identity_verified_partial(
     crawler.review_note = "Identity-verified partial evidence saved; result and six-family training gates remain enforced."
     return True
 
+def _verified_archive_quote_timestamp(raw_odds: dict[str, Any], captured_at: datetime, kickoff: datetime) -> str | None:
+    """Validate the bookmaker's quote time, not the later archive ingestion time."""
+    quote_time = (
+        raw_odds.get("source_quote_timestamp")
+        or raw_odds.get("source_opening_timestamp")
+        or captured_at.isoformat()
+    )
+    parsed_quote_time = _aware(quote_time)
+    if parsed_quote_time is None or parsed_quote_time >= kickoff:
+        return None
+    return str(quote_time)
+
+
 def promote_completed_crawler_history(
     league_key: str,
     record_ids: set[int] | list[int] | None = None,
@@ -860,10 +873,12 @@ def promote_completed_crawler_history(
                         continue
                     if abs((reference_kickoff - odds_kickoff).total_seconds()) > 36 * 60 * 60:
                         continue
-                    if captured_at >= reference_kickoff:
-                        continue
                     raw_odds = odds_row.raw_payload or {}
-                    quote_time = raw_odds.get("source_quote_timestamp") or raw_odds.get("source_opening_timestamp") or captured_at.isoformat()
+                    quote_time = _verified_archive_quote_timestamp(
+                        raw_odds, captured_at, reference_kickoff
+                    )
+                    if quote_time is None:
+                        continue
                     quote = {
                         "bookmaker": odds_row.bookmaker,
                         "market_type": odds_row.market_type,
