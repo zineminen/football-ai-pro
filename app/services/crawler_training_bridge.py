@@ -344,9 +344,14 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                 secondary_families = (
                     "verified_pre_match_odds", "player_match_stats", "pre_match_player_form",
                 )
-                if (
-                    not feature_families["team_stats_minimum_package"]
-                    or not any(feature_families[name] for name in secondary_families)
+                # Explicit training admission contract: all three independent
+                # evidence families must be present on the same historical fixture.
+                # Do not relax this to a two-of-three score or score-only fallback.
+                if not (
+                    postmatch_stats_complete
+                    and feature_families["player_match_stats"]
+                    and feature_families["pre_match_player_form"]
+                    and feature_families["verified_pre_match_odds"]
                 ):
                     skipped_quality += 1
                     continue
@@ -403,7 +408,7 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                     "away_score": score[1],
                     "match_status": str(payload.get("match_status")).lower(),
                     "source": "public_crawler_multi_source",
-                    "evidence_status": "independent_result_source_and_accepted_history_match" if corroborated_existing else "independently_cross_checked",
+                    "evidence_status": "result_history_match" if corroborated_existing else "cross_checked",
                     "validation_status": "accepted",
                     "quarantine_reasons": [],
                     "record_fingerprint": hashlib.sha256(
