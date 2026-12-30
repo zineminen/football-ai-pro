@@ -283,7 +283,9 @@ async def _historical_complement_backfill():
                         CrawlerRecord.status == "quarantined",
                         CrawlerRecord.canonical_match_key.in_(legacy_fixture_keys),
                         CrawlerRecord.payload["is_adult_competition"].as_boolean().is_(True),
-                        CrawlerRecord.payload["historical_only"].as_boolean().is_not(True),
+                        # Historical-only archive rows are the target of this
+                        # legacy-history repair; the bridge still enforces all
+                        # pre-match timestamp and leakage restrictions.
                         CrawlerRecord.payload["match_status"].as_string().in_(("closed", "ended", "finished")),
                         CrawlerRecord.id > after_id,
                     )
