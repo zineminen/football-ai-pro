@@ -1618,6 +1618,14 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
         espn_competitors = espn_competition.get("competitors", []) if isinstance(espn_competition, dict) else []
         espn_home = next((x for x in espn_competitors if x.get("homeAway") == "home"), {})
         espn_away = next((x for x in espn_competitors if x.get("homeAway") == "away"), {})
+        # Preserve the provider's team identifiers so the ESPN summary parser can
+        # attribute each player row to the correct side without guessing by order.
+        espn_home_id = (espn_home.get("team") or {}).get("id") if isinstance(espn_home.get("team"), dict) else None
+        espn_away_id = (espn_away.get("team") or {}).get("id") if isinstance(espn_away.get("team"), dict) else None
+        if espn_home_id not in (None, ""):
+            row["home_team_id"] = str(espn_home_id)
+        if espn_away_id not in (None, ""):
+            row["away_team_id"] = str(espn_away_id)
         if espn_competition:
             venue = espn_competition.get("venue") or record.get("venue") or {}
             address = venue.get("address") if isinstance(venue.get("address"), dict) else {}
