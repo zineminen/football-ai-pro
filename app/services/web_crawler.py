@@ -1291,6 +1291,7 @@ def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict
 
 def _compact_derivation_payload(
     payload: dict[str, Any], stats_cutoff_date: str | None = None,
+    stats_ceiling_date: str | None = None,
 ) -> dict[str, Any]:
     """Keep outcomes for all history, detailed stats only in the relevant recent window."""
     match_day = None
@@ -1313,6 +1314,15 @@ def _compact_derivation_payload(
         try:
             retain_match_stats = bool(
                 match_day and match_day >= datetime.fromisoformat(stats_cutoff_date).date()
+            )
+        except ValueError:
+            retain_match_stats = False
+    if stats_ceiling_date:
+        try:
+            retain_match_stats = bool(
+                retain_match_stats
+                and match_day
+                and match_day <= datetime.fromisoformat(stats_ceiling_date).date()
             )
         except ValueError:
             retain_match_stats = False
@@ -2981,84 +2991,109 @@ async def _collect_registered_sources_unlocked(
         CrawlerRecord.id.in_(touched_record_ids),
     )
     record_ids = []
-    league_payloads = []
-    stats_cutoff_date = None
-    if touched_match_dates:
-        earliest_target = min(datetime.fromisoformat(value).date() for value in touched_match_dates)
-        # Retain one year of detailed stats, enough for recent form, player workload,
-        # and technical trends; all older final scores remain for standings.
-        stats_cutoff_date = (earliest_target - timedelta(days=365)).isoformat()
-    # Materialize the compact history index only when this pass actually changed
-    # match records. Do not re-run an O(matches x history) derivation for every
-    # historical row on every five-minute collector cycle.
+    record_ids_by_month: dict[str, list[int]] = {}
+    record_dates_by_month: dict[str, list[date]] = {}
     if touched_record_ids:
         with SessionLocal() as db:
-            record_ids = db.scalars(
-                select(CrawlerRecord.id).where(*derivation_filter).order_by(CrawlerRecord.id.asc())
+            touched_rows = db.execute(
+                select(CrawlerRecord.id, CrawlerRecord.canonical_match_key).where(
+                    *derivation_filter
+                ).order_by(CrawlerRecord.id.asc())
             ).all()
+        for record_id, canonical_key in touched_rows:
+            parts = str(canonical_key or "").split(":")
+            try:
+                target_day = datetime.fromisoformat(parts[1]).date()
+            except (IndexError, ValueError):
+                continue
+            month_key = target_day.strftime("%Y-%m")
+            record_ids_by_month.setdefault(month_key, []).append(int(record_id))
+            record_dates_by_month.setdefault(month_key, []).append(target_day)
+            record_ids.append(int(record_id))
+
+    logger.info(
+        "crawler derivation start league=%s records=%s month_batches=%s",
+        key, len(record_ids), len(record_ids_by_month),
+    )
+    # Derive one calendar month at a time. The prior implementation used the
+    # earliest touched date across the entire season as the stats lower bound
+    # and retained detailed player/team stats through the latest date. A mixed
+    # 2025+2026 batch therefore kept nearly two years of player JSON in memory
+    # on a 512 MiB worker. A month-local 365-day window plus an upper date bound
+    # keeps each working set bounded without using same-day/future data.
+    for month_key in sorted(record_ids_by_month):
+        month_record_ids = record_ids_by_month[month_key]
+        month_dates = record_dates_by_month[month_key]
+        stats_cutoff_date = (min(month_dates) - timedelta(days=365)).isoformat()
+        stats_ceiling_date = max(month_dates).isoformat()
+        league_payloads = []
+        with SessionLocal() as db:
             compact_rows = db.execute(
                 select(CrawlerRecord.payload).where(
                     CrawlerRecord.league_key == key,
                     CrawlerRecord.canonical_match_key.is_not(None),
                     CrawlerRecord.status.in_(FEATURE_DERIVATION_RECORD_STATUSES),
                 ).order_by(CrawlerRecord.id.asc())
-                .execution_options(stream_results=True, yield_per=128)
+                .execution_options(stream_results=True, yield_per=64)
             )
-            league_payloads = [
-                _compact_derivation_payload(raw_payload or {}, stats_cutoff_date)
-                for (raw_payload,) in compact_rows
-            ]
+            for (raw_payload,) in compact_rows:
+                league_payloads.append(
+                    _compact_derivation_payload(
+                        raw_payload or {}, stats_cutoff_date, stats_ceiling_date,
+                    )
+                )
             compact_rows.close()
             del compact_rows
+        logger.info(
+            "crawler derivation month ready league=%s month=%s targets=%s history_rows=%s stats_window=%s..%s",
+            key, month_key, len(month_record_ids), len(league_payloads),
+            stats_cutoff_date, stats_ceiling_date,
+        )
         gc.collect()
-    logger.info(
-        "crawler derivation start league=%s records=%s history_rows=%s",
-        key, len(record_ids), len(league_payloads),
-    )
 
-    # Update in small ORM batches so the identity map never retains the whole
-    # league's large JSON records. Feature inputs remain strictly pre-kickoff.
-    for start in range(0, len(record_ids), 8):
-        batch_ids = record_ids[start:start + 8]
-        with SessionLocal() as db:
-            records_for_derivation = db.scalars(
-                select(CrawlerRecord).where(CrawlerRecord.id.in_(batch_ids))
-                .order_by(CrawlerRecord.id.asc())
-            ).all()
-            for record in records_for_derivation:
-                payload = dict(record.payload or {})
-                canonical_parts = str(record.canonical_match_key or "").split(":")
-                if len(canonical_parts) >= 2:
-                    try:
-                        normalized_match_day = datetime.fromisoformat(canonical_parts[1]).date().isoformat()
-                        if payload.get("match_date") != normalized_match_day:
-                            payload.setdefault("source_match_date_raw", payload.get("match_date"))
-                            payload["match_date"] = normalized_match_day
-                    except ValueError:
-                        pass
-                payload.update(derive_pre_match_features(payload, league_payloads))
-                payload["canonical_match_key"] = record.canonical_match_key
-                pulled = record.pulled_at or datetime.now(timezone.utc)
-                payload["pulled_at"] = pulled.isoformat()
-                blocks = build_block_payloads(
-                    payload, record.source_name, pulled,
-                    record.status, "derived_refresh",
-                )
-                payload["_block_payloads"] = blocks
-                payload["_block_quality"] = audit_data_blocks(
-                    payload, blocks, payload.get("_source_observations") or [],
-                )
-                record.payload = payload
-                derived_records_updated += 1
-                for block_key, result in payload["_block_quality"].items():
-                    bucket = block_quality_counts.setdefault(
-                        block_key, {"accepted": 0, "incomplete_or_unverified": 0}
+        # Small ORM batches prevent retaining decoded source JSON in the identity map.
+        for batch_start in range(0, len(month_record_ids), 4):
+            batch_ids = month_record_ids[batch_start:batch_start + 4]
+            with SessionLocal() as db:
+                records_for_derivation = db.scalars(
+                    select(CrawlerRecord).where(CrawlerRecord.id.in_(batch_ids))
+                    .order_by(CrawlerRecord.id.asc())
+                ).all()
+                for record in records_for_derivation:
+                    payload = dict(record.payload or {})
+                    canonical_parts = str(record.canonical_match_key or "").split(":")
+                    if len(canonical_parts) >= 2:
+                        try:
+                            normalized_match_day = datetime.fromisoformat(canonical_parts[1]).date().isoformat()
+                            if payload.get("match_date") != normalized_match_day:
+                                payload.setdefault("source_match_date_raw", payload.get("match_date"))
+                                payload["match_date"] = normalized_match_day
+                        except ValueError:
+                            pass
+                    payload.update(derive_pre_match_features(payload, league_payloads))
+                    payload["canonical_match_key"] = record.canonical_match_key
+                    pulled = record.pulled_at or datetime.now(timezone.utc)
+                    payload["pulled_at"] = pulled.isoformat()
+                    blocks = build_block_payloads(
+                        payload, record.source_name, pulled,
+                        record.status, "derived_refresh",
                     )
-                    bucket[result["acceptance_status"]] = bucket.get(
-                        result["acceptance_status"], 0
-                    ) + 1
-            db.commit()
-        # Release decoded JSON and derived player arrays before the next small batch.
+                    payload["_block_payloads"] = blocks
+                    payload["_block_quality"] = audit_data_blocks(
+                        payload, blocks, payload.get("_source_observations") or [],
+                    )
+                    record.payload = payload
+                    derived_records_updated += 1
+                    for block_key, result in payload["_block_quality"].items():
+                        bucket = block_quality_counts.setdefault(
+                            block_key, {"accepted": 0, "incomplete_or_unverified": 0}
+                        )
+                        bucket[result["acceptance_status"]] = bucket.get(
+                            result["acceptance_status"], 0
+                        ) + 1
+                db.commit()
+            gc.collect()
+        del league_payloads
         gc.collect()
     logger.info(
         "crawler derivation complete league=%s updated=%s",
