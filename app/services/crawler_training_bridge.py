@@ -144,12 +144,14 @@ def _has_player_form(value: dict[str, Any]) -> bool:
         return False
     for side in ("home", "away"):
         players = appearances.get(side)
-        if isinstance(players, list) and any(
-            isinstance(player_rows, list) and any(isinstance(item, dict) for item in player_rows)
-            for player_rows in players
+        if not (
+            isinstance(players, list) and any(
+                isinstance(player_rows, list) and any(isinstance(item, dict) for item in player_rows)
+                for player_rows in players
+            )
         ):
-            return True
-    return False
+            return False
+    return True
 
 
 def _has_material_identity_conflict(
@@ -323,6 +325,14 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                 pre_match_team_trends = _validated_pre_match_derived(payload, "derived_team_technical_trends", "07_team_technical_trends", kickoff)
                 postmatch_stats_complete = _stats_family(stats)
                 prematch_trends_complete = _pre_match_technical_family(pre_match_team_trends)
+                lineup_time = _aware(payload.get("lineup_published_at"))
+                verified_lineup = (
+                    payload.get("lineup_confirmed") is True
+                    and lineup_time is not None
+                    and lineup_time < kickoff
+                    and isinstance(payload.get("starting_xi"), (dict, list))
+                    and bool(payload.get("starting_xi"))
+                )
                 feature_families = {
                     "team_stats_minimum_package": postmatch_stats_complete or prematch_trends_complete,
                     "team_stats_source": (
@@ -338,6 +348,7 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                     "verified_pre_match_odds": _verified_odds_family(payload, kickoff),
                     "player_match_stats": isinstance(player_stats, list) and len(player_stats) >= 10,
                     "pre_match_player_form": _has_player_form(pre_match_player_form),
+                    "pre_match_lineup": verified_lineup,
                 }
                 # Do not count xG twice when it is part of the same pre-match trend
                 # snapshot. Require a genuinely separate odds/player evidence family.
@@ -351,6 +362,7 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                     postmatch_stats_complete
                     and feature_families["player_match_stats"]
                     and feature_families["pre_match_player_form"]
+                    and feature_families["pre_match_lineup"]
                     and feature_families["verified_pre_match_odds"]
                 ):
                     skipped_quality += 1
@@ -364,12 +376,6 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                         HistoricalMatchRecord.provider_match_id == provider_id,
                     ))
                 source_names = sorted(set(source_names))
-                lineup_time = _aware(payload.get("lineup_published_at"))
-                verified_lineup = (
-                    payload.get("lineup_confirmed") is True
-                    and lineup_time is not None
-                    and lineup_time < kickoff
-                )
                 pre_match_lineup = {
                     field: payload.get(field) for field in (
                         "lineup_confirmed", "lineup_published_at", "formation",
