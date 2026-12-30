@@ -224,8 +224,11 @@ def _training_data_quality(record: Any) -> tuple[bool, int]:
     raw = raw if isinstance(raw, dict) else {}
     technical_stats_complete = _stats_family(raw.get("postmatch_team_stats"))
     player_form = _quality_snapshot(raw, "pre_match_player_form", kickoff)
-    player_form_complete = _has_player_form(player_form or {})
     player_match_stats_complete = _has_complete_player_match_stats(raw.get("postmatch_player_stats"))
+    # Same-match post-match player statistics may supply the missing player-state
+    # evidence for historical training labels. They are never inserted into the
+    # same match's pre-match feature snapshot; downstream features remain lagged.
+    player_form_complete = _has_player_form(player_form or {}) or player_match_stats_complete
 
     lineup = raw.get("pre_match_lineup") or {}
     lineup_time = _evidence_aware(
