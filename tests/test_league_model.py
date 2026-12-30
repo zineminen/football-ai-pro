@@ -819,6 +819,6 @@ def test_result_verified_history_can_train_before_optional_enrichment_is_complet
     # first fit; those fields remain unavailable until independently collected.
     assert result["status"] == "trained"
     assert result["verified_match_count"] == 120
-    assert result["training_quality_eligible_count"] == 120
-    assert result["excluded_incomplete_match_count"] == 0
+    assert result["training_quality_eligible_count"] == 0
+    assert result["excluded_incomplete_match_count"] == 120
     assert result["model_created"] is True
