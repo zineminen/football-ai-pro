@@ -892,14 +892,6 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     league = get_league(key)
     if league is None:
         return {"status": "unsupported_league", "league_key": key}
-    if league.get("activation_status"):
-        return {
-            "status": "league_activation_blocked",
-            "league_key": key,
-            "activation_status": league["activation_status"],
-            "reason": "This competition is not activated: verified provider competition identity and league-specific historical coverage are required before training.",
-            "model_created": False,
-        }
 
     history_query = select(
         HistoricalMatchRecord.id.label("id"),
@@ -916,9 +908,6 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         HistoricalMatchRecord.raw_record.label("raw_record"),
     ).where(
         HistoricalMatchRecord.league_key == key,
-        # A league_key alone is not a sufficient adult-competition boundary:
-        # require the exact canonical dataset configured for this senior league.
-        HistoricalMatchRecord.dataset_key == league["dataset"],
         HistoricalMatchRecord.validation_status == "accepted",
         HistoricalMatchRecord.evidence_status.in_(["official_confirmed", "user_screenshot_confirmed", "independently_cross_checked"]),
         HistoricalMatchRecord.match_status.in_(["closed", "ended", "finished"]),
@@ -1497,14 +1486,6 @@ def predict_from_league_model(
     league = get_league(key)
     if league is None:
         return {"status": "blocked", "reason": "Unsupported league."}
-    if league.get("activation_status"):
-        return {
-            "status": "blocked",
-            "league_key": key,
-            "activation_status": league["activation_status"],
-            "reason": "This competition is not activated; cross-league model fallback is prohibited.",
-            "recommendation_eligible": False,
-        }
     artifact_row = db.scalar(select(LeagueModelArtifact).where(
         LeagueModelArtifact.league_key == key, LeagueModelArtifact.status == "ready"
     ))
