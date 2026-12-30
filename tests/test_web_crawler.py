@@ -755,6 +755,7 @@ def test_legacy_day_first_dates_are_normalized_before_form_derivation():
         {
             "home_team": "Arsenal",
             "away_team": "Chelsea",
+            "is_adult_competition": True,
             "match_date": "2026-01-01",
             "kickoff_utc": "2026-01-01T15:00:00+00:00",
             "match_status": "scheduled",
@@ -1226,3 +1227,26 @@ def test_compact_history_attributes_espn_players_from_same_match_roster_only():
     assert by_id["h1"]["team"] == "Blackburn Rovers"
     assert by_id["a1"]["team"] == "Oxford United"
     assert by_id["unknown"].get("team") is None
+
+
+def test_pre_match_derivation_rejects_non_adult_target_even_with_adult_history():
+    from app.services.web_crawler import derive_pre_match_features
+
+    adult_history = [{
+        "is_adult_competition": True,
+        "home_team": "Arsenal", "away_team": "Chelsea",
+        "match_date": "2025-12-20", "match_status": "finished",
+        "result_label": {"home_score": 2, "away_score": 1},
+    }]
+    youth_target = {
+        "is_adult_competition": True,
+        "competition": "Premier League U19",
+        "home_team": "Arsenal U19", "away_team": "Chelsea U19",
+        "match_date": "2026-01-01",
+    }
+    unknown_scope_target = {
+        "home_team": "Arsenal", "away_team": "Chelsea",
+        "match_date": "2026-01-01",
+    }
+    assert derive_pre_match_features(youth_target, adult_history) == {}
+    assert derive_pre_match_features(unknown_scope_target, adult_history) == {}
