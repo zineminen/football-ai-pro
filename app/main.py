@@ -70,6 +70,12 @@ def _initialize_database_once():
                     "CREATE INDEX IF NOT EXISTS ix_history_league_training_eligible "
                     "ON historical_match_records (league_key, training_eligible)"
                 ))
+                # Match history complement joins use this exact canonical JSON key.
+                # The expression index avoids scanning every historical row per league.
+                connection.execute(text(
+                    "CREATE INDEX IF NOT EXISTS ix_history_league_canonical_match_key "
+                    "ON historical_match_records (league_key, (raw_record ->> 'canonical_match_key'))"
+                ))
             if "crawler_quarantine_records" in crawler_tables:
                 crawler_columns = {column["name"] for column in inspect(connection).get_columns("crawler_quarantine_records")}
                 if "canonical_match_key" not in crawler_columns:
