@@ -2358,16 +2358,60 @@ async def _collect_registered_sources_unlocked(
                                                 "minutes": appeared_minutes if player_minutes not in (None, "") else None,
                                                 "stats": {},
                                             }
+                                            roster_stat_aliases = {
+                                                "min": "minutes", "minutes": "minutes", "minutes played": "minutes",
+                                                "total minutes": "minutes", "g": "goals", "goals": "goals",
+                                                "total goals": "goals", "a": "assists", "assists": "assists",
+                                                "goal assists": "assists", "sh": "shots", "shots": "shots",
+                                                "total shots": "shots", "sog": "shots_on_target",
+                                                "shots on target": "shots_on_target", "key passes": "key_passes",
+                                                "kp": "key_passes", "tackles": "tackles", "interceptions": "interceptions",
+                                                "clearances": "clearances", "blocks": "blocks", "saves": "saves",
+                                                "yellow cards": "yellow", "yc": "yellow", "red cards": "red", "rc": "red",
+                                                "own goals": "own_goals", "fouls committed": "fouls_committed",
+                                                "fouls suffered": "fouls_suffered", "goals conceded": "goals_conceded",
+                                                "shots faced": "shots_faced", "xg": "xg", "expected goals": "xg",
+                                                "xa": "xa", "expected assists": "xa", "rating": "rating",
+                                            }
+                                            for stat_item in roster_player.get("stats") or []:
+                                                if not isinstance(stat_item, dict):
+                                                    continue
+                                                stat_name = str(stat_item.get("name") or stat_item.get("label") or "").strip()
+                                                canonical_stat = roster_stat_aliases.get(stat_name.casefold())
+                                                raw_value = stat_item.get("value", stat_item.get("displayValue"))
+                                                if canonical_stat and raw_value not in (None, ""):
+                                                    try:
+                                                        number = float(str(raw_value).replace("%", "").strip())
+                                                        player[canonical_stat] = int(number) if number.is_integer() else number
+                                                        player["stats"][stat_name] = raw_value
+                                                    except (TypeError, ValueError):
+                                                        pass
                                             for field_name in ("minutes", "goals", "assists", "shots", "shots_on_target",
                                                                "key_passes", "tackles", "interceptions", "clearances",
                                                                "blocks", "saves", "yellow", "red", "xg", "xa", "rating"):
                                                 raw_value = roster_player.get(field_name)
-                                                if raw_value not in (None, ""):
+                                                if raw_value not in (None, "") and player.get(field_name) is None:
                                                     try:
                                                         number = float(raw_value)
                                                         player[field_name] = int(number) if number.is_integer() else number
                                                     except (TypeError, ValueError):
                                                         pass
+                                            def _event_minute(event_value):
+                                                if not isinstance(event_value, dict):
+                                                    return None
+                                                clock_value = event_value.get("clock") or {}
+                                                display = clock_value.get("displayValue") or event_value.get("displayValue") or ""
+                                                import re as _re
+                                                parts = _re.findall(r"\d+", str(display))
+                                                return int(parts[0]) if parts else None
+                                            if player.get("minutes") is None:
+                                                start_minute = 0 if starter else _event_minute(subbed_in)
+                                                end_minute = _event_minute(subbed_out)
+                                                if start_minute is not None:
+                                                    if end_minute is None and (starter or subbed_in_flag):
+                                                        end_minute = 90
+                                                    if end_minute is not None:
+                                                        player["minutes"] = max(0, min(130, end_minute - start_minute))
                                             player_stats.append(player)
                                             if side and starter:
                                                 roster_lineups[side].append({
