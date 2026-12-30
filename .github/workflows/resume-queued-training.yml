@@ -7,6 +7,8 @@ on:
       - app/main.py
       - app/services/league_model.py
       - tests/test_league_model.py
+      - tests/test_crawler_training_bridge.py
+      - app/services/crawler_training_bridge.py
       - .github/workflows/resume-queued-training.yml
   workflow_dispatch:
 permissions:
@@ -52,14 +54,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          job_id="$JOB_ID"
+          retried=0
           finished=0
           for attempt in {1..240}; do
-            code=$(curl -sS -o job.json -w "%{http_code}" --connect-timeout 10 --max-time 20 "https://football-ai-pro-api.onrender.com/v1/models/training-jobs/$JOB_ID" || true)
+            code=$(curl -sS -o job.json -w "%{http_code}" --connect-timeout 10 --max-time 20 "https://football-ai-pro-api.onrender.com/v1/models/training-jobs/$job_id" || true)
             if [ "$code" = "200" ]; then
               state=$(python -c 'import json; print(json.load(open("job.json")).get("status","unknown"))')
-              echo "Championship job=$JOB_ID status=$state"
+              echo "Championship job=$job_id status=$state"
               if [ "$state" = "completed" ]; then finished=1; break; fi
-              if [ "$state" = "failed" ]; then cat job.json; exit 1; fi
+              if [ "$state" = "failed" ]; then
+                result_status=$(python -c 'import json; print((json.load(open("job.json")).get("result") or {}).get("status",""))')
+                if [ "$result_status" = "insufficient_verified_history" ] && [ "$retried" = "0" ]; then
+                  echo "Retrying once after the obsolete evidence gate has been replaced."
+                  code=$(curl -sS -X POST -o retry.json -w "%{http_code}" --connect-timeout 10 --max-time 30 https://football-ai-pro-api.onrender.com/v1/models/EFL_CHAMPIONSHIP/train)
+                  cat retry.json
+                  test "$code" = "202"
+                  job_id=$(python -c 'import json; print(json.load(open("retry.json"))["job_id"])')
+                  retried=1
+                  continue
+                fi
+                cat job.json
+                exit 1
+              fi
             fi
             sleep 15
           done
