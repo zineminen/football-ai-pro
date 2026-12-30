@@ -2454,8 +2454,11 @@ async def _collect_registered_sources_unlocked(
                                                 and len(official_lineups.get("home") or []) >= 11
                                                 and len(official_lineups.get("away") or []) >= 11):
                                             row["lineup_confirmed"] = True
-                                            row["lineup_published_at"] = now_utc.isoformat()
-                                            row["lineup_observation_status"] = "complete_team_sheets_observed_before_kickoff"
+                                            # This is the collector's observation time,
+                                            # not a fabricated provider publication time.
+                                            row["lineup_observed_at"] = now_utc.isoformat()
+                                            row["lineup_source_status"] = "third_party_complete_team_sheets_observed_before_kickoff"
+                                            row["lineup_observation_status"] = "provider_publication_timestamp_not_exposed"
                                             row["starting_xi"] = official_lineups
                                             row["substitutes"] = substitutes or None
                                     except (TypeError, ValueError):
