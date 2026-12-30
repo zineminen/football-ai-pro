@@ -338,6 +338,26 @@ def _verified_odds_family(payload: dict[str, Any], kickoff: datetime) -> bool:
     return False
 
 
+def _merge_nonempty_json(old: Any, new: Any) -> Any:
+    """Recursively merge JSON evidence without replacing populated values by empties."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        merged = dict(old)
+        for field, value in new.items():
+            if value is None or value == "" or value == [] or value == {}:
+                continue
+            merged[field] = _merge_nonempty_json(merged.get(field), value)
+        return merged
+    if isinstance(old, list) and isinstance(new, list):
+        merged = list(old)
+        for value in new:
+            if value not in merged:
+                merged.append(value)
+        return merged
+    if new is None or new == "" or new == [] or new == {}:
+        return old
+    return new
+
+
 def promote_completed_crawler_history(league_key: str, record_ids: set[int] | list[int] | None = None) -> dict[str, int]:
     """Promote touched, result-verified fixtures; preserve optional enrichment evidence."""
     key = league_key.upper()
@@ -394,35 +414,45 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                 kickoff = _aware(payload.get("kickoff_utc"))
                 label = payload.get("result_label") if isinstance(payload.get("result_label"), dict) else {}
                 score = _score_pair(label)
-                if not (home_id and away_id and home_id != away_id and kickoff and score):
-                    skipped_identity += 1
-                    continue
-
-                # Some public CSV feeds publish a date-only fixture clock with a
-                # documented timezone offset that differs from the canonical API.
-                # Corroborate by exact league-local match date + both team IDs, with a
-                # narrow UTC date envelope; reject ambiguous multiple candidates.
                 canonical_parts = str(crawler.canonical_match_key or "").split(":")
                 try:
                     match_day = datetime.fromisoformat(canonical_parts[1]).date()
                 except (IndexError, ValueError):
-                    match_day = kickoff.date()
-                day_start = datetime.combine(match_day, datetime.min.time(), tzinfo=timezone.utc) - timedelta(days=1)
-                day_end = day_start + timedelta(days=3)
-                existing_candidates = db.scalars(select(HistoricalMatchRecord).where(
-                    HistoricalMatchRecord.league_key == key,
-                    HistoricalMatchRecord.home_team_id == home_id,
-                    HistoricalMatchRecord.away_team_id == away_id,
-                    HistoricalMatchRecord.kickoff_utc >= day_start,
-                    HistoricalMatchRecord.kickoff_utc < day_end,
-                    HistoricalMatchRecord.validation_status == "accepted",
-                ).order_by(HistoricalMatchRecord.id.asc())).all()
-                matching_candidates = [
-                    candidate for candidate in existing_candidates
-                    if candidate.home_score is not None and candidate.away_score is not None
-                    and (int(candidate.home_score), int(candidate.away_score)) == score
-                ]
-                existing = matching_candidates[0] if len(matching_candidates) == 1 else None
+                    try:
+                        match_day = datetime.fromisoformat(str(payload.get("match_date"))).date()
+                    except (TypeError, ValueError):
+                        match_day = kickoff.date() if kickoff is not None else None
+
+                # Historical ESPN summaries often carry a calendar date but no
+                # kickoff clock. Reuse an already accepted same-league fixture only
+                # when date, both teams and final score identify exactly one row.
+                # This is an enrichment join, not a fabricated kickoff timestamp.
+                existing = None
+                if home_id and away_id and home_id != away_id and score and match_day:
+                    day_start = datetime.combine(match_day, datetime.min.time(), tzinfo=timezone.utc) - timedelta(days=1)
+                    day_end = day_start + timedelta(days=3)
+                    existing_candidates = db.scalars(select(HistoricalMatchRecord).where(
+                        HistoricalMatchRecord.league_key == key,
+                        HistoricalMatchRecord.home_team_id == home_id,
+                        HistoricalMatchRecord.away_team_id == away_id,
+                        HistoricalMatchRecord.kickoff_utc >= day_start,
+                        HistoricalMatchRecord.kickoff_utc < day_end,
+                        HistoricalMatchRecord.validation_status == "accepted",
+                    ).order_by(HistoricalMatchRecord.id.asc())).all()
+                    matching_candidates = [
+                        candidate for candidate in existing_candidates
+                        if candidate.home_score is not None and candidate.away_score is not None
+                        and (int(candidate.home_score), int(candidate.away_score)) == score
+                    ]
+                    existing = matching_candidates[0] if len(matching_candidates) == 1 else None
+                if kickoff is None and existing is not None:
+                    # Existing stored timestamp is reused as-is; if it is date-only,
+                    # the strict evidence gate remains conservative about same-day
+                    # lineup, availability and odds timestamps.
+                    kickoff = existing.kickoff_utc
+                if not (home_id and away_id and home_id != away_id and kickoff and score):
+                    skipped_identity += 1
+                    continue
                 existing_score = (
                     (int(existing.home_score), int(existing.away_score))
                     if existing is not None else None
@@ -509,12 +539,13 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                     feature_families["pre_match_availability"],
                     feature_families["verified_pre_match_odds"],
                 ))
-                if not feature_families["strict_training_eligible"]:
-                    # A verified score alone is not a training sample under the
-                    # user's evidence contract. Keep it quarantined until every
-                    # required same-match evidence family is present.
+                strict_eligible = bool(feature_families["strict_training_eligible"])
+                if not strict_eligible:
+                    # Persist useful partial enrichment into history, but keep the
+                    # match quarantined and training_eligible=False until all six
+                    # evidence families have been independently validated.
                     skipped_quality += 1
-                    continue
+                    partial_enrichment += 1
 
                 canonical = str(crawler.canonical_match_key or "")
                 provider_id = "crawler:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:56]
@@ -567,8 +598,15 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                     "source": "public_crawler_multi_source",
                     "evidence_status": "result_history_match" if corroborated_existing else "cross_checked",
                     "validation_status": "accepted",
-                    "training_eligible": True,
-                    "quarantine_reasons": [],
+                    "training_eligible": strict_eligible,
+                    "quarantine_reasons": [] if strict_eligible else [
+                        "missing_training_evidence:" + family
+                        for family in (
+                            "team_stats_minimum_package", "player_match_stats",
+                            "pre_match_player_form", "pre_match_lineup",
+                            "pre_match_availability", "verified_pre_match_odds",
+                        ) if not feature_families.get(family)
+                    ],
                     "record_fingerprint": hashlib.sha256(
                         (canonical + "|" + str(score[0]) + "|" + str(score[1])).encode("utf-8")
                     ).hexdigest(),
@@ -576,39 +614,45 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                     "observed_at": now,
                 }
                 if existing is None:
-                    db.add(HistoricalMatchRecord(
+                    existing = HistoricalMatchRecord(
                         league_key=key, provider_match_id=provider_id, **record_values
-                    ))
+                    )
+                    db.add(existing)
                 elif (existing.home_score is not None and existing.away_score is not None
                       and (int(existing.home_score), int(existing.away_score)) != score):
                     skipped_identity += 1
                     continue
                 else:
-                    # Enrichment is monotonic: merge source evidence and never replace
-                    # an accepted final score or change an established team identity.
+                    # Enrichment is monotonic: empty/new partial fields must never
+                    # erase evidence already stored for this same canonical match.
                     old_raw = dict(existing.raw_record or {})
-                    merged_raw = {**old_raw, **raw}
-                    for list_field in ("source_observations", "source_names", "source_urls"):
-                        merged_values = list(old_raw.get(list_field) or [])
-                        for value in raw.get(list_field) or []:
-                            if value not in merged_values:
-                                merged_values.append(value)
-                        merged_raw[list_field] = merged_values
-                    for object_field in ("postmatch_team_stats", "feature_quality", "pre_match_lineup", "pre_match_availability"):
-                        merged_raw[object_field] = {
-                            **(old_raw.get(object_field) or {}),
-                            **(raw.get(object_field) or {}),
-                        }
+                    merged_raw = _merge_nonempty_json(old_raw, raw)
+                    from types import SimpleNamespace
+                    from app.services.league_model import _training_data_quality
+                    strict_eligible = _training_data_quality(SimpleNamespace(
+                        kickoff_utc=existing.kickoff_utc or kickoff,
+                        home_team_id=existing.home_team_id or home_id,
+                        away_team_id=existing.away_team_id or away_id,
+                        home_score=existing.home_score if existing.home_score is not None else score[0],
+                        away_score=existing.away_score if existing.away_score is not None else score[1],
+                        raw_record=merged_raw,
+                    ))[0]
                     existing.raw_record = merged_raw
                     existing.evidence_status = ("independent_result_source_and_accepted_history_match" if corroborated_existing else "independently_cross_checked")
                     existing.validation_status = "accepted"
-                    existing.training_eligible = True
-                    existing.quarantine_reasons = []
+                    existing.training_eligible = bool(strict_eligible)
+                    existing.quarantine_reasons = [] if strict_eligible else [
+                        "strict_six_family_training_evidence_incomplete"
+                    ]
                     existing.observed_at = now
-                crawler.status = "training_promoted"
+                if strict_eligible:
+                    crawler.status = "training_promoted"
+                    crawler.review_note = "Promoted after all six strict training evidence families passed."
+                    promoted += 1
+                else:
+                    crawler.status = "quarantined"
+                    crawler.review_note = "Partial historical enrichment merged; remains excluded from training until all six evidence families pass."
                 crawler.reviewed_at = now
-                crawler.review_note = "Promoted after multi-source score and identity verification; optional feature enrichment continues independently."
-                promoted += 1
             db.commit()
             db.expunge_all()
         db.commit()
