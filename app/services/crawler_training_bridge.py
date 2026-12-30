@@ -542,10 +542,8 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                 strict_eligible = bool(feature_families["strict_training_eligible"])
                 if not strict_eligible:
                     # Persist useful partial enrichment into history, but keep the
-                    # match quarantined and training_eligible=False until all six
-                    # evidence families have been independently validated.
-                    skipped_quality += 1
-                    partial_enrichment += 1
+                    # match quarantined until all six evidence families pass.
+                    pass
 
                 canonical = str(crawler.canonical_match_key or "")
                 provider_id = "crawler:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:56]
@@ -650,6 +648,8 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                     crawler.review_note = "Promoted after all six strict training evidence families passed."
                     promoted += 1
                 else:
+                    skipped_quality += 1
+                    partial_enrichment += 1
                     crawler.status = "quarantined"
                     crawler.review_note = "Partial historical enrichment merged; remains excluded from training until all six evidence families pass."
                 crawler.reviewed_at = now
