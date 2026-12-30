@@ -912,3 +912,64 @@ def test_model_trains_on_eligible_subset_without_waiting_for_all_history_enrichm
     assert result["status"] == "trained"
     assert result["sample_count"] == 100
     assert result["model_created"] is True
+
+
+def test_training_gate_rejects_availability_side_observed_after_kickoff():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from app.services.league_model import _training_data_quality
+
+    kickoff = datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc)
+    dates = {
+        "_derived_max_input_match_date": "2026-12-18",
+        "_derived_as_of_match_date": "2026-12-20",
+    }
+    record = SimpleNamespace(
+        kickoff_utc=kickoff, home_team_id="home", away_team_id="away",
+        home_score=1, away_score=0,
+        raw_record={
+            "postmatch_team_stats": {
+                "shots": {"home": 12, "away": 8},
+                "shots_on_target": {"home": 4, "away": 2},
+                "corners": {"home": 5, "away": 3},
+                "possession": {"home": 55, "away": 45},
+            },
+            "postmatch_player_stats": [
+                {
+                    "player_id": f"{side}-{i}", "name": f"{side} player {i}",
+                    "team": side, "side": side, "minutes": 90, "starter": True,
+                }
+                for side in ("home", "away") for i in range(11)
+            ],
+            "pre_match_player_form": {
+                **dates,
+                "player_last10_appearances": {
+                    side: [[{"minutes": 90, "starter": True} for _ in range(5)] for _ in range(8)]
+                    for side in ("home", "away")
+                },
+            },
+            "pre_match_lineup": {
+                "lineup_confirmed": True,
+                "lineup_published_at": "2026-12-21T12:00:00+00:00",
+                "starting_xi": {
+                    side: [{"player_id": f"{side}-{i}"} for i in range(11)]
+                    for side in ("home", "away")
+                },
+            },
+            "pre_match_availability": {
+                "source_status": "third_party_reported",
+                "observed_at": "2026-12-21T10:00:00+00:00",
+                "teams": {
+                    "home": {"status": "third_party_reported", "observed_at": "2026-12-21T10:00:00+00:00"},
+                    "away": {"status": "third_party_reported", "observed_at": "2026-12-21T16:00:00+00:00"},
+                },
+            },
+            "pre_match_odds_quotes": [{
+                "market_type": "european_1x2",
+                "source_quote_timestamp": "2026-12-21T09:00:00+00:00",
+                "decimal_odds": {"home": 2.1, "draw": 3.2, "away": 3.5},
+            }],
+        },
+    )
+    eligible, _ = _training_data_quality(record)
+    assert eligible is False
