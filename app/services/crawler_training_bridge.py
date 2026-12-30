@@ -558,8 +558,17 @@ def promote_completed_crawler_history(
                 # kickoff clock. Reuse an already accepted same-league fixture only
                 # when date, both teams and final score identify exactly one row.
                 # This is an enrichment join, not a fabricated kickoff timestamp.
-                existing = None
-                if home_id and away_id and home_id != away_id and score and match_day:
+                canonical = str(crawler.canonical_match_key or "")
+                # Prefer the exact canonical fixture key already attached to an
+                # accepted history row. Team-ID/date fallback alone can miss the
+                # same match when one source has provider IDs and another only
+                # has normalized team names.
+                existing = db.scalar(select(HistoricalMatchRecord).where(
+                    HistoricalMatchRecord.league_key == key,
+                    HistoricalMatchRecord.validation_status == "accepted",
+                    HistoricalMatchRecord.raw_record["canonical_match_key"].as_string() == canonical,
+                )) if canonical else None
+                if existing is None and home_id and away_id and home_id != away_id and score and match_day:
                     day_start = datetime.combine(match_day, datetime.min.time(), tzinfo=timezone.utc) - timedelta(days=1)
                     day_end = day_start + timedelta(days=3)
                     existing_candidates = db.scalars(select(HistoricalMatchRecord).where(
@@ -694,7 +703,6 @@ def promote_completed_crawler_history(
                     # match quarantined until all six evidence families pass.
                     pass
 
-                canonical = str(crawler.canonical_match_key or "")
                 provider_id = "crawler:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:56]
                 if existing is None:
                     existing = db.scalar(select(HistoricalMatchRecord).where(
@@ -762,49 +770,66 @@ def promote_completed_crawler_history(
                     "raw_record": raw,
                     "observed_at": now,
                 }
+                # Combine all evidence for this exact fixture in memory first.
+                # Incomplete historical records must remain in quarantine; only
+                # the fully qualified aggregate is written to the history table.
+                old_raw = dict(existing.raw_record or {}) if existing is not None else {}
+                merged_raw = _merge_nonempty_json(old_raw, raw)
+                from types import SimpleNamespace
+                from app.services.league_model import _training_data_quality
+                if (existing is not None and existing.home_score is not None
+                        and existing.away_score is not None
+                        and (int(existing.home_score), int(existing.away_score)) != score):
+                    skipped_identity += 1
+                    crawler.reviewed_at = now
+                    crawler.review_note = "Held: existing historical result conflicts with the incoming verified result."
+                    continue
+                strict_eligible = _training_data_quality(SimpleNamespace(
+                    kickoff_utc=(existing.kickoff_utc if existing is not None else None) or kickoff,
+                    home_team_id=(existing.home_team_id if existing is not None else None) or home_id,
+                    away_team_id=(existing.away_team_id if existing is not None else None) or away_id,
+                    home_score=(existing.home_score if existing is not None else None)
+                        if (existing is not None and existing.home_score is not None) else score[0],
+                    away_score=(existing.away_score if existing is not None else None)
+                        if (existing is not None and existing.away_score is not None) else score[1],
+                    raw_record=merged_raw,
+                ))[0]
+                if not strict_eligible:
+                    skipped_quality += 1
+                    partial_enrichment += 1
+                    crawler.status = "quarantined"
+                    crawler.review_note = "Evidence remains in quarantine; history write is deferred until all six strict evidence families pass."
+                    crawler.reviewed_at = now
+                    continue
+                record_values["training_eligible"] = True
+                record_values["quarantine_reasons"] = []
+                record_values["raw_record"] = merged_raw
                 if existing is None:
                     existing = HistoricalMatchRecord(
                         league_key=key, provider_match_id=provider_id, **record_values
                     )
                     db.add(existing)
-                elif (existing.home_score is not None and existing.away_score is not None
-                      and (int(existing.home_score), int(existing.away_score)) != score):
-                    skipped_identity += 1
-                    crawler.reviewed_at = now
-                    crawler.review_note = "Held: existing historical result conflicts with the incoming verified result."
-                    continue
                 else:
-                    # Enrichment is monotonic: empty/new partial fields must never
-                    # erase evidence already stored for this same canonical match.
-                    old_raw = dict(existing.raw_record or {})
-                    merged_raw = _merge_nonempty_json(old_raw, raw)
-                    from types import SimpleNamespace
-                    from app.services.league_model import _training_data_quality
-                    strict_eligible = _training_data_quality(SimpleNamespace(
-                        kickoff_utc=existing.kickoff_utc or kickoff,
-                        home_team_id=existing.home_team_id or home_id,
-                        away_team_id=existing.away_team_id or away_id,
-                        home_score=existing.home_score if existing.home_score is not None else score[0],
-                        away_score=existing.away_score if existing.away_score is not None else score[1],
-                        raw_record=merged_raw,
-                    ))[0]
+                    # The canonical-key join lets existing history and crawler
+                    # evidence complete one another without overwriting populated
+                    # fields or weakening source/timestamp validation.
                     existing.raw_record = merged_raw
+                    existing.kickoff_utc = existing.kickoff_utc or kickoff
+                    existing.home_team_id = existing.home_team_id or home_id
+                    existing.away_team_id = existing.away_team_id or away_id
+                    existing.home_score = existing.home_score if existing.home_score is not None else score[0]
+                    existing.away_score = existing.away_score if existing.away_score is not None else score[1]
+                    existing.match_status = str(payload.get("match_status")).lower()
+                    existing.source = "public_crawler_multi_source"
                     existing.evidence_status = ("independent_result_source_and_accepted_history_match" if corroborated_existing else "independently_cross_checked")
                     existing.validation_status = "accepted"
-                    existing.training_eligible = bool(strict_eligible)
-                    existing.quarantine_reasons = [] if strict_eligible else [
-                        "strict_six_family_training_evidence_incomplete"
-                    ]
+                    existing.training_eligible = True
+                    existing.quarantine_reasons = []
+                    existing.record_fingerprint = record_values["record_fingerprint"]
                     existing.observed_at = now
-                if strict_eligible:
-                    crawler.status = "training_promoted"
-                    crawler.review_note = "Promoted after all six strict training evidence families passed."
-                    promoted += 1
-                else:
-                    skipped_quality += 1
-                    partial_enrichment += 1
-                    crawler.status = "quarantined"
-                    crawler.review_note = "Partial historical enrichment merged; remains excluded from training until all six evidence families pass."
+                crawler.status = "training_promoted"
+                crawler.review_note = "Promoted after canonical history merge and all six strict training evidence families passed."
+                promoted += 1
                 crawler.reviewed_at = now
             db.commit()
             db.expunge_all()
