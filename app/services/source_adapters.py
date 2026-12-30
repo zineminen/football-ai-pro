@@ -193,7 +193,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                     "16_postmatch_team_stats": ["shots", "shots_on_target", "corners", "possession", "fouls"],
                     "18_event_timeline": ["goal_events", "yellow_cards", "red_cards", "penalties", "substitutions"],
                 },
-                "url": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/scoreboard?dates={{calendar_year}}&limit=500",
+                "url": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/scoreboard?dates={{season_year}}&limit=500",
                 "format": "json",
                 "timezone": tz,
                 "competition_scope": "adult_men_first_team",
