@@ -269,6 +269,9 @@ async def _historical_complement_backfill():
                         CrawlerRecord.league_key == league_key,
                         CrawlerRecord.status == "quarantined",
                         CrawlerRecord.canonical_match_key.is_not(None),
+                        CrawlerRecord.payload["is_adult_competition"].as_boolean().is_(True),
+                        CrawlerRecord.payload["historical_only"].as_boolean().is_not(True),
+                        CrawlerRecord.payload["match_status"].as_string().in_(("closed", "ended", "finished")),
                         CrawlerRecord.id > after_id,
                     )
                     .order_by(CrawlerRecord.id.asc())
