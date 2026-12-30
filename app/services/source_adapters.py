@@ -234,6 +234,31 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "competition_scope": "adult_men_first_team",
                 "record_kind": "fixture_and_result",
             })
+            current_year = datetime.now(timezone.utc).year
+            feeds.append({
+                "name": f"ESPN historical match details {current_year}",
+                "provider": "espn",
+                "refresh_interval_minutes": 10080,
+                "missing_retry_interval_minutes": 10080,
+                "identity_only_date": True,
+                "allow_finished_identity_only": True,
+                "data_categories": ["01_match_basics", "02_team_identity", "05_result_labels", "16_postmatch_team_stats", "17_postmatch_player_stats", "18_event_timeline"],
+                "provided_fields": {
+                    "01_match_basics": ["match_id", "competition_name", "match_status"],
+                    "02_team_identity": ["home_team_name_en", "away_team_name_en"],
+                    "05_result_labels": ["full_time_score", "half_time_score"],
+                    "16_postmatch_team_stats": ["shots", "shots_on_target", "corners", "possession", "fouls"],
+                    "17_postmatch_player_stats": ["player_id", "player_name", "team", "minutes", "goals", "assists", "shots", "fouls", "starter", "position", "jersey", "appearances", "sub_ins", "subbed_in", "subbed_out"],
+                    "18_event_timeline": ["goal_events", "yellow_cards", "red_cards", "penalties", "substitutions"],
+                },
+                "url": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/scoreboard?dates={current_year}&limit=500",
+                "summary_enrichment": True,
+                "summary_url_template": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/summary?event={{event_id}}",
+                "format": "json",
+                "timezone": tz,
+                "competition_scope": "adult_men_first_team",
+                "record_kind": "fixture_and_result",
+            })
         if league == "EPL":
             feeds.append({
                 "name": "MinMaxxxer EPL opening odds 2025-26",
