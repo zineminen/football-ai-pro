@@ -371,9 +371,9 @@ def test_source_refresh_configuration_has_category_scope_and_long_refresh_for_hi
     assert "01_match_basics" in epl_sources["ESPN"]["data_categories"]
     assert epl_sources["ESPN"]["refresh_interval_minutes"] == 15
     assert "football-data.co.uk" not in epl_sources
-    assert epl_sources["ESPN historical results"]["summary_enrichment"] is True
-    assert "calendar_year" in epl_sources["ESPN historical results"]["url"]
-    assert "17_postmatch_player_stats" in epl_sources["ESPN historical results"]["data_categories"]
+    assert epl_sources["ESPN historical match details"]["summary_enrichment"] is True
+    assert "calendar_year" in epl_sources["ESPN historical match details"]["url"]
+    assert "17_postmatch_player_stats" in epl_sources["ESPN historical match details"]["data_categories"]
     assert epl_sources["OddsLike historical odds"]["refresh_interval_minutes"] == 720
     assert "14_odds" in epl_sources["OddsLike historical odds"]["data_categories"]
     j1_sources = {item["name"]: item for item in registry["J_LEAGUE"]}
