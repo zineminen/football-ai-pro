@@ -1180,7 +1180,6 @@ def ready_matches(db: Session = Depends(get_db)):
     candidates = (
         db.query(Match)
         .filter(
-            Match.is_adult_competition.is_(True),
             Match.status.in_(["scheduled", "not_started"]),
             Match.kickoff_utc.is_not(None),
             Match.kickoff_utc > now,
