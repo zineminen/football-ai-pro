@@ -3103,10 +3103,14 @@ async def _collect_registered_sources_unlocked(
                             except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
                                 summary_errors.append(f"{row.get('event_id')}:{type(exc).__name__}")
 
-                    await asyncio.gather(*(
-                        fetch_espn_summary(match_key, row) for match_key, row in summary_todo
-                    ))
-                    result["summary_fetch_attempted"] = len(summary_todo)
+                    # Complete one fixture's summary before requesting the next one.
+                    # Bulk gather caused provider throttling and left many rows with
+                    # partially populated player/team detail payloads.
+                    summary_completed = 0
+                    for match_key, row in summary_todo:
+                        await fetch_espn_summary(match_key, row)
+                        summary_completed += 1
+                    result["summary_fetch_attempted"] = summary_completed
                     result["summary_player_rows"] = summary_player_rows
                     result["summary_fetch_errors"] = len(summary_errors)
                     result["summary_fetch_deferred"] = summary_deferred
