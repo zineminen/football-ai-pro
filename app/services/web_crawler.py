@@ -2443,7 +2443,13 @@ async def _collect_registered_sources_unlocked(
                                     elif player.get("subbed_in") or player.get("appearances"):
                                         substitutes.append({**lineup_entry, "side": player_side})
                                 if player_stats:
-                                    row["postmatch_player_stats"] = player_stats
+                                    if row.get("match_status") == "finished":
+                                        row["postmatch_player_stats"] = player_stats
+                                    else:
+                                        # Keep pre-kickoff team sheets separate from
+                                        # post-match appearance statistics so the later
+                                        # finished-match summary is still fetched.
+                                        row["pre_match_roster"] = player_stats
                                     summary_player_rows += len(player_stats)
                                     row["_espn_summary_event_id"] = str(row.get("event_id"))
                                 if any(roster_lineups.values()):
