@@ -786,16 +786,32 @@ def promote_completed_crawler_history(
                 return {"history_promoted": 0, "history_skipped_quality": 0, "history_skipped_identity": 0, "history_partial_enrichment": 0}
             row_query = row_query.where(CrawlerRecord.id.in_(selected_ids))
         else:
-            # Drain untouched rows and retry stale partial evidence only.
+            # Retry stale partial evidence and explicitly revisit crawler fixtures
+            # whose legacy HistoricalMatchRecord is still quarantined. Rotate by
+            # least-recent review so bounded batches make progress across all 441
+            # legacy rows instead of repeatedly selecting the same first page.
             retry_cutoff = now - timedelta(hours=6)
+            legacy_quarantined_keys = select(
+                HistoricalMatchRecord.raw_record["canonical_match_key"].as_string()
+            ).where(
+                HistoricalMatchRecord.league_key == key,
+                HistoricalMatchRecord.validation_status == "quarantined",
+                HistoricalMatchRecord.training_eligible.is_(False),
+                HistoricalMatchRecord.raw_record["canonical_match_key"].as_string().is_not(None),
+            )
             row_query = row_query.where(or_(
                 CrawlerRecord.reviewed_at.is_(None),
                 CrawlerRecord.reviewed_at < retry_cutoff,
                 CrawlerRecord.review_note.like("Evidence remains in quarantine%"),
+                CrawlerRecord.canonical_match_key.in_(legacy_quarantined_keys),
             ))
             if max_records is not None:
                 row_query = row_query.limit(max(1, int(max_records)))
-        row_ids = db.scalars(row_query.order_by(CrawlerRecord.id.asc())).all()
+        row_ids = db.scalars(row_query.order_by(
+            CrawlerRecord.reviewed_at.asc().nulls_first(),
+            CrawlerRecord.canonical_match_key.asc(),
+            CrawlerRecord.id.asc(),
+        )).all()
         if not row_ids:
             return {"history_promoted": 0, "history_skipped_quality": 0, "history_skipped_identity": 0, "history_partial_enrichment": 0}
 
