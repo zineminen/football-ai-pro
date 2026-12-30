@@ -2358,14 +2358,21 @@ async def _collect_registered_sources_unlocked(
                                     "fouls committed": "fouls",
                                 }
                                 summary_teams = boxscore.get("teams") or []
-                                for team_group in summary_teams if isinstance(summary_teams, list) else []:
+                                team_forms_for_stats = boxscore.get("form") or []
+                                for team_index, team_group in enumerate(summary_teams if isinstance(summary_teams, list) else []):
                                     if not isinstance(team_group, dict):
                                         continue
                                     team_obj = team_group.get("team") or {}
-                                    team_id = str(team_obj.get("id") or team_group.get("teamId") or "")
+                                    form_group = team_forms_for_stats[team_index] if isinstance(team_forms_for_stats, list) and team_index < len(team_forms_for_stats) else {}
+                                    form_team = form_group.get("team") if isinstance(form_group, dict) else {}
+                                    form_team = form_team if isinstance(form_team, dict) else {}
+                                    team_id = str(team_obj.get("id") or team_group.get("teamId") or form_team.get("id") or "")
+                                    team_name = team_obj.get("displayName") or form_team.get("displayName") or form_team.get("name")
                                     side = (
                                         "home" if team_id and team_id == str(row.get("home_team_id") or "")
                                         else "away" if team_id and team_id == str(row.get("away_team_id") or "")
+                                        else "home" if team_name and _identity_team(team_name, key) == _identity_team(row.get("home_team"), key)
+                                        else "away" if team_name and _identity_team(team_name, key) == _identity_team(row.get("away_team"), key)
                                         else None
                                     )
                                     if not side:
