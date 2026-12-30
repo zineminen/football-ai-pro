@@ -213,7 +213,27 @@ async def collect_espn_availability(league_key: str) -> dict:
                                 "source_url": side_report.get("source_url"),
                                 "observed_at": now.isoformat(),
                             })
-                    if injury_rows:
+                    availability_report = {
+                        "source_status": (
+                            "third_party_reported"
+                            if all((injuries.get(side) or {}).get("status") == "third_party_reported"
+                                   for side in ("home", "away"))
+                            else "partial_or_unavailable"
+                        ),
+                        "observed_at": now.isoformat(),
+                        "teams": {
+                            side: {
+                                "status": (injuries.get(side) or {}).get("status", "unavailable"),
+                                "record_count": (injuries.get(side) or {}).get("record_count"),
+                                "records": [
+                                    item for item in injury_rows if item.get("side") == side
+                                ],
+                                "source_url": (injuries.get(side) or {}).get("source_url"),
+                            }
+                            for side in ("home", "away")
+                        },
+                    }
+                    if availability_report["source_status"] == "third_party_reported":
                         try:
                             from app.services.web_crawler import CrawlerRecord, canonical_match_key
                             identity_payload = {
@@ -232,6 +252,7 @@ async def collect_espn_availability(league_key: str) -> dict:
                                 merged_payload["injury_suspension_list"] = injury_rows
                                 merged_payload["absent_players"] = injury_rows
                                 merged_payload["availability_observed_at"] = now.isoformat()
+                                merged_payload["availability_report"] = availability_report
                                 observations = list(merged_payload.get("_source_observations") or [])
                                 observations = [
                                     item for item in observations
@@ -249,7 +270,10 @@ async def collect_espn_availability(league_key: str) -> dict:
                                         "kickoff_utc": identity_payload["kickoff_utc"],
                                         "match_date": identity_payload["match_date"],
                                     },
-                                    "data_values": {"injury_suspension_list": injury_rows},
+                                    "data_values": {
+                                        "injury_suspension_list": injury_rows,
+                                        "availability_report": availability_report,
+                                    },
                                     "provider": "espn", "domain": "site.api.espn.com",
                                 })
                                 merged_payload["_source_observations"] = observations
