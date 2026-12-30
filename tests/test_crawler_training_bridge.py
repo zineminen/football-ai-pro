@@ -306,3 +306,30 @@ def test_prediction_blocks_legacy_artifact_without_strict_training_sample(monkey
     assert result["status"] == "blocked"
     assert result["strict_training_eligible_matches"] == 0
     assert result["stored_artifact_sample_count"] == 930
+
+
+def test_compact_derivation_payload_bounds_detailed_stats_to_date_window():
+    from app.services.web_crawler import _compact_derivation_payload
+
+    def row(day):
+        return {
+            "match_date": day,
+            "match_status": "finished",
+            "home_team": "Home FC",
+            "away_team": "Away FC",
+            "result_label": {"home_score": 1, "away_score": 0},
+            "postmatch_team_stats": {"shots": {"home": 10, "away": 4}},
+            "postmatch_player_stats": [{"player_id": "p1", "team": "Home FC", "minutes": 90}],
+        }
+
+    before = _compact_derivation_payload(row("2024-12-31"), "2025-01-01", "2025-12-31")
+    within = _compact_derivation_payload(row("2025-06-01"), "2025-01-01", "2025-12-31")
+    after = _compact_derivation_payload(row("2026-01-01"), "2025-01-01", "2025-12-31")
+    assert before["result_label"]["home_score"] == 1
+    assert before["postmatch_team_stats"] == {}
+    assert before["postmatch_player_stats"] == []
+    assert within["postmatch_team_stats"]["shots"]["home"] == 10
+    assert len(within["postmatch_player_stats"]) == 1
+    assert after["result_label"]["home_score"] == 1
+    assert after["postmatch_team_stats"] == {}
+    assert after["postmatch_player_stats"] == []
