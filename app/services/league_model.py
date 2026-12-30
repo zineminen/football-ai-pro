@@ -13,7 +13,7 @@ import numpy as np
 
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, func
 from sqlalchemy.orm import Session
 
 from app.leagues import LEAGUES, get_league
@@ -170,10 +170,11 @@ def _training_data_quality(record: Any) -> tuple[bool, int]:
 
 
 def count_training_eligible_matches(db: Session, league_key: str) -> int:
-    """Count unique matches meeting every mandatory training evidence family.
+    """Count unique rows previously admitted by the exact six-family promotion gate.
 
-    This bounded preflight prevents the worker from repeatedly launching empty
-    training jobs while the crawler is still collecting the required fields.
+    The indexed eligibility marker prevents repeatedly deserializing every large
+    historical JSON record just to discover that result-only rows are incomplete.
+    Each marked row is still revalidated in Python before it is counted.
     """
     key = str(league_key or "").strip().upper()
     if not get_league(key):
@@ -189,6 +190,7 @@ def count_training_eligible_matches(db: Session, league_key: str) -> int:
         HistoricalMatchRecord.raw_record.label("raw_record"),
     ).where(
         HistoricalMatchRecord.league_key == key,
+        HistoricalMatchRecord.training_eligible.is_(True),
         HistoricalMatchRecord.validation_status == "accepted",
         HistoricalMatchRecord.evidence_status.in_((
             "official_confirmed", "user_screenshot_confirmed",
@@ -202,7 +204,7 @@ def count_training_eligible_matches(db: Session, league_key: str) -> int:
     except Exception:
         storage_dialect = None
     eligible_keys: set[str] = set()
-    stream = db.execute(query.execution_options(stream_results=True, yield_per=128))
+    stream = db.execute(query.execution_options(stream_results=True, yield_per=64))
     for row in stream:
         kickoff = row.kickoff_utc
         if kickoff is not None and kickoff.tzinfo is None and storage_dialect == "sqlite":
@@ -225,6 +227,32 @@ def count_training_eligible_matches(db: Session, league_key: str) -> int:
             eligible_keys.add(record.provider_match_id or f"row:{record.id}")
     return len(eligible_keys)
 
+
+def _strict_evidence_candidate_counts(db: Session, league_key: str) -> tuple[int, int]:
+    """Return verified result count and exact, revalidated strict training count."""
+    key = str(league_key or "").strip().upper()
+    if not get_league(key):
+        return 0, 0
+    result_filters = (
+        HistoricalMatchRecord.league_key == key,
+        HistoricalMatchRecord.validation_status == "accepted",
+        HistoricalMatchRecord.evidence_status.in_((
+            "official_confirmed", "user_screenshot_confirmed",
+            "independently_cross_checked", "cross_checked",
+            "result_history_match", "independent_result_source_and_accepted_history_match",
+        )),
+        HistoricalMatchRecord.match_status.in_(("closed", "ended", "finished")),
+        HistoricalMatchRecord.kickoff_utc.is_not(None),
+        HistoricalMatchRecord.home_score.is_not(None),
+        HistoricalMatchRecord.away_score.is_not(None),
+        HistoricalMatchRecord.home_team_id.is_not(None),
+        HistoricalMatchRecord.away_team_id.is_not(None),
+    )
+    verified_results = db.scalar(
+        select(func.count(HistoricalMatchRecord.id)).where(*result_filters)
+    ) or 0
+    strict_eligible = count_training_eligible_matches(db, key)
+    return int(verified_results), int(strict_eligible)
 
 def _strict_evidence_candidate_counts(db: Session, league_key: str) -> tuple[int, int]:
     """Count result rows and strict-evidence candidates cheaply before model fitting."""
@@ -1109,6 +1137,7 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         HistoricalMatchRecord.raw_record.label("raw_record"),
     ).where(
         HistoricalMatchRecord.league_key == key,
+        HistoricalMatchRecord.training_eligible.is_(True),
         HistoricalMatchRecord.validation_status == "accepted",
         HistoricalMatchRecord.evidence_status.in_(["official_confirmed", "user_screenshot_confirmed", "independently_cross_checked", "cross_checked", "result_history_match", "independent_result_source_and_accepted_history_match"]),
         HistoricalMatchRecord.match_status.in_(["closed", "ended", "finished"]),
@@ -1178,7 +1207,6 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         ):
             deduplicated[event_key] = record
 
-    excluded_incomplete_count = max(0, len(seen_event_keys) - len(enhanced_feature_event_keys))
     records = sorted(
         deduplicated.values(),
         key=lambda item: (
@@ -1187,7 +1215,10 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         ),
     )
     enhanced_feature_eligible_count = len(enhanced_feature_event_keys)
-    result_verified_record_count = len(seen_event_keys)
+    result_verified_record_count = int(verified_result_count)
+    excluded_incomplete_count = max(
+        0, result_verified_record_count - enhanced_feature_eligible_count
+    )
     del deduplicated, seen_event_keys, enhanced_feature_event_keys, result_stream
     last_training_match_at = records[-1].kickoff_utc if records else None
 
