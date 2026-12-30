@@ -889,6 +889,15 @@ def _enqueue_training_job(
         and isinstance(latest.result, dict)
         and latest.result.get("status") == "insufficient_verified_history"
     ):
+        # Suppress duplicate retries only when the failed job already used the
+        # current result-first admission policy. A failure produced by the old
+        # all-evidence gate must get one retry after that policy is corrected,
+        # even if no new source rows arrived in the meantime.
+        current_training_gate = (
+            "verified_result_label AND stable_distinct_team_identity AND timezone_aware_kickoff; "
+            "optional_feature_families_enriched_independently"
+        )
+        latest_gate = latest.result.get("training_data_quality_gate")
         latest_observed_at = db.query(func.max(HistoricalMatchRecord.observed_at)).filter(
             HistoricalMatchRecord.league_key == league_key,
             HistoricalMatchRecord.validation_status == "accepted",
@@ -898,8 +907,10 @@ def _enqueue_training_job(
             finished_at = finished_at.replace(tzinfo=timezone.utc)
         if latest_observed_at is not None and latest_observed_at.tzinfo is None:
             latest_observed_at = latest_observed_at.replace(tzinfo=timezone.utc)
-        if latest_observed_at is None or (
-            finished_at is not None and latest_observed_at <= finished_at
+        if latest_gate == current_training_gate and (
+            latest_observed_at is None or (
+                finished_at is not None and latest_observed_at <= finished_at
+            )
         ):
             return latest
 
