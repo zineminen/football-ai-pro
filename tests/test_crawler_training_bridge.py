@@ -537,7 +537,7 @@ def test_player_form_snapshots_are_not_concatenated_without_player_identity():
     assert len(selected["away"]) == 8
 
 
-def test_partial_canonical_evidence_is_saved_but_stays_quarantined_and_not_trainable(monkeypatch):
+def test_partial_canonical_evidence_stays_quarantined_without_mutating_history(monkeypatch):
     from datetime import datetime, timezone
     from sqlalchemy import create_engine, select
     from sqlalchemy.orm import sessionmaker
@@ -614,8 +614,10 @@ def test_partial_canonical_evidence_is_saved_but_stays_quarantined_and_not_train
         quarantined = db.get(CrawlerRecord, crawler_id)
         assert saved is not None
         assert saved.training_eligible is False
+        # Partial evidence remains in crawler quarantine until the complete
+        # strict evidence gate passes; it must not mutate the history row.
         assert saved.validation_status == "accepted"
-        assert len(saved.raw_record["canonical_data_blocks"]) == 20
+        assert saved.raw_record == {}
         assert quarantined.status == "quarantined"
 
 
