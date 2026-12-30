@@ -145,6 +145,7 @@ def _materialize_training_evidence(raw: Any) -> dict[str, Any]:
             odds_block.get("verified_quotes")
             or odds_block.get("odds_quotes")
             or odds_block.get("pre_match_odds_quotes")
+            or odds_block.get("european_1x2_odds")
         )
         if isinstance(quotes, list):
             normalized = []
