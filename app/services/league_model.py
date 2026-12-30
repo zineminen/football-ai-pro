@@ -13,7 +13,7 @@ import numpy as np
 
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.leagues import LEAGUES, get_league
@@ -223,6 +223,130 @@ def count_training_eligible_matches(db: Session, league_key: str) -> int:
         if _training_data_quality(record)[0]:
             eligible_keys.add(record.provider_match_id or f"row:{record.id}")
     return len(eligible_keys)
+
+
+def _strict_evidence_candidate_counts(db: Session, league_key: str) -> tuple[int, int]:
+    """Count result rows and strict-evidence candidates cheaply before model fitting."""
+    dialect = db.get_bind().dialect.name
+    if dialect == "postgresql":
+        sql = """
+            SELECT
+                COUNT(*) AS verified_results,
+                COUNT(*) FILTER (WHERE
+                    jsonb_typeof(raw_record::jsonb->'postmatch_team_stats') = 'object'
+                    AND jsonb_typeof(raw_record::jsonb->'postmatch_team_stats'->'shots') = 'object'
+                    AND raw_record::jsonb->'postmatch_team_stats'->'shots'->>'home' IS NOT NULL
+                    AND raw_record::jsonb->'postmatch_team_stats'->'shots'->>'away' IS NOT NULL
+                    AND jsonb_typeof(raw_record::jsonb->'postmatch_team_stats'->'shots_on_target') = 'object'
+                    AND raw_record::jsonb->'postmatch_team_stats'->'shots_on_target'->>'home' IS NOT NULL
+                    AND raw_record::jsonb->'postmatch_team_stats'->'shots_on_target'->>'away' IS NOT NULL
+                    AND jsonb_typeof(raw_record::jsonb->'postmatch_team_stats'->'corners') = 'object'
+                    AND raw_record::jsonb->'postmatch_team_stats'->'corners'->>'home' IS NOT NULL
+                    AND raw_record::jsonb->'postmatch_team_stats'->'corners'->>'away' IS NOT NULL
+                    AND jsonb_typeof(raw_record::jsonb->'postmatch_team_stats'->'possession') = 'object'
+                    AND raw_record::jsonb->'postmatch_team_stats'->'possession'->>'home' IS NOT NULL
+                    AND raw_record::jsonb->'postmatch_team_stats'->'possession'->>'away' IS NOT NULL
+                    AND CASE WHEN jsonb_typeof(raw_record::jsonb->'postmatch_player_stats') = 'array'
+                             THEN jsonb_array_length(raw_record::jsonb->'postmatch_player_stats') >= 18
+                             ELSE FALSE END
+                    AND jsonb_typeof(raw_record::jsonb->'pre_match_player_form'->'player_last10_appearances') = 'object'
+                    AND CASE WHEN jsonb_typeof(raw_record::jsonb->'pre_match_player_form'->'player_last10_appearances'->'home') = 'array'
+                             THEN jsonb_array_length(raw_record::jsonb->'pre_match_player_form'->'player_last10_appearances'->'home') >= 8
+                             ELSE FALSE END
+                    AND CASE WHEN jsonb_typeof(raw_record::jsonb->'pre_match_player_form'->'player_last10_appearances'->'away') = 'array'
+                             THEN jsonb_array_length(raw_record::jsonb->'pre_match_player_form'->'player_last10_appearances'->'away') >= 8
+                             ELSE FALSE END
+                    AND raw_record::jsonb->'pre_match_lineup'->>'lineup_confirmed' = 'true'
+                    AND jsonb_typeof(raw_record::jsonb->'pre_match_lineup'->'starting_xi'->'home') = 'array'
+                    AND CASE WHEN jsonb_typeof(raw_record::jsonb->'pre_match_lineup'->'starting_xi'->'home') = 'array'
+                             THEN jsonb_array_length(raw_record::jsonb->'pre_match_lineup'->'starting_xi'->'home') >= 11
+                             ELSE FALSE END
+                    AND CASE WHEN jsonb_typeof(raw_record::jsonb->'pre_match_lineup'->'starting_xi'->'away') = 'array'
+                             THEN jsonb_array_length(raw_record::jsonb->'pre_match_lineup'->'starting_xi'->'away') >= 11
+                             ELSE FALSE END
+                    AND COALESCE(
+                        raw_record::jsonb->'pre_match_lineup'->>'lineup_published_at',
+                        raw_record::jsonb->'pre_match_lineup'->>'lineup_observed_at'
+                    ) IS NOT NULL
+                    AND jsonb_typeof(raw_record::jsonb->'pre_match_availability') = 'object'
+                    AND raw_record::jsonb->'pre_match_availability'->>'source_status' = 'third_party_reported'
+                    AND raw_record::jsonb->'pre_match_availability'->'teams'->'home'->>'status' = 'third_party_reported'
+                    AND raw_record::jsonb->'pre_match_availability'->'teams'->'away'->>'status' = 'third_party_reported'
+                    AND jsonb_typeof(raw_record::jsonb->'pre_match_odds_quotes') = 'array'
+                    AND CASE WHEN jsonb_typeof(raw_record::jsonb->'pre_match_odds_quotes') = 'array'
+                             THEN jsonb_array_length(raw_record::jsonb->'pre_match_odds_quotes') > 0
+                             ELSE FALSE END
+                ) AS strict_candidates
+            FROM historical_match_records
+            WHERE league_key = :league
+              AND validation_status = 'accepted'
+              AND evidence_status IN (
+                  'official_confirmed', 'user_screenshot_confirmed',
+                  'independently_cross_checked', 'cross_checked',
+                  'result_history_match',
+                  'independent_result_source_and_accepted_history_match'
+              )
+              AND match_status IN ('closed', 'ended', 'finished')
+              AND kickoff_utc IS NOT NULL
+              AND home_score IS NOT NULL AND away_score IS NOT NULL
+              AND home_team_id IS NOT NULL AND away_team_id IS NOT NULL
+        """
+    elif dialect == "sqlite":
+        sql = """
+            SELECT
+                COUNT(*) AS verified_results,
+                SUM(CASE WHEN
+                    json_type(raw_record, '$.postmatch_team_stats.shots') = 'object'
+                    AND json_extract(raw_record, '$.postmatch_team_stats.shots.home') IS NOT NULL
+                    AND json_extract(raw_record, '$.postmatch_team_stats.shots.away') IS NOT NULL
+                    AND json_type(raw_record, '$.postmatch_team_stats.shots_on_target') = 'object'
+                    AND json_extract(raw_record, '$.postmatch_team_stats.shots_on_target.home') IS NOT NULL
+                    AND json_extract(raw_record, '$.postmatch_team_stats.shots_on_target.away') IS NOT NULL
+                    AND json_type(raw_record, '$.postmatch_team_stats.corners') = 'object'
+                    AND json_extract(raw_record, '$.postmatch_team_stats.corners.home') IS NOT NULL
+                    AND json_extract(raw_record, '$.postmatch_team_stats.corners.away') IS NOT NULL
+                    AND json_type(raw_record, '$.postmatch_team_stats.possession') = 'object'
+                    AND json_extract(raw_record, '$.postmatch_team_stats.possession.home') IS NOT NULL
+                    AND json_extract(raw_record, '$.postmatch_team_stats.possession.away') IS NOT NULL
+                    AND json_type(raw_record, '$.postmatch_player_stats') = 'array'
+                    AND json_array_length(raw_record, '$.postmatch_player_stats') >= 18
+                    AND json_type(raw_record, '$.pre_match_player_form.player_last10_appearances.home') = 'array'
+                    AND json_array_length(raw_record, '$.pre_match_player_form.player_last10_appearances.home') >= 8
+                    AND json_type(raw_record, '$.pre_match_player_form.player_last10_appearances.away') = 'array'
+                    AND json_array_length(raw_record, '$.pre_match_player_form.player_last10_appearances.away') >= 8
+                    AND json_extract(raw_record, '$.pre_match_lineup.lineup_confirmed') = 1
+                    AND json_type(raw_record, '$.pre_match_lineup.starting_xi.home') = 'array'
+                    AND json_array_length(raw_record, '$.pre_match_lineup.starting_xi.home') >= 11
+                    AND json_type(raw_record, '$.pre_match_lineup.starting_xi.away') = 'array'
+                    AND json_array_length(raw_record, '$.pre_match_lineup.starting_xi.away') >= 11
+                    AND COALESCE(
+                        json_extract(raw_record, '$.pre_match_lineup.lineup_published_at'),
+                        json_extract(raw_record, '$.pre_match_lineup.lineup_observed_at')
+                    ) IS NOT NULL
+                    AND json_extract(raw_record, '$.pre_match_availability.source_status') = 'third_party_reported'
+                    AND json_extract(raw_record, '$.pre_match_availability.teams.home.status') = 'third_party_reported'
+                    AND json_extract(raw_record, '$.pre_match_availability.teams.away.status') = 'third_party_reported'
+                    AND json_type(raw_record, '$.pre_match_odds_quotes') = 'array'
+                    AND json_array_length(raw_record, '$.pre_match_odds_quotes') > 0
+                THEN 1 ELSE 0 END) AS strict_candidates
+            FROM historical_match_records
+            WHERE league_key = :league
+              AND validation_status = 'accepted'
+              AND evidence_status IN (
+                  'official_confirmed', 'user_screenshot_confirmed',
+                  'independently_cross_checked', 'cross_checked',
+                  'result_history_match',
+                  'independent_result_source_and_accepted_history_match'
+              )
+              AND match_status IN ('closed', 'ended', 'finished')
+              AND kickoff_utc IS NOT NULL
+              AND home_score IS NOT NULL AND away_score IS NOT NULL
+              AND home_team_id IS NOT NULL AND away_team_id IS NOT NULL
+        """
+    else:
+        return 0, 0
+    row = db.execute(text(sql), {"league": league_key.upper()}).one()
+    return int(row[0] or 0), int(row[1] or 0)
 
 
 def _coerce_nonnegative_int(value: Any) -> int | None:
@@ -951,6 +1075,23 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
     league = get_league(key)
     if league is None:
         return {"status": "unsupported_league", "league_key": key}
+
+    verified_result_count, strict_candidate_count = _strict_evidence_candidate_counts(db, key)
+    training_gate_name = (
+        "complete_team_technical_stats AND complete_player_match_stats AND pre_match_player_form "
+        "AND verified_pre_match_XI AND pre_match_availability_for_both_teams AND verified_pre_match_odds"
+    )
+    if strict_candidate_count < MIN_TRAINING_MATCHES:
+        return {
+            "status": "insufficient_verified_history",
+            "league_key": key,
+            "verified_match_count": verified_result_count,
+            "strict_training_eligible_matches": strict_candidate_count,
+            "training_quality_eligible_count": strict_candidate_count,
+            "excluded_incomplete_match_count": max(0, verified_result_count - strict_candidate_count),
+            "training_data_quality_gate": training_gate_name,
+            "model_created": False,
+        }
 
     history_query = select(
         HistoricalMatchRecord.id.label("id"),
