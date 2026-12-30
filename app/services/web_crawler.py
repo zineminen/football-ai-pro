@@ -2517,12 +2517,23 @@ async def _collect_registered_sources_unlocked(
                                 away_team_id = str(row.get("away_team_id") or "")
                                 for player in player_stats:
                                     player_team_id = str(player.get("team_id") or "")
+                                    player_team_name = str(player.get("team") or "").strip()
                                     player_side = (
                                         "home" if player_team_id and player_team_id == home_team_id
                                         else "away" if player_team_id and player_team_id == away_team_id
+                                        else "home" if player_team_name and _identity_team(player_team_name, key) == _identity_team(row.get("home_team"), key)
+                                        else "away" if player_team_name and _identity_team(player_team_name, key) == _identity_team(row.get("away_team"), key)
                                         else None
                                     )
                                     player["side"] = player_side
+                                    if player_side == "home":
+                                        player["team"] = row.get("home_team")
+                                        if not player.get("team_id") and home_team_id:
+                                            player["team_id"] = home_team_id
+                                    elif player_side == "away":
+                                        player["team"] = row.get("away_team")
+                                        if not player.get("team_id") and away_team_id:
+                                            player["team_id"] = away_team_id
                                     lineup_entry = {
                                         "player_id": player.get("player_id"),
                                         "player_name": player.get("player_name"),
