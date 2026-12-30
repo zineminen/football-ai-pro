@@ -1335,6 +1335,9 @@ def test_source_observation_merges_canonical_block_payloads_without_dropping_fie
                 "shots": {"home": 15},
                 "corners": {"home": 7, "away": 3},
                 "source_name": "feed-a",
+            },
+            "17_postmatch_player_stats": {
+                "player_rows": [{"player_id": "p1", "minutes": 80, "starter": True}]
             }
         }
     }
@@ -1347,7 +1350,10 @@ def test_source_observation_merges_canonical_block_payloads_without_dropping_fie
                 "source_name": "feed-b",
             },
             "17_postmatch_player_stats": {
-                "player_rows": [{"player_id": "p1", "minutes": 90, "starter": True}]
+                "player_rows": [
+                    {"player_id": "p1", "minutes": 90, "starter": True},
+                    {"player_id": "p2", "minutes": 65, "starter": False},
+                ]
             },
         }
     }
@@ -1359,7 +1365,12 @@ def test_source_observation_merges_canonical_block_payloads_without_dropping_fie
     assert blocks["16_postmatch_team_stats"]["shots"] == {"home": 15, "away": 9}
     assert blocks["16_postmatch_team_stats"]["corners"] == {"home": 7, "away": 3}
     assert blocks["16_postmatch_team_stats"]["fouls"] == {"home": 8, "away": 12}
-    assert blocks["17_postmatch_player_stats"]["player_rows"][0]["player_id"] == "p1"
+    assert [row["player_id"] for row in blocks["17_postmatch_player_stats"]["player_rows"]] == ["p1", "p2"]
+    assert blocks["17_postmatch_player_stats"]["player_rows"][0]["minutes"] == 80
+    assert any(
+        item.get("field") == "_block_payloads.17_postmatch_player_stats.player_rows[p1].minutes"
+        for item in merged["_field_conflicts"]
+    )
     assert any(
         item.get("field") == "_block_payloads.16_postmatch_team_stats.corners.home"
         for item in merged["_field_conflicts"]
