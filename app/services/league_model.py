@@ -941,10 +941,21 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         history_query.execution_options(stream_results=True, yield_per=128)
     )
     for row in result_stream:
+        kickoff_utc = row.kickoff_utc
+        # SQLite drops timezone metadata when reading DateTime(timezone=True).
+        # The application writes these test/development timestamps as UTC;
+        # production PostgreSQL timestamptz values are already offset-aware.
+        if (
+            kickoff_utc is not None
+            and kickoff_utc.tzinfo is None
+            and getattr(getattr(db, "bind", None), "dialect", None) is not None
+            and db.bind.dialect.name == "sqlite"
+        ):
+            kickoff_utc = kickoff_utc.replace(tzinfo=timezone.utc)
         record = _TrainingRecord(
             id=row.id,
             provider_match_id=row.provider_match_id,
-            kickoff_utc=row.kickoff_utc,
+            kickoff_utc=kickoff_utc,
             home_team_id=row.home_team_id,
             away_team_id=row.away_team_id,
             home_score=row.home_score,
