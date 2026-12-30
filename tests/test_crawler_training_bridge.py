@@ -696,3 +696,104 @@ def test_identity_verified_fixture_without_score_is_saved_as_non_trainable_parti
         assert record.raw_record["identity_verified"] is True
         assert record.raw_record["canonical_data_blocks"]["16_postmatch_team_stats"]
         assert "verified_final_score_missing" in record.quarantine_reasons
+
+
+def test_legacy_canonical_data_blocks_are_materialized_for_training_without_inventing_evidence():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from app.services.league_model import _compact_training_raw_record, _training_data_quality
+
+    kickoff = datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc)
+    form = {
+        "_derived_max_input_match_date": "2026-12-18",
+        "_derived_as_of_match_date": "2026-12-20",
+        "player_last10_appearances": {
+            "home": [[{"minutes": 90, "starter": True} for _ in range(5)] for _ in range(8)],
+            "away": [[{"minutes": 90, "starter": True} for _ in range(5)] for _ in range(8)],
+        },
+    }
+    raw = {
+        "canonical_data_blocks": {
+            "16_postmatch_team_stats": {
+                "shots": {"home": 14, "away": 10},
+                "shots_on_target": {"home": 5, "away": 3},
+                "corners": {"home": 6, "away": 4},
+                "possession": {"home": 55, "away": 45},
+            },
+            "08_player_form": form,
+            "10_lineup": {
+                "lineup_confirmed": True,
+                "lineup_published_at": "2026-12-21T12:00:00+00:00",
+                "starting_xi": {
+                    "home": [{"player_id": f"h-{n}"} for n in range(11)],
+                    "away": [{"player_id": f"a-{n}"} for n in range(11)],
+                },
+                "availability_report": {
+                    "source_status": "third_party_reported",
+                    "observed_at": "2026-12-21T12:30:00+00:00",
+                    "teams": {
+                        "home": {"status": "third_party_reported"},
+                        "away": {"status": "third_party_reported"},
+                    },
+                },
+            },
+            "14_odds": {
+                "verified_quotes": [{
+                    "market_type": "european_1x2",
+                    "bookmaker": "Bookmaker A",
+                    "source_quote_timestamp": "2026-12-21T10:00:00+00:00",
+                    "decimal_odds": {"home": 2.1, "draw": 3.2, "away": 3.5},
+                }],
+            },
+        },
+        "postmatch_player_stats": [
+            {
+                "player_id": f"{side}-{n}", "name": f"{side} player {n}",
+                "team": "Home FC" if side == "H" else "Away FC",
+                "side": side, "minutes": 90, "starter": True,
+            }
+            for side in ("H", "A") for n in range(11)
+        ],
+    }
+    compact = _compact_training_raw_record(raw)
+    assert compact["postmatch_team_stats"]["shots"]["home"] == 14
+    assert compact["pre_match_player_form"]["player_last10_appearances"]["home"]
+    assert compact["pre_match_lineup"]["lineup_confirmed"] is True
+    assert compact["pre_match_availability"]["teams"]["away"]["status"] == "third_party_reported"
+    assert compact["pre_match_odds_quotes"][0]["source_quote_timestamp"] == "2026-12-21T10:00:00+00:00"
+
+    record = SimpleNamespace(
+        kickoff_utc=kickoff, home_team_id="home", away_team_id="away",
+        home_score=2, away_score=1, raw_record=compact,
+    )
+    eligible, family_count = _training_data_quality(record)
+    assert eligible is True
+    assert family_count == 6
+
+
+def test_legacy_block_odds_after_kickoff_and_empty_lineup_are_not_promoted():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from app.services.league_model import _compact_training_raw_record, _training_data_quality
+
+    raw = _compact_training_raw_record({
+        "canonical_data_blocks": {
+            "10_lineup": {},
+            "14_odds": {
+                "verified_quotes": [{
+                    "market_type": "european_1x2",
+                    "bookmaker": "Bookmaker A",
+                    "source_quote_timestamp": "2026-12-21T16:00:00+00:00",
+                    "decimal_odds": {"home": 2.1, "draw": 3.2, "away": 3.5},
+                }],
+            },
+        },
+    })
+    record = SimpleNamespace(
+        kickoff_utc=datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc),
+        home_team_id="home", away_team_id="away", home_score=1, away_score=0,
+        raw_record=raw,
+    )
+    eligible, _ = _training_data_quality(record)
+    assert eligible is False
+    assert raw.get("pre_match_lineup") is None
