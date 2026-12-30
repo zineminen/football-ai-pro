@@ -2200,12 +2200,39 @@ async def _collect_registered_sources_unlocked(
                                                 "subbed_out": athlete_row.get("subbedOut", athlete_row.get("subbed_out")),
                                             })
                                             values = athlete_row.get("stats") or []
+                                            # Preserve the provider's raw stat labels, but also expose
+                                            # canonical numeric fields consumed by player-form derivation.
+                                            stat_aliases = {
+                                                "min": "minutes", "minutes": "minutes", "mins": "minutes",
+                                                "g": "goals", "goals": "goals", "a": "assists", "assists": "assists",
+                                                "sh": "shots", "shots": "shots", "sog": "shots_on_target",
+                                                "shots on target": "shots_on_target", "kp": "key_passes",
+                                                "key passes": "key_passes", "tck": "tackles", "tackles": "tackles",
+                                                "int": "interceptions", "interceptions": "interceptions",
+                                                "clr": "clearances", "clearances": "clearances",
+                                                "blk": "blocks", "blocks": "blocks", "sv": "saves", "saves": "saves",
+                                                "yc": "yellow", "yellow cards": "yellow", "rc": "red",
+                                                "red cards": "red", "xg": "xg", "xa": "xa",
+                                                "rating": "rating", "fouls committed": "fouls_committed",
+                                            }
                                             for stat_index, stat_value in enumerate(values):
                                                 stat_name = (
                                                     stat_keys[stat_index] if stat_index < len(stat_keys)
                                                     else f"stat_{stat_index}"
                                                 )
                                                 player["stats"][str(stat_name)] = stat_value
+                                                canonical_stat = stat_aliases.get(str(stat_name).strip().casefold())
+                                                if canonical_stat:
+                                                    try:
+                                                        numeric_value = float(str(stat_value).replace("%", "").strip())
+                                                        player[canonical_stat] = (
+                                                            int(numeric_value) if numeric_value.is_integer()
+                                                            else numeric_value
+                                                        )
+                                                    except (TypeError, ValueError):
+                                                        pass
+                                            player["name"] = player.get("player_name")
+                                            player["team"] = player.get("team") or team_name
                                             stat_category = stat_group.get("name")
                                             if stat_category and stat_category not in player["stat_categories"]:
                                                 player["stat_categories"].append(stat_category)
