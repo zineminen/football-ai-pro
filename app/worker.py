@@ -8,7 +8,7 @@ import logging
 import threading
 from datetime import datetime, timezone, timedelta
 
-from sqlalchemy import select, text, func
+from sqlalchemy import select, text, func, inspect
 from sqlalchemy.orm import Session
 
 from app.database import Base, engine, SessionLocal
@@ -331,6 +331,19 @@ def _heartbeat_loop() -> None:
 
 def main() -> None:
     Base.metadata.create_all(bind=engine)
+    with engine.begin() as connection:
+        tables = set(inspect(connection).get_table_names())
+        if "historical_match_records" in tables:
+            columns = {column["name"] for column in inspect(connection).get_columns("historical_match_records")}
+            if "training_eligible" not in columns:
+                connection.execute(text(
+                    "ALTER TABLE historical_match_records "
+                    "ADD COLUMN training_eligible BOOLEAN NOT NULL DEFAULT FALSE"
+                ))
+            connection.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_history_league_training_eligible "
+                "ON historical_match_records (league_key, training_eligible)"
+            ))
     _recover_interrupted_jobs()
     _enqueue_stale_target_models()
     log.info("in-process training worker started id=%s", WORKER_ID)
