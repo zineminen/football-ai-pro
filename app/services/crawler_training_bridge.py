@@ -1063,7 +1063,11 @@ def promote_completed_crawler_history(
                     continue
                 existing_score = (
                     (int(existing.home_score), int(existing.away_score))
-                    if existing is not None else None
+                    if (
+                        existing is not None
+                        and existing.home_score is not None
+                        and existing.away_score is not None
+                    ) else None
                 )
                 corroborated_existing = bool(
                     existing_score == score
