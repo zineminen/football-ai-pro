@@ -248,3 +248,26 @@ def test_espn_player_rows_get_team_attribution_from_same_match_roster_only():
     assert rows[2].get("team") is None
     # The post-match roster must not be promoted into pre-match XI evidence.
     assert "starting_xi" not in payload
+
+
+def test_partial_json_merge_preserves_existing_evidence_and_adds_new_fields():
+    from app.services.crawler_training_bridge import _merge_nonempty_json
+
+    old = {
+        "pre_match_player_form": {"player_last10_appearances": {"home": [[{"minutes": 90}]]}},
+        "pre_match_lineup": {"lineup_confirmed": True, "starting_xi": {"home": [{"player_id": "h1"}]}},
+        "postmatch_team_stats": {"shots": {"home": 14, "away": 9}},
+        "source_names": ["source_a"],
+    }
+    incoming = {
+        "pre_match_player_form": {},
+        "pre_match_lineup": {},
+        "postmatch_team_stats": {"corners": {"home": 6, "away": 4}},
+        "source_names": ["source_b"],
+    }
+    merged = _merge_nonempty_json(old, incoming)
+    assert merged["pre_match_player_form"] == old["pre_match_player_form"]
+    assert merged["pre_match_lineup"] == old["pre_match_lineup"]
+    assert merged["postmatch_team_stats"]["shots"] == {"home": 14, "away": 9}
+    assert merged["postmatch_team_stats"]["corners"] == {"home": 6, "away": 4}
+    assert merged["source_names"] == ["source_a", "source_b"]
