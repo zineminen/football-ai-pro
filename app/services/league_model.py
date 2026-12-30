@@ -43,7 +43,7 @@ from app.services.model_challenger import (
 
 MIN_TRAINING_MATCHES = 100
 MIN_TEAMS = 8
-MODEL_VERSION = "fapro-nonlinear-mlp-2.1-strict-evidence-gate"
+MODEL_VERSION = "fapro-nonlinear-mlp-2.2-result-first-enrichment"
 FEATURE_COUNT = 4
 
 
