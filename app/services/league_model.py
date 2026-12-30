@@ -88,7 +88,7 @@ def _compact_training_raw_record(raw: Any) -> dict[str, Any]:
         "half_time_home_score", "half_time_away_score",
         "postmatch_team_stats", "postmatch_player_stats",
         "pre_match_team_technical_trends", "pre_match_player_form",
-        "pre_match_odds_quotes", "pre_match_lineup",
+        "pre_match_odds_quotes", "pre_match_lineup", "pre_match_availability",
     )
     compact = {}
     for field in allowed:
