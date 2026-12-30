@@ -1047,7 +1047,17 @@ def promote_completed_crawler_history(
                     or payload.get("lineup_source_status")
                     == "third_party_complete_team_sheets_observed_before_kickoff"
                 )
-                verified_lineup = (
+                official_lineup = payload.get("postmatch_official_lineup") or payload.get("official_match_report_lineup") or {}
+                official_lineup_status = str(
+                    official_lineup.get("source_status") or official_lineup.get("lineup_source_status") or ""
+                ).lower() if isinstance(official_lineup, dict) else ""
+                official_lineup_valid = (
+                    isinstance(official_lineup, dict)
+                    and official_lineup_status in {"official_confirmed", "official_match_report", "official_postmatch_report"}
+                    and bool(official_lineup.get("source_url") or official_lineup.get("official_source_url"))
+                    and _has_complete_starting_xi(official_lineup.get("starting_xi"))
+                )
+                verified_lineup = official_lineup_valid or (
                     payload.get("lineup_confirmed") is True
                     and lineup_time is not None
                     and lineup_time_evidence_valid
@@ -1134,6 +1144,7 @@ def promote_completed_crawler_history(
                     "data_block_manifest_version": "football-ai-pro-20-block-v1",
                     "postmatch_team_stats": stats,
                     "postmatch_player_stats": player_stats,
+                    "postmatch_official_lineup": official_lineup if official_lineup_valid else {},
                     "pre_match_player_form": pre_match_player_form,
                     "pre_match_team_technical_trends": pre_match_team_trends,
                     "event_timeline": payload.get("event_timeline") or payload.get("goal_events"),
