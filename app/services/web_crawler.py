@@ -878,6 +878,30 @@ def _merge_observed_nested(
         return merged
     if isinstance(old, list) and isinstance(new, list):
         merged = list(old)
+        if field_path.rsplit(".", 1)[-1] in {
+            "player_rows", "players", "postmatch_player_stats",
+            "starting_xi", "expected_starting_xi", "substitutes",
+        }:
+            for item in new:
+                if not isinstance(item, dict):
+                    if item not in merged:
+                        merged.append(item)
+                    continue
+                identity = item.get("player_id") or item.get("id") or item.get("player")
+                found = next((
+                    index for index, previous in enumerate(merged)
+                    if isinstance(previous, dict) and identity not in (None, "")
+                    and str(previous.get("player_id") or previous.get("id") or previous.get("player") or "") == str(identity)
+                ), None)
+                if found is None:
+                    if item not in merged:
+                        merged.append(item)
+                else:
+                    merged[found] = _merge_observed_nested(
+                        merged[found], item, f"{field_path}[{identity}]",
+                        source_name, source_url, observed_at, conflicts,
+                    )
+            return merged
         for item in new:
             if item not in merged:
                 merged.append(item)
