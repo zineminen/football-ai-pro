@@ -165,6 +165,50 @@ def _has_player_form(value: dict[str, Any]) -> bool:
     return True
 
 
+def _normalized_player_match_stats(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Attach team attribution from the same-match roster when ESPN omits it.
+
+    ESPN summary player rows can contain player IDs, minutes and starter flags
+    while leaving team/team_id/side blank. The same response's roster is grouped
+    by home/away; use that exact player-ID membership to fill attribution only.
+    Post-match roster membership is never promoted to pre-match XI evidence.
+    """
+    rows = payload.get("postmatch_player_stats")
+    if not isinstance(rows, list):
+        return []
+    side_by_player: dict[str, str] = {}
+    for field in ("starting_xi", "postmatch_official_lineup"):
+        roster = payload.get(field)
+        if not isinstance(roster, dict):
+            continue
+        for side in ("home", "away"):
+            players = roster.get(side)
+            if not isinstance(players, list):
+                continue
+            for player in players:
+                if not isinstance(player, dict):
+                    continue
+                player_id = player.get("player_id") or player.get("id") or player.get("player")
+                if player_id not in (None, ""):
+                    side_by_player.setdefault(str(player_id), side)
+    normalized: list[dict[str, Any]] = []
+    for original in rows:
+        if not isinstance(original, dict):
+            continue
+        player = dict(original)
+        player_id = player.get("player_id") or player.get("id")
+        side = str(player.get("side") or "").strip().lower()
+        if side not in {"home", "away"} and player_id not in (None, ""):
+            side = side_by_player.get(str(player_id), "")
+        if side in {"home", "away"}:
+            player["side"] = side
+            team_name = payload.get("home_team") if side == "home" else payload.get("away_team")
+            if not _present(player.get("team")) and _present(team_name):
+                player["team"] = team_name
+        normalized.append(player)
+    return normalized
+
+
 def _has_complete_player_match_stats(value: Any) -> bool:
     if not isinstance(value, list):
         return False
@@ -404,7 +448,7 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                     continue
 
                 stats = payload.get("postmatch_team_stats")
-                player_stats = payload.get("postmatch_player_stats")
+                player_stats = _normalized_player_match_stats(payload)
                 pre_match_player_form = _validated_pre_match_derived(payload, "derived_player_form", "08_player_form", kickoff)
                 pre_match_team_trends = _validated_pre_match_derived(payload, "derived_team_technical_trends", "07_team_technical_trends", kickoff)
                 postmatch_stats_complete = _stats_family(stats)
