@@ -170,7 +170,9 @@ def _source_refresh_due(
     if has_gaps is None:
         has_gaps = _source_gap_flags(db, league_key, [source]).get(source["name"], False)
     if has_gaps:
-        missing_retry = max(interval, int(source.get("missing_retry_interval_minutes", interval)))
+        # Missing evidence gets its own retry cadence; it must not inherit the
+        # long normal refresh interval, otherwise a newly fixed parser waits a week.
+        missing_retry = max(1, int(source.get("missing_retry_interval_minutes", interval)))
         if elapsed_minutes >= missing_retry:
             return True, "missing_or_incomplete_fields_retry_due"
         return False, "missing_fields_retry_backoff"
@@ -829,6 +831,22 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
     else:
         observation.update(observation_data)
     already_seen = observation is not None
+    # Upgrade a date-only identity row when an independent source later supplies
+    # its actual timezone-aware kickoff timestamp. Never manufacture a time from
+    # a date-only archive or replace an already verified kickoff.
+    incoming_kickoff = incoming.get("kickoff_utc")
+    if incoming_kickoff and incoming.get("identity_only_date") is not True:
+        try:
+            parsed_kickoff = datetime.fromisoformat(str(incoming_kickoff).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            parsed_kickoff = None
+        if (parsed_kickoff is not None and parsed_kickoff.tzinfo is not None
+                and parsed_kickoff.utcoffset() is not None
+                and (not merged.get("kickoff_utc") or merged.get("identity_only_date") is True
+                     or merged.get("source_timezone_status") == "unknown_not_used_for_kickoff")):
+            merged["kickoff_utc"] = parsed_kickoff.astimezone(timezone.utc).isoformat()
+            merged.pop("identity_only_date", None)
+            merged.pop("source_timezone_status", None)
     # Supplementary exports (goals/player box scores) are marked historical_only
     # because their rows are post-match observations. That flag describes the
     # export, not the canonical fixture. A verified match/results feed must be
