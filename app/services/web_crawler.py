@@ -2086,6 +2086,43 @@ async def _collect_registered_sources_unlocked(
                                     summary_errors.append("summary_payload_not_object")
                                     return
                                 boxscore = summary_payload.get("boxscore") or {}
+                                if not result.get("summary_structure_logged"):
+                                    result["summary_structure_logged"] = True
+                                    players_shape = boxscore.get("players") if isinstance(boxscore, dict) else None
+                                    first_player_group = (
+                                        players_shape[0] if isinstance(players_shape, list) and players_shape
+                                        else next(iter(players_shape.values()), None)
+                                        if isinstance(players_shape, dict) and players_shape else None
+                                    )
+                                    first_statistics = (
+                                        first_player_group.get("statistics")
+                                        if isinstance(first_player_group, dict) else None
+                                    )
+                                    first_stat_group = (
+                                        first_statistics[0] if isinstance(first_statistics, list) and first_statistics
+                                        else next(iter(first_statistics.values()), None)
+                                        if isinstance(first_statistics, dict) and first_statistics else None
+                                    )
+                                    first_athletes = (
+                                        first_stat_group.get("athletes")
+                                        if isinstance(first_stat_group, dict) else None
+                                    )
+                                    logger.info(
+                                        "crawler ESPN summary schema league=%s top_keys=%s boxscore_type=%s boxscore_keys=%s players_type=%s players_keys=%s first_group_keys=%s statistics_type=%s first_stat_keys=%s athletes_type=%s plays_type=%s plays_keys=%s",
+                                        key,
+                                        sorted(summary_payload.keys())[:40],
+                                        type(boxscore).__name__,
+                                        sorted(boxscore.keys())[:40] if isinstance(boxscore, dict) else [],
+                                        type(players_shape).__name__,
+                                        sorted(players_shape.keys())[:30] if isinstance(players_shape, dict) else [],
+                                        sorted(first_player_group.keys())[:30] if isinstance(first_player_group, dict) else [],
+                                        type(first_statistics).__name__,
+                                        sorted(first_stat_group.keys())[:30] if isinstance(first_stat_group, dict) else [],
+                                        type(first_athletes).__name__,
+                                        type(summary_payload.get("plays")).__name__,
+                                        sorted(summary_payload.get("plays").keys())[:30]
+                                        if isinstance(summary_payload.get("plays"), dict) else [],
+                                    )
                                 player_groups = boxscore.get("players") or []
                                 players_by_key = {}
                                 for player_group in player_groups if isinstance(player_groups, list) else []:
