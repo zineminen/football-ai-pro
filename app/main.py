@@ -898,8 +898,18 @@ def _enqueue_training_job(
             finished_at = finished_at.replace(tzinfo=timezone.utc)
         if latest_observed_at is not None and latest_observed_at.tzinfo is None:
             latest_observed_at = latest_observed_at.replace(tzinfo=timezone.utc)
-        if latest_observed_at is None or (
-            finished_at is not None and latest_observed_at <= finished_at
+        # Suppress repeated retries only after the current result-first
+        # admission policy itself has already failed. A prior failure produced
+        # by the obsolete all-evidence gate must be retried once after upgrade.
+        current_training_gate = (
+            "verified_result_label AND stable_distinct_team_identity AND timezone_aware_kickoff; "
+            "optional_feature_families_enriched_independently"
+        )
+        latest_gate = latest.result.get("training_data_quality_gate")
+        if latest_gate == current_training_gate and (
+            latest_observed_at is None or (
+                finished_at is not None and latest_observed_at <= finished_at
+            )
         ):
             return latest
 
