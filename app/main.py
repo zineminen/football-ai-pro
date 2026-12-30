@@ -86,6 +86,17 @@ async def _registered_collection_loop():
             logger.error("public crawler not started: FAP_COLLECTION_TOKEN is not configured")
             return
         promoted_for_retrain = {}
+        # Recover abandoned training leases before checking the global memory
+        # gate. A dead worker can otherwise leave a durable job marked running
+        # and suppress every league's collector until the lease expires.
+        try:
+            from app.worker import _recover_interrupted_jobs
+            await asyncio.to_thread(_recover_interrupted_jobs)
+        except Exception as recovery_exc:
+            logger.warning(
+                "training lease recovery before collection failed error=%s",
+                type(recovery_exc).__name__,
+            )
         for league_key in COLLECTION_LEAGUES:
             try:
                 # Render Postgres can briefly refuse a connection during
