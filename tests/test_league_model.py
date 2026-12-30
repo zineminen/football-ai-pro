@@ -56,26 +56,51 @@ def add_history(db, count=120, include_half_time=False, league_key="EPL", eviden
                     "possession": {"home": 54.0, "away": 46.0},
                 },
                 "pre_match_player_form": {
-                    "_derived_as_of_match_date": (start + timedelta(days=i)).date().isoformat(),
+                    "_derived_as_of_match_date": (start + timedelta(days=i - 1)).date().isoformat(),
                     "_derived_max_input_match_date": (start + timedelta(days=i - 1)).date().isoformat(),
                     "player_last10_appearances": {
-                        "home": [[{"goals": i % 2, "assists": 0, "minutes": 90, "starter": True}]],
-                        "away": [[{"goals": 0, "assists": i % 2, "minutes": 85, "starter": True}]],
+                        "home": [
+                            [{"goals": (i + n + j) % 2, "assists": 0, "minutes": 90, "starter": True}
+                             for j in range(5)]
+                            for n in range(8)
+                        ],
+                        "away": [
+                            [{"goals": 0, "assists": (i + n + j) % 2, "minutes": 85, "starter": True}
+                             for j in range(5)]
+                            for n in range(8)
+                        ],
                     },
                 },
                 "pre_match_lineup": {
                     "lineup_confirmed": True,
                     "lineup_published_at": (start + timedelta(days=i) - timedelta(hours=1)).isoformat(),
-                    "starting_xi": {"home": ["home-player"], "away": ["away-player"]},
+                    "starting_xi": {
+                        "home": [{"player_id": f"home-{i}-{n}", "player_name": f"Home Player {n}"} for n in range(11)],
+                        "away": [{"player_id": f"away-{i}-{n}", "player_name": f"Away Player {n}"} for n in range(11)],
+                    },
+                },
+                "pre_match_availability": {
+                    "source_status": "third_party_reported",
+                    "observed_at": (start + timedelta(days=i) - timedelta(hours=2)).isoformat(),
+                    "teams": {
+                        "home": {"status": "third_party_reported", "record_count": 0, "records": []},
+                        "away": {"status": "third_party_reported", "record_count": 0, "records": []},
+                    },
                 },
                 "pre_match_odds_quotes": [{
                     "source_quote_timestamp": (start + timedelta(days=i) - timedelta(hours=2)).isoformat(),
                     "decimal_odds": {"home": 2.1, "draw": 3.2, "away": 3.5},
                 }],
                 "postmatch_player_stats": [
-                    {"player_id": f"player-{i}-{n}", "team": home if n < 5 else away,
-                     "name": f"Player {n}", "minutes": 90 if n < 5 else 85}
-                    for n in range(10)
+                    {
+                        "player_id": f"player-{i}-{side}-{n}",
+                        "team": home if side == "H" else away,
+                        "side": side,
+                        "name": f"Player {side} {n}",
+                        "minutes": 90 if side == "H" else 85,
+                        "starter": True,
+                    }
+                    for side in ("H", "A") for n in range(11)
                 ],
             },
             observed_at=start + timedelta(days=i),
