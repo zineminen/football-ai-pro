@@ -2189,10 +2189,9 @@ async def _collect_registered_sources_unlocked(
     async with httpx.AsyncClient(timeout=25, follow_redirects=False,
                                  headers={"User-Agent": "FootballAIPro-DataCollector/2.0"}) as client:
         for source_index, source in enumerate(sources):
-            # Once every configured identity source has been attempted (including
-            # fresh skips and source errors), promote before slower optional feeds.
-            if promotion_summary is None and source_index >= identity_source_count:
-                promotion_summary = promote_verified_upcoming_fixtures(key)
+            # Fetch and stage every due source before any fixture aggregation or
+            # promotion. A fixture is not considered complete merely because an
+            # identity-priority source has returned.
             # Authorized provider APIs are permitted. Public-site crawler
             # registration remains restricted separately in source_adapters.
             name, fmt = source["name"], source["format"]
@@ -2340,14 +2339,16 @@ async def _collect_registered_sources_unlocked(
                     league_data = response.json()
                     match_items = league_data.get("dates", []) if isinstance(league_data, dict) else []
                     league_teams = league_data.get("teams", {}) if isinstance(league_data, dict) else {}
-                    cutoff_date = date(2021, 7, 1)  # Five target seasons: 2021-22 through 2025-26.
+                    cutoff_date = date(2021, 1, 1)
+                    ceiling_date = date(2026, 12, 31)
                     selected_matches = []
                     for match_item in match_items if isinstance(match_items, list) else []:
                         if not isinstance(match_item, dict) or not (match_item.get("isResult") is True or str(match_item.get("isResult") or "").lower() in {"true", "1"}):
                             continue
                         match_date_value = str(match_item.get("datetime") or match_item.get("date") or "")[:10]
                         try:
-                            if datetime.fromisoformat(match_date_value).date() >= cutoff_date:
+                            match_day = datetime.fromisoformat(match_date_value).date()
+                            if cutoff_date <= match_day <= ceiling_date:
                                 selected_matches.append(match_item)
                         except ValueError:
                             continue
