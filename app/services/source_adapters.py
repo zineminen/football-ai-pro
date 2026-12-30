@@ -209,15 +209,12 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "competition_scope": "adult_men_first_team",
                 "record_kind": "fixture_and_result",
             })
-            # Backfill the five requested completed seasons (2021-22 through 2025-26).
-            # Each season is a distinct source so the collector can resume/retry it
-            # independently while aggregating all providers by canonical fixture key.
-            for season_start in range(2021, 2026):
-                season_end = season_start + 1
-                season_code = f"{season_start}-{str(season_end)[-2:]}"
-                date_range = f"{season_start}0701-{season_end}0630"
-                feeds.append({
-                    "name": f"ESPN historical match details {season_code}",
+            # Calendar-year history window: include every date from 2021-01-01
+            # through 2026-12-31 rather than five July-to-June football seasons.
+            date_range = "20210101-20261231"
+            season_code = "2021-2026-calendar-years"
+            feeds.append({
+                    "name": "ESPN historical match details 2021-2026 calendar years",
                     "provider": "espn",
                     "refresh_interval_minutes": 10080,
                     "missing_retry_interval_minutes": 5,
