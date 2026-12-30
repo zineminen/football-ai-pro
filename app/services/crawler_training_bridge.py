@@ -563,11 +563,26 @@ def promote_completed_crawler_history(
                 # accepted history row. Team-ID/date fallback alone can miss the
                 # same match when one source has provider IDs and another only
                 # has normalized team names.
-                existing = db.scalar(select(HistoricalMatchRecord).where(
-                    HistoricalMatchRecord.league_key == key,
-                    HistoricalMatchRecord.validation_status == "accepted",
-                    HistoricalMatchRecord.raw_record["canonical_match_key"].as_string() == canonical,
-                )) if canonical else None
+                existing = None
+                if match_day and home_key and away_key:
+                    # Older history imports encode canonical fixture identity in
+                    # provider_match_id (league-slug:date:home:away), not raw_record.
+                    # Resolve that established key before slower fuzzy matching.
+                    legacy_key = (
+                        f"{str(league.get('dataset') or key).lower().replace('_', '-')}:"
+                        f"{match_day.isoformat()}:{home_key}:{away_key}"
+                    )
+                    existing = db.scalar(select(HistoricalMatchRecord).where(
+                        HistoricalMatchRecord.league_key == key,
+                        HistoricalMatchRecord.provider_match_id == legacy_key,
+                        HistoricalMatchRecord.validation_status == "accepted",
+                    ))
+                if existing is None and canonical:
+                    existing = db.scalar(select(HistoricalMatchRecord).where(
+                        HistoricalMatchRecord.league_key == key,
+                        HistoricalMatchRecord.validation_status == "accepted",
+                        HistoricalMatchRecord.raw_record["canonical_match_key"].as_string() == canonical,
+                    ))
                 if existing is None and home_id and away_id and home_id != away_id and score and match_day:
                     day_start = datetime.combine(match_day, datetime.min.time(), tzinfo=timezone.utc) - timedelta(days=1)
                     day_end = day_start + timedelta(days=3)
