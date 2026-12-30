@@ -3005,7 +3005,7 @@ async def _collect_registered_sources_unlocked(
             touched_rows = db.execute(
                 select(CrawlerRecord.id, CrawlerRecord.canonical_match_key).where(
                     *derivation_filter
-                ).order_by(CrawlerRecord.id.asc())
+                ).order_by(CrawlerRecord.id.asc()).limit(256)
             ).all()
         for record_id, canonical_key in touched_rows:
             parts = str(canonical_key or "").split(":")
@@ -3019,7 +3019,7 @@ async def _collect_registered_sources_unlocked(
             record_ids.append(int(record_id))
 
     logger.info(
-        "crawler derivation start league=%s records=%s month_batches=%s",
+        "crawler derivation start league=%s records=%s month_batches=%s per_cycle_limit=256",
         key, len(record_ids), len(record_ids_by_month),
     )
     # Derive one calendar month at a time. The prior implementation used the
