@@ -271,3 +271,38 @@ def test_partial_json_merge_preserves_existing_evidence_and_adds_new_fields():
     assert merged["postmatch_team_stats"]["shots"] == {"home": 14, "away": 9}
     assert merged["postmatch_team_stats"]["corners"] == {"home": 6, "away": 4}
     assert merged["source_names"] == ["source_a", "source_b"]
+
+
+def test_legacy_model_artifact_is_not_ready_without_strict_history(monkeypatch):
+    from types import SimpleNamespace
+    from app.services import league_model
+
+    artifact = SimpleNamespace(
+        artifact={}, model_version=league_model.MODEL_VERSION, status="ready",
+        sample_count=930, team_count=20, metrics={}, trained_at=None,
+    )
+    class FakeDB:
+        def scalar(self, _query):
+            return artifact
+
+    monkeypatch.setattr(league_model, "count_training_eligible_matches", lambda _db, _key: 0)
+    status = league_model.get_league_model_status(FakeDB(), "EPL")
+    assert status["model_ready"] is False
+    assert status["status"] == "blocked_strict_training_evidence"
+    assert status["strict_training_eligible_matches"] == 0
+
+
+def test_prediction_blocks_legacy_artifact_without_strict_training_sample(monkeypatch):
+    from types import SimpleNamespace
+    from app.services import league_model
+
+    artifact = SimpleNamespace(sample_count=930)
+    class FakeDB:
+        def scalar(self, _query):
+            return artifact
+
+    monkeypatch.setattr(league_model, "count_training_eligible_matches", lambda _db, _key: 0)
+    result = league_model.predict_from_league_model(FakeDB(), "EPL", "home", "away")
+    assert result["status"] == "blocked"
+    assert result["strict_training_eligible_matches"] == 0
+    assert result["stored_artifact_sample_count"] == 930
