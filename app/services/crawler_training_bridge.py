@@ -571,18 +571,21 @@ def promote_completed_crawler_history(
                 if existing is None and home_id and away_id and home_id != away_id and score and match_day:
                     day_start = datetime.combine(match_day, datetime.min.time(), tzinfo=timezone.utc) - timedelta(days=1)
                     day_end = day_start + timedelta(days=3)
+                    # Legacy imported history often has no crawler canonical key
+                    # and provider team IDs differ across sources. Narrow by league,
+                    # date and exact score, then verify both normalized team names.
                     existing_candidates = db.scalars(select(HistoricalMatchRecord).where(
                         HistoricalMatchRecord.league_key == key,
-                        HistoricalMatchRecord.home_team_id == home_id,
-                        HistoricalMatchRecord.away_team_id == away_id,
                         HistoricalMatchRecord.kickoff_utc >= day_start,
                         HistoricalMatchRecord.kickoff_utc < day_end,
+                        HistoricalMatchRecord.home_score == score[0],
+                        HistoricalMatchRecord.away_score == score[1],
                         HistoricalMatchRecord.validation_status == "accepted",
                     ).order_by(HistoricalMatchRecord.id.asc())).all()
                     matching_candidates = [
                         candidate for candidate in existing_candidates
-                        if candidate.home_score is not None and candidate.away_score is not None
-                        and (int(candidate.home_score), int(candidate.away_score)) == score
+                        if _identity_team(candidate.home_team, key) == home_key
+                        and _identity_team(candidate.away_team, key) == away_key
                     ]
                     existing = matching_candidates[0] if len(matching_candidates) == 1 else None
                 if kickoff is None and existing is not None:
