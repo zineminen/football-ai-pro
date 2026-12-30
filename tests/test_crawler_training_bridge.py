@@ -807,3 +807,22 @@ def test_legacy_block_odds_after_kickoff_and_empty_lineup_are_not_promoted():
     eligible, _ = _training_data_quality(record)
     assert eligible is False
     assert raw.get("pre_match_lineup") is None
+
+
+def test_postmatch_archive_capture_accepts_only_pre_kickoff_bookmaker_quote_time():
+    from datetime import datetime, timezone
+    from app.services.crawler_training_bridge import _verified_archive_quote_timestamp
+
+    kickoff = datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc)
+    captured_after_match = datetime(2026, 12, 21, 18, 0, tzinfo=timezone.utc)
+    assert _verified_archive_quote_timestamp(
+        {"source_quote_timestamp": "2026-12-21T14:30:00+00:00"},
+        captured_after_match, kickoff,
+    ) == "2026-12-21T14:30:00+00:00"
+    assert _verified_archive_quote_timestamp(
+        {}, captured_after_match, kickoff,
+    ) is None
+    assert _verified_archive_quote_timestamp(
+        {"source_quote_timestamp": "2026-12-21T15:05:00+00:00"},
+        captured_after_match, kickoff,
+    ) is None
