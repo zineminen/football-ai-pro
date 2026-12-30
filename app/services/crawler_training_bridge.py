@@ -613,6 +613,136 @@ def _merge_nonempty_json(
     return old
 
 
+
+def _persist_identity_verified_partial(
+    db: Any,
+    league_key: str,
+    dataset_key: str,
+    crawler: Any,
+    payload: dict[str, Any],
+    canonical_key: str,
+    home: str,
+    away: str,
+    home_id: str,
+    away_id: str,
+    kickoff: datetime | None,
+    existing: Any = None,
+    reason: str = "strict_training_evidence_pending",
+) -> bool:
+    """Save identity-verified fixture evidence before result/feature gates.
+
+    This is an audit mirror only: it never admits a row to training and never
+    invents a kickoff or score. A later corroborated pass upgrades the same
+    canonical row in place.
+    """
+    if (
+        not getattr(crawler, "canonical_identity_checked", False)
+        or not canonical_key or not home or not away
+        or not home_id or not away_id or home_id == away_id
+        or payload.get("is_adult_competition") is not True
+    ):
+        return False
+
+    provider_id = "crawler:" + hashlib.sha256(
+        canonical_key.encode("utf-8")
+    ).hexdigest()[:56]
+    if existing is None:
+        existing = db.scalar(select(HistoricalMatchRecord).where(
+            HistoricalMatchRecord.league_key == league_key,
+            HistoricalMatchRecord.provider_match_id == provider_id,
+        ))
+
+    observations = [
+        item for item in (payload.get("_source_observations") or [])
+        if isinstance(item, dict)
+    ]
+    partial_raw = {
+        "canonical_match_key": canonical_key,
+        "crawler_record_id": crawler.id,
+        "identity_verified": True,
+        "partial_evidence": True,
+        "kickoff_precision": payload.get("kickoff_precision"),
+        "kickoff_source": payload.get("kickoff_source"),
+        "source_observations": observations,
+        "source_names": sorted({
+            str(item.get("source")) for item in observations if item.get("source")
+        }),
+        "source_urls": sorted({
+            str(item.get("source_url")) for item in observations if item.get("source_url")
+        }),
+        "canonical_data_blocks": payload.get("_block_payloads") or {},
+        "data_block_manifest_version": "football-ai-pro-20-block-v1",
+        "crawler_payload": payload,
+        "field_conflicts": payload.get("_field_conflicts") or [],
+        "training_admission_policy": (
+            "six mandatory evidence families; partial records are never trainable"
+        ),
+    }
+    old_raw = dict(existing.raw_record or {}) if existing is not None else {}
+    conflicts = list(old_raw.get("_field_conflicts") or [])
+    latest = max(
+        observations,
+        key=lambda item: str(item.get("observed_at") or ""),
+        default={},
+    )
+    merged_raw = _merge_nonempty_json(
+        old_raw, partial_raw, conflicts=conflicts,
+        incoming_source=str(latest.get("source") or crawler.source_name or "public_crawler"),
+        incoming_source_url=latest.get("source_url") or crawler.source_url,
+        observed_at=str(latest.get("observed_at") or crawler.pulled_at or datetime.now(timezone.utc).isoformat()),
+    )
+    if conflicts:
+        merged_raw["_field_conflicts"] = conflicts
+
+    now = datetime.now(timezone.utc)
+    fingerprint = hashlib.sha256(
+        (canonical_key + "|identity-verified-partial").encode("utf-8")
+    ).hexdigest()
+    if existing is None:
+        existing = HistoricalMatchRecord(
+            league_key=league_key,
+            dataset_key=dataset_key,
+            provider_match_id=provider_id,
+            kickoff_utc=kickoff,
+            home_team_id=home_id,
+            home_team=home,
+            away_team_id=away_id,
+            away_team=away,
+            home_score=None,
+            away_score=None,
+            match_status=str(payload.get("match_status") or "unknown").lower(),
+            source="public_crawler_multi_source",
+            evidence_status="partial_enrichment",
+            validation_status="quarantined",
+            training_eligible=False,
+            quarantine_reasons=[reason],
+            record_fingerprint=fingerprint,
+            raw_record=merged_raw,
+            observed_at=now,
+        )
+        db.add(existing)
+    else:
+        existing.raw_record = merged_raw
+        existing.kickoff_utc = existing.kickoff_utc or kickoff
+        existing.home_team_id = existing.home_team_id or home_id
+        existing.home_team = existing.home_team or home
+        existing.away_team_id = existing.away_team_id or away_id
+        existing.away_team = existing.away_team or away
+        existing.match_status = existing.match_status or str(payload.get("match_status") or "unknown").lower()
+        existing.training_eligible = bool(existing.training_eligible)
+        if existing.validation_status != "accepted":
+            existing.validation_status = "quarantined"
+        if not existing.evidence_status or existing.evidence_status == "partial_enrichment":
+            existing.evidence_status = "partial_enrichment"
+        existing.quarantine_reasons = sorted(set(
+            list(existing.quarantine_reasons or []) + [reason]
+        ))
+        existing.record_fingerprint = fingerprint
+        existing.observed_at = now
+    crawler.reviewed_at = now
+    crawler.review_note = "Identity-verified partial evidence saved; result and six-family training gates remain enforced."
+    return True
+
 def promote_completed_crawler_history(
     league_key: str,
     record_ids: set[int] | list[int] | None = None,
@@ -842,10 +972,23 @@ def promote_completed_crawler_history(
                     # Replace only a date-only/placeholder archive time with a
                     # provider-published exact kickoff; never infer a clock time.
                     existing.kickoff_utc = kickoff
-                if not (home_id and away_id and home_id != away_id and kickoff and score):
+                if not (home_id and away_id and home_id != away_id):
                     skipped_identity += 1
                     crawler.reviewed_at = now
-                    crawler.review_note = "Held: required match identity, kickoff or final score is missing."
+                    crawler.review_note = "Held: canonical team identity is missing or conflicting."
+                    continue
+                if not kickoff or not score:
+                    saved_partial = _persist_identity_verified_partial(
+                        db, key, str(league["dataset"]), crawler, payload, canonical,
+                        home, away, home_id, away_id, kickoff, existing,
+                        "verified_kickoff_or_final_score_missing",
+                    )
+                    if saved_partial:
+                        partial_enrichment += 1
+                    else:
+                        skipped_identity += 1
+                        crawler.reviewed_at = now
+                        crawler.review_note = "Held: canonical identity has not been independently verified."
                     continue
                 existing_score = (
                     (int(existing.home_score), int(existing.away_score))
@@ -864,9 +1007,17 @@ def promote_completed_crawler_history(
                 ]
                 source_scores_agree, source_names = _independent_result_sources(observations, score)
                 if not (corroborated_existing or source_scores_agree):
-                    skipped_identity += 1
-                    crawler.reviewed_at = now
-                    crawler.review_note = "Held: final result lacks an independent agreeing source or accepted history match."
+                    saved_partial = _persist_identity_verified_partial(
+                        db, key, str(league["dataset"]), crawler, payload, canonical,
+                        home, away, home_id, away_id, kickoff, existing,
+                        "final_result_not_independently_corroborated",
+                    )
+                    if saved_partial:
+                        partial_enrichment += 1
+                    else:
+                        skipped_identity += 1
+                        crawler.reviewed_at = now
+                        crawler.review_note = "Held: final result lacks independent corroboration and canonical identity is unverified."
                     continue
                 conflicts = payload.get("_field_conflicts") or []
                 if _has_material_identity_conflict(conflicts, observations, key, corroborated_existing):
