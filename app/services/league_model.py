@@ -115,15 +115,35 @@ def _materialize_training_evidence(raw: Any) -> dict[str, Any]:
         "pulled_at", "available_at", "source_name", "quality_status", "update_status",
     })
 
-    # These two snapshots must carry their original source-date guards.
-    if not result.get("pre_match_player_form"):
-        form = blocks.get("08_player_form")
-        if isinstance(form, dict):
-            result["pre_match_player_form"] = form
-    if not result.get("pre_match_team_technical_trends"):
-        trends = blocks.get("07_team_technical_trends")
-        if isinstance(trends, dict):
-            result["pre_match_team_technical_trends"] = trends
+    # Merge the root snapshot and its canonical block counterpart. Older
+    # persisted records may keep the date guards beside the derived snapshot
+    # rather than inside it; copy only those observed guards, never synthesize
+    # dates. The quality gate still rejects missing or post-kickoff dates.
+    for target_name, block_name in (
+        ("pre_match_player_form", "08_player_form"),
+        ("pre_match_team_technical_trends", "07_team_technical_trends"),
+    ):
+        block_value = blocks.get(block_name)
+        if isinstance(block_value, dict):
+            fill_dict(target_name, block_value)
+        snapshot = result.get(target_name)
+        if isinstance(snapshot, dict):
+            snapshot = dict(snapshot)
+            if not snapshot.get("_derived_max_input_match_date") and result.get("derived_max_input_match_date"):
+                snapshot["_derived_max_input_match_date"] = result["derived_max_input_match_date"]
+            if not snapshot.get("_derived_as_of_match_date") and result.get("derived_as_of_match_date"):
+                snapshot["_derived_as_of_match_date"] = result["derived_as_of_match_date"]
+            result[target_name] = snapshot
+
+    # Older bridge versions stored the derived player snapshot under its
+    # canonical feature name. Adapt it only when the normalized field is absent.
+    if not result.get("pre_match_player_form") and isinstance(result.get("derived_player_form"), dict):
+        snapshot = dict(result["derived_player_form"])
+        if result.get("derived_max_input_match_date") and not snapshot.get("_derived_max_input_match_date"):
+            snapshot["_derived_max_input_match_date"] = result["derived_max_input_match_date"]
+        if result.get("derived_as_of_match_date") and not snapshot.get("_derived_as_of_match_date"):
+            snapshot["_derived_as_of_match_date"] = result["derived_as_of_match_date"]
+        result["pre_match_player_form"] = snapshot
 
     # Player rows are accepted only when the stored block already contains
     # identifiable row objects. Metric-only arrays are not reinterpreted.
