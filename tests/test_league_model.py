@@ -973,3 +973,48 @@ def test_training_gate_rejects_availability_side_observed_after_kickoff():
     )
     eligible, _ = _training_data_quality(record)
     assert eligible is False
+
+
+
+def test_legacy_block_player_form_uses_stored_root_date_guards_without_fetching():
+    from app.services.league_model import _materialize_training_evidence, _quality_snapshot
+
+    raw = {
+        "derived_max_input_match_date": "2026-12-20",
+        "derived_as_of_match_date": "2026-12-21",
+        "canonical_data_blocks": {
+            "08_player_form": {
+                "player_last10_appearances": {
+                    "home": [[{"minutes": 90, "starter": True} for _ in range(5)] for _ in range(8)],
+                    "away": [[{"minutes": 85, "starter": True} for _ in range(5)] for _ in range(8)],
+                }
+            }
+        },
+    }
+    materialized = _materialize_training_evidence(raw)
+    kickoff = datetime(2026, 12, 22, 15, 0, tzinfo=timezone.utc)
+    snapshot = _quality_snapshot(materialized, "pre_match_player_form", kickoff)
+    assert snapshot
+    assert snapshot["_derived_max_input_match_date"] == "2026-12-20"
+    assert snapshot["_derived_as_of_match_date"] == "2026-12-21"
+
+
+def test_legacy_block_and_root_player_form_merge_without_overwriting_observed_values():
+    from app.services.league_model import _materialize_training_evidence
+
+    raw = {
+        "pre_match_player_form": {
+            "_derived_max_input_match_date": "2026-12-20",
+            "_derived_as_of_match_date": "2026-12-21",
+            "player_last10_appearances": {"home": [[{"minutes": 90, "starter": True} for _ in range(5)]]},
+        },
+        "canonical_data_blocks": {
+            "08_player_form": {
+                "player_last10_appearances": {"away": [[{"minutes": 85, "starter": True} for _ in range(5)]]}
+            }
+        },
+    }
+    materialized = _materialize_training_evidence(raw)
+    appearances = materialized["pre_match_player_form"]["player_last10_appearances"]
+    assert "home" in appearances and "away" in appearances
+    assert materialized["pre_match_player_form"]["_derived_max_input_match_date"] == "2026-12-20"
