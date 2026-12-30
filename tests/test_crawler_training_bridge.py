@@ -501,3 +501,27 @@ def test_materialize_block_evidence_merges_partial_root_and_catalog_blocks():
     assert len(merged["postmatch_player_stats"]) == 2
     assert merged["postmatch_player_stats"][0]["team"] == "Home FC"
     assert merged["postmatch_player_stats"][1]["player_id"] == "p2"
+
+
+def test_player_form_snapshots_are_not_concatenated_without_player_identity():
+    from app.services.crawler_training_bridge import _merge_evidence_json
+
+    old = {
+        "home": [[{"minutes": 90, "starter": True} for _ in range(5)] for _ in range(5)],
+        "away": [[{"minutes": 90, "starter": True} for _ in range(5)] for _ in range(5)],
+    }
+    new = {
+        "home": [[{"minutes": 80, "starter": True} for _ in range(5)] for _ in range(5)],
+        "away": [[{"minutes": 80, "starter": True} for _ in range(5)] for _ in range(5)],
+    }
+    merged = _merge_evidence_json(old, new, "player_last10_appearances")
+    assert len(merged["home"]) == 5
+    assert len(merged["away"]) == 5
+
+    more_complete = {
+        "home": [[{"minutes": 90, "starter": True} for _ in range(5)] for _ in range(8)],
+        "away": [[{"minutes": 90, "starter": True} for _ in range(5)] for _ in range(8)],
+    }
+    selected = _merge_evidence_json(old, more_complete, "player_last10_appearances")
+    assert len(selected["home"]) == 8
+    assert len(selected["away"]) == 8
