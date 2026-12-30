@@ -63,7 +63,7 @@ def test_default_registry_uses_independent_public_sites_and_only_enabled_leagues
     providers = {item["provider"] for feeds in registry.values() for item in feeds}
     assert "open-matchday" in providers
     assert "openfootball" in providers
-    assert "football-data.co.uk" in providers
+    assert "football-data.co.uk" not in providers
     assert "oddshistory" in providers
     assert "espn" in providers
     for league in ("EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A", "BUNDESLIGA",
@@ -107,19 +107,14 @@ def test_open_matchday_csv_normalizes_fixture_and_preserves_upstream_attribution
     assert rows[0]["result_label"]["away_score"] == 1
 
 
-def test_football_data_default_feed_is_low_frequency_historical_only():
+def test_football_data_source_is_not_registered_for_automatic_collection():
     from app.services.source_adapters import _default_public_registry
 
     registry = _default_public_registry()
-    for league, code in {
-        "EPL": "E0", "EFL_CHAMPIONSHIP": "E1", "LALIGA": "SP1",
-        "SERIE_A": "I1", "BUNDESLIGA": "D1", "LIGUE_1": "F1",
-    }.items():
-        source = next(item for item in registry[league] if item["name"] == "football-data.co.uk")
-        assert source["historical_only"] is True
-        assert source["refresh_interval_minutes"] == 10080
-        assert source["url"].endswith(f"/2627/{code}.csv")
-        assert source["data_categories"] == ["05_result_labels"]
+    assert all(
+        item["provider"] != "football-data.co.uk"
+        for feeds in registry.values() for item in feeds
+    )
 
 
 def test_football_data_csv_parser_handles_cp1252_and_keeps_historical_labels_isolated():
@@ -374,10 +369,10 @@ def test_source_refresh_configuration_has_category_scope_and_long_refresh_for_hi
     epl_sources = {item["name"]: item for item in registry["EPL"]}
     assert "01_match_basics" in epl_sources["ESPN"]["data_categories"]
     assert epl_sources["ESPN"]["refresh_interval_minutes"] == 15
-    assert "football-data.co.uk" in epl_sources
-    assert epl_sources["football-data.co.uk"]["refresh_interval_minutes"] == 10080
-    assert epl_sources["football-data.co.uk"]["historical_only"] is True
-    assert epl_sources["football-data.co.uk"]["url"].endswith("/2627/E0.csv")
+    assert "football-data.co.uk" not in epl_sources
+    assert epl_sources["ESPN historical results"]["summary_enrichment"] is True
+    assert "calendar_year" in epl_sources["ESPN historical results"]["url"]
+    assert "17_postmatch_player_stats" in epl_sources["ESPN historical results"]["data_categories"]
     j1_sources = {item["name"]: item for item in registry["J_LEAGUE"]}
     assert "openfootball-world-japan" in j1_sources
     assert len({item["provider"] for item in registry["J_LEAGUE"]}) >= 3
