@@ -758,18 +758,43 @@ def promote_completed_crawler_history(
     promoted = skipped_quality = skipped_identity = partial_enrichment = 0
     now = datetime.now(timezone.utc)
     with SessionLocal() as db:
+        # Build canonical history indexes once per league. The previous per-fixture
+        # JSON-path lookup scanned the full history table for every quarantine row,
+        # making a large complement pass quadratic in practice.
         prior_history = db.execute(
             select(
                 HistoricalMatchRecord.home_team_id, HistoricalMatchRecord.home_team,
                 HistoricalMatchRecord.away_team_id, HistoricalMatchRecord.away_team,
+                HistoricalMatchRecord.provider_match_id,
+                HistoricalMatchRecord.validation_status,
+                HistoricalMatchRecord.raw_record["canonical_match_key"].as_string().label("canonical_match_key"),
             ).where(HistoricalMatchRecord.league_key == key)
         ).all()
         team_ids = {}
-        for home_team_id, home_team, away_team_id, away_team in prior_history:
+        history_by_provider_id = {}
+        history_by_canonical_key = {}
+        for home_team_id, home_team, away_team_id, away_team, provider_match_id, validation_status, history_canonical_key in prior_history:
             if home_team and home_team_id:
                 team_ids.setdefault(_identity_team(home_team, key), home_team_id)
             if away_team and away_team_id:
                 team_ids.setdefault(_identity_team(away_team, key), away_team_id)
+            if validation_status == "accepted":
+                if provider_match_id:
+                    history_by_provider_id.setdefault(str(provider_match_id), None)
+                if history_canonical_key:
+                    history_by_canonical_key.setdefault(str(history_canonical_key), None)
+        # Resolve IDs to ORM rows in one bounded query, not one JSON scan per fixture.
+        indexed_ids = set(history_by_provider_id) | set(history_by_canonical_key)
+        accepted_history_rows = db.scalars(select(HistoricalMatchRecord).where(
+            HistoricalMatchRecord.league_key == key,
+            HistoricalMatchRecord.validation_status == "accepted",
+            HistoricalMatchRecord.provider_match_id.in_(list(indexed_ids)),
+        )).all() if indexed_ids else []
+        for history_row in accepted_history_rows:
+            history_by_provider_id[str(history_row.provider_match_id)] = history_row
+            raw_key = (history_row.raw_record or {}).get("canonical_match_key")
+            if raw_key:
+                history_by_canonical_key.setdefault(str(raw_key), history_row)
         row_query = select(CrawlerRecord.id).where(
             CrawlerRecord.league_key == key,
             CrawlerRecord.status == "quarantined",
@@ -928,17 +953,9 @@ def promote_completed_crawler_history(
                         f"{str(league.get('dataset') or key).lower().replace('_', '-')}:"
                         f"{match_day.isoformat()}:{home_key}:{away_key}"
                     )
-                    existing = db.scalar(select(HistoricalMatchRecord).where(
-                        HistoricalMatchRecord.league_key == key,
-                        HistoricalMatchRecord.provider_match_id == legacy_key,
-                        HistoricalMatchRecord.validation_status == "accepted",
-                    ))
+                    existing = history_by_provider_id.get(legacy_key)
                 if existing is None and canonical:
-                    existing = db.scalar(select(HistoricalMatchRecord).where(
-                        HistoricalMatchRecord.league_key == key,
-                        HistoricalMatchRecord.validation_status == "accepted",
-                        HistoricalMatchRecord.raw_record["canonical_match_key"].as_string() == canonical,
-                    ))
+                    existing = history_by_canonical_key.get(canonical)
                 if existing is None and home_id and away_id and home_id != away_id and score and match_day:
                     day_start = datetime.combine(match_day, datetime.min.time(), tzinfo=timezone.utc) - timedelta(days=1)
                     day_end = day_start + timedelta(days=3)
