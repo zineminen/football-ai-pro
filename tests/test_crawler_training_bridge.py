@@ -218,3 +218,33 @@ def test_source_aliases_from_one_publisher_do_not_count_as_independent():
     agrees, sources = _independent_result_sources(observations, (3, 2))
     assert agrees is False
     assert sources == ["open-matchday-results"]
+
+
+def test_espn_player_rows_get_team_attribution_from_same_match_roster_only():
+    from app.services.crawler_training_bridge import _normalized_player_match_stats
+
+    payload = {
+        "home_team": "Blackburn Rovers",
+        "away_team": "Oxford United",
+        "postmatch_player_stats": [
+            {"player_id": "h1", "player_name": "Home Player", "team": None,
+             "side": None, "minutes": 90, "starter": True},
+            {"player_id": "a1", "player_name": "Away Player", "team": None,
+             "side": None, "minutes": 90, "starter": True},
+            {"player_id": "unknown", "player_name": "Unknown Player", "team": None,
+             "side": None, "minutes": 12, "starter": False},
+        ],
+        "postmatch_official_lineup": {
+            "home": [{"player_id": "h1"}],
+            "away": [{"player_id": "a1"}],
+        },
+    }
+    rows = _normalized_player_match_stats(payload)
+    assert rows[0]["side"] == "home"
+    assert rows[0]["team"] == "Blackburn Rovers"
+    assert rows[1]["side"] == "away"
+    assert rows[1]["team"] == "Oxford United"
+    assert rows[2].get("side") is None
+    assert rows[2].get("team") is None
+    # The post-match roster must not be promoted into pre-match XI evidence.
+    assert "starting_xi" not in payload
