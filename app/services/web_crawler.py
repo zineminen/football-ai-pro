@@ -3296,6 +3296,15 @@ async def _collect_registered_sources_unlocked(
                     )
                 elif summary_key not in history_training_summary:
                     history_training_summary[summary_key] = summary_value
+        # Also advance older quarantine rows that were not touched by this
+        # collection pass. This is bounded and never relaxes the six-family gate.
+        backlog_summary = promote_completed_crawler_history(key, max_records=250)
+        for summary_key, summary_value in backlog_summary.items():
+            if isinstance(summary_value, int) and not isinstance(summary_value, bool):
+                history_training_summary[summary_key] = (
+                    history_training_summary.get(summary_key, 0) + summary_value
+                )
+        history_training_summary["history_backlog_batch_size"] = 250
         history_training_summary["history_promotion_status"] = "completed"
         logger.info(
             "crawler training promotion complete league=%s promoted=%s skipped_quality=%s skipped_identity=%s partial_enrichment=%s",
