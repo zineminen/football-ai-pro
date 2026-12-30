@@ -1702,7 +1702,8 @@ def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
         "draw_validation": draw_validation,
         "recommendation_eligible": model_ready and overall_quality_pass and draw_validation["status"] == "passed",
         "quality_status": (
-            "validated_better_than_prevalence_baseline"
+            "blocked_strict_training_evidence" if not strict_artifact_current
+            else "validated_better_than_prevalence_baseline"
             if model_current
             and artifact_data.get("expanded_feature_challenger", {}).get("production_enabled") is True
             and (artifact.metrics or {}).get("expanded_feature_challenger", {}).get("production_enabled") is True
