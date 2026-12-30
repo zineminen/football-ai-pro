@@ -1286,6 +1286,18 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         }
     train_rows, validation_rows = rows[:split], rows[split:]
     draw_data_audit = _draw_data_quality_audit(records, valid_records, challenger_rows)
+    draw_data_audit["accepted_verified_records_after_deduplication"] = result_verified_record_count
+    draw_data_audit["score_labeled_records"] = result_verified_record_count
+    draw_data_audit["score_label_coverage"] = 1.0 if result_verified_record_count else 0.0
+    draw_data_audit["usable_model_rows"] = enhanced_feature_eligible_count
+    draw_data_audit["model_feature_row_coverage"] = (
+        enhanced_feature_eligible_count / result_verified_record_count
+        if result_verified_record_count else 0.0
+    )
+    draw_data_audit["coverage_target_met"] = bool(
+        result_verified_record_count
+        and draw_data_audit["model_feature_row_coverage"] >= 0.95
+    )
     draw_data_audit["strict_training_eligible_matches"] = enhanced_feature_eligible_count
     draw_data_audit["strict_training_eligible_coverage"] = (
         enhanced_feature_eligible_count / len(valid_records) if valid_records else 0.0
