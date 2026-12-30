@@ -852,11 +852,16 @@ def promote_completed_crawler_history(
                 availability_teams = availability_report.get("teams") or {}
                 pre_match_availability_complete = (
                     availability_report.get("source_status") == "third_party_reported"
-                    and availability_time is not None
-                    and availability_time < kickoff
+                    and isinstance(availability_teams, dict)
                     and all(
                         isinstance(availability_teams.get(side), dict)
                         and availability_teams[side].get("status") == "third_party_reported"
+                        and (
+                            _aware(availability_teams[side].get("observed_at")) or availability_time
+                        ) is not None
+                        and (
+                            _aware(availability_teams[side].get("observed_at")) or availability_time
+                        ) < kickoff
                         for side in ("home", "away")
                     )
                 )
