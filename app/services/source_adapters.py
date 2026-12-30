@@ -209,63 +209,39 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "competition_scope": "adult_men_first_team",
                 "record_kind": "fixture_and_result",
             })
-            # Backfill the prior calendar year from ESPN's public scoreboard +
-            # per-event summary endpoint. This expands match-level team/player
-            # evidence instead of repeatedly polling the current-year feed.
-            historical_year = datetime.now(timezone.utc).year - 1
-            feeds.append({
-                "name": f"ESPN historical match details {historical_year}",
-                "provider": "espn",
-                "refresh_interval_minutes": 10080,
-                "missing_retry_interval_minutes": 5,
-                "required_fields": ["home_team", "away_team", "kickoff_utc"],
-                # ESPN event.date is a provider-issued ISO-8601 kickoff timestamp.
-                "identity_only_date": False,
-                "allow_finished_identity_only": True,
-                "data_categories": ["01_match_basics", "02_team_identity", "05_result_labels", "16_postmatch_team_stats", "17_postmatch_player_stats", "18_event_timeline"],
-                "provided_fields": {
-                    "01_match_basics": ["match_id", "competition_name", "match_status"],
-                    "02_team_identity": ["home_team_name_en", "away_team_name_en"],
-                    "05_result_labels": ["full_time_score", "half_time_score"],
-                    "16_postmatch_team_stats": ["shots", "shots_on_target", "corners", "possession", "fouls"],
-                    "17_postmatch_player_stats": ["player_id", "player_name", "team", "minutes", "goals", "assists", "shots", "fouls", "starter", "position", "jersey", "appearances", "sub_ins", "subbed_in", "subbed_out"],
-                    "18_event_timeline": ["goal_events", "yellow_cards", "red_cards", "penalties", "substitutions"],
-                },
-                "url": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/scoreboard?dates={historical_year}&limit=500",
-                "summary_enrichment": True,
-                "summary_url_template": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/summary?event={{event_id}}",
-                "format": "json",
-                "timezone": tz,
-                "competition_scope": "adult_men_first_team",
-                "record_kind": "fixture_and_result",
-            })
-            current_year = datetime.now(timezone.utc).year
-            feeds.append({
-                "name": f"ESPN historical match details {current_year}",
-                "provider": "espn",
-                "refresh_interval_minutes": 10080,
-                "missing_retry_interval_minutes": 5,
-                "required_fields": ["home_team", "away_team", "kickoff_utc"],
-                # ESPN event.date is a provider-issued ISO-8601 kickoff timestamp.
-                "identity_only_date": False,
-                "allow_finished_identity_only": True,
-                "data_categories": ["01_match_basics", "02_team_identity", "05_result_labels", "16_postmatch_team_stats", "17_postmatch_player_stats", "18_event_timeline"],
-                "provided_fields": {
-                    "01_match_basics": ["match_id", "competition_name", "match_status"],
-                    "02_team_identity": ["home_team_name_en", "away_team_name_en"],
-                    "05_result_labels": ["full_time_score", "half_time_score"],
-                    "16_postmatch_team_stats": ["shots", "shots_on_target", "corners", "possession", "fouls"],
-                    "17_postmatch_player_stats": ["player_id", "player_name", "team", "minutes", "goals", "assists", "shots", "fouls", "starter", "position", "jersey", "appearances", "sub_ins", "subbed_in", "subbed_out"],
-                    "18_event_timeline": ["goal_events", "yellow_cards", "red_cards", "penalties", "substitutions"],
-                },
-                "url": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/scoreboard?dates={current_year}&limit=500",
-                "summary_enrichment": True,
-                "summary_url_template": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/summary?event={{event_id}}",
-                "format": "json",
-                "timezone": tz,
-                "competition_scope": "adult_men_first_team",
-                "record_kind": "fixture_and_result",
-            })
+            # Backfill the five requested completed seasons (2021-22 through 2025-26).
+            # Each season is a distinct source so the collector can resume/retry it
+            # independently while aggregating all providers by canonical fixture key.
+            for season_start in range(2021, 2026):
+                season_end = season_start + 1
+                season_code = f"{season_start}-{str(season_end)[-2:]}"
+                date_range = f"{season_start}0701-{season_end}0630"
+                feeds.append({
+                    "name": f"ESPN historical match details {season_code}",
+                    "provider": "espn",
+                    "refresh_interval_minutes": 10080,
+                    "missing_retry_interval_minutes": 5,
+                    "required_fields": ["home_team", "away_team", "kickoff_utc"],
+                    "identity_only_date": False,
+                    "allow_finished_identity_only": True,
+                    "season_code": season_code,
+                    "data_categories": ["01_match_basics", "02_team_identity", "05_result_labels", "16_postmatch_team_stats", "17_postmatch_player_stats", "18_event_timeline"],
+                    "provided_fields": {
+                        "01_match_basics": ["match_id", "competition_name", "match_status"],
+                        "02_team_identity": ["home_team_name_en", "away_team_name_en"],
+                        "05_result_labels": ["full_time_score", "half_time_score"],
+                        "16_postmatch_team_stats": ["shots", "shots_on_target", "corners", "possession", "fouls"],
+                        "17_postmatch_player_stats": ["player_id", "player_name", "team", "minutes", "goals", "assists", "shots", "fouls", "starter", "position", "jersey", "appearances", "sub_ins", "subbed_in", "subbed_out"],
+                        "18_event_timeline": ["goal_events", "yellow_cards", "red_cards", "penalties", "substitutions"],
+                    },
+                    "url": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/scoreboard?dates={date_range}&limit=1000",
+                    "summary_enrichment": True,
+                    "summary_url_template": f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slugs[league]}/summary?event={{event_id}}",
+                    "format": "json",
+                    "timezone": tz,
+                    "competition_scope": "adult_men_first_team",
+                    "record_kind": "fixture_and_result",
+                })
         if league == "EPL":
             feeds.append({
                 "name": "MinMaxxxer EPL opening odds 2025-26",
