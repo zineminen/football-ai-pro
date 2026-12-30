@@ -878,9 +878,33 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
         incoming_items = incoming.get(list_field)
         if isinstance(incoming_items, list) and incoming_items:
             current_items = list(merged.get(list_field) or [])
-            for item in incoming_items:
-                if item not in current_items:
-                    current_items.append(item)
+            if list_field == "postmatch_player_stats":
+                # Re-collected ESPN rows may add team/side attribution to older
+                # rows. Merge by stable player ID so the repaired row upgrades
+                # the old row instead of creating duplicate player appearances.
+                positions = {
+                    str(item.get("player_id") or item.get("id")): index
+                    for index, item in enumerate(current_items)
+                    if isinstance(item, dict) and (item.get("player_id") or item.get("id")) not in (None, "")
+                }
+                for item in incoming_items:
+                    if not isinstance(item, dict):
+                        continue
+                    player_id = item.get("player_id") or item.get("id")
+                    index = positions.get(str(player_id)) if player_id not in (None, "") else None
+                    if index is None:
+                        current_items.append(item)
+                        if player_id not in (None, ""):
+                            positions[str(player_id)] = len(current_items) - 1
+                    else:
+                        old_item = current_items[index] if isinstance(current_items[index], dict) else {}
+                        current_items[index] = _merge_source_observation(
+                            old_item, item, source_name, source_url, source_record_id, league_key
+                        )
+            else:
+                for item in incoming_items:
+                    if item not in current_items:
+                        current_items.append(item)
             merged[list_field] = current_items
     for dict_field in ("postmatch_team_stats", "odds_opening"):
         incoming_obj = incoming.get(dict_field)
