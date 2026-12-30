@@ -129,8 +129,8 @@ def _training_data_quality(record: Any) -> tuple[bool, int]:
         isinstance(technical_trends, dict)
         and all(
             isinstance(technical_trends.get(metric), dict)
-            and _present(technical_trends[metric].get("home"))
-            and _present(technical_trends[metric].get("away"))
+            and technical_trends[metric].get("home") not in (None, "")
+            and technical_trends[metric].get("away") not in (None, "")
             for metric in ("shots", "shots_on_target", "corners", "rolling_possession")
         )
     )
@@ -1296,6 +1296,16 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         "dataset_key": league["dataset"],
         "model_version": MODEL_VERSION,
         "sample_count": len(rows),
+        "verified_match_count": len(rows),
+        "result_verified_matches_retained": result_verified_record_count,
+        "training_quality_eligible_count": enhanced_feature_eligible_count,
+        "strict_training_eligible_matches": enhanced_feature_eligible_count,
+        "excluded_incomplete_match_count": excluded_incomplete_count,
+        "training_data_quality_gate": (
+            "verified_result_label AND stable_distinct_team_identity AND timezone_aware_kickoff; "
+            "optional_feature_families_enriched_independently"
+        ),
+        "model_created": True,
         "team_count": len(teams),
         "metrics": metrics,
         "trained_at": existing.trained_at.isoformat() if existing.trained_at else None,
