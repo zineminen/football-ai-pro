@@ -140,7 +140,7 @@ def _source_refresh_due(
             if attempted.tzinfo is None:
                 attempted = attempted.replace(tzinfo=timezone.utc)
             elapsed_since_attempt = (now - attempted.astimezone(timezone.utc)).total_seconds() / 60
-            stale_fetch_minutes = max(15, int(source.get("stale_fetch_retry_interval_minutes", 30)))
+            stale_fetch_minutes = max(5, int(source.get("stale_fetch_retry_interval_minutes", 30)))
             if elapsed_since_attempt < stale_fetch_minutes:
                 return False, "fetch_still_within_execution_lease"
             return True, "stale_fetch_interrupted_retry_due"
