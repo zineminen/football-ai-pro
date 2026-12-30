@@ -1296,3 +1296,31 @@ def test_availability_report_merges_home_and_away_evidence_with_team_timestamps(
     assert report["teams"]["away"]["observed_at"] == "2026-12-20T11:00:00+00:00"
     assert report["teams"]["home"]["injuries"][0]["player_id"] == "h1"
     assert report["teams"]["away"]["injuries"][0]["player_id"] == "a1"
+
+
+def test_source_observation_merges_partial_home_away_team_statistics():
+    from app.services.web_crawler import _merge_source_observation
+
+    original = {
+        "postmatch_team_stats": {
+            "shots": {"home": 15},
+            "corners": {"home": 7, "away": 3},
+        }
+    }
+    incoming = {
+        "postmatch_team_stats": {
+            "shots": {"away": 9},
+            "corners": {"home": 8, "away": 3},
+        }
+    }
+    merged = _merge_source_observation(
+        original, incoming, "stats-source", "https://example.com/stats",
+        "match-2", "EPL",
+    )
+    stats = merged["postmatch_team_stats"]
+    assert stats["shots"] == {"home": 15, "away": 9}
+    assert stats["corners"] == {"home": 7, "away": 3}
+    assert any(
+        conflict.get("field") == "postmatch_team_stats.corners.home"
+        for conflict in merged["_field_conflicts"]
+    )
