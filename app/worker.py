@@ -8,13 +8,14 @@ import logging
 import threading
 from datetime import datetime, timezone, timedelta
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, func
 from sqlalchemy.orm import Session
 
 from app.database import Base, engine, SessionLocal
 from app.models import TrainingJob, WorkerHeartbeat
 from app.models_history import HistoricalMatchRecord  # register all tables
-from app.services.league_model import train_league_model
+from app.models_trained import LeagueModelArtifact
+from app.services.league_model import train_league_model, MIN_TRAINING_MATCHES, MODEL_VERSION
 from app.services.resource_gate import heavy_operation
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
@@ -170,14 +171,98 @@ def _recover_interrupted_jobs() -> None:
 
 
 def _enqueue_stale_target_models() -> None:
-    """Do not train stale artifacts until verified feature-rich history is promoted.
+    """Queue initial/replacement fits once verified result history reaches the minimum."""
+    target_leagues = (
+        "EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A",
+        "BUNDESLIGA", "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN",
+    )
+    evidence_statuses = (
+        "official_confirmed", "user_screenshot_confirmed",
+        "independently_cross_checked",
+    )
+    gate_name = (
+        "verified_result_identity_and_kickoff; optional_technical_player_lineup_odds_enrichment"
+    )
+    queued = []
+    with SessionLocal() as db:
+        for league in target_leagues:
+            filters = (
+                HistoricalMatchRecord.league_key == league,
+                HistoricalMatchRecord.validation_status == "accepted",
+                HistoricalMatchRecord.evidence_status.in_(evidence_statuses),
+                HistoricalMatchRecord.match_status.in_(("closed", "ended", "finished")),
+                HistoricalMatchRecord.kickoff_utc.is_not(None),
+                HistoricalMatchRecord.home_score.is_not(None),
+                HistoricalMatchRecord.away_score.is_not(None),
+                HistoricalMatchRecord.home_team_id.is_not(None),
+                HistoricalMatchRecord.away_team_id.is_not(None),
+            )
+            summary = db.execute(select(
+                func.count(HistoricalMatchRecord.id),
+                func.max(HistoricalMatchRecord.kickoff_utc),
+                func.max(HistoricalMatchRecord.observed_at),
+            ).where(*filters)).one()
+            match_count, latest_kickoff, latest_observed = summary
+            if int(match_count or 0) < MIN_TRAINING_MATCHES:
+                continue
 
-    The crawler now queues a league-local fit after at least
-    MIN_PROMOTED_ROWS_FOR_AUTO_RETRAIN qualifying rows have been promoted.
-    Startup-triggered training used to repeatedly fit empty/incomplete datasets
-    after every deploy and waste the 512 MiB service memory budget.
-    """
-    log.info("stale-model auto-queue disabled; waiting for verified history promotion")
+            home_ids = set(db.scalars(
+                select(HistoricalMatchRecord.home_team_id).where(*filters).distinct()
+            ).all())
+            away_ids = set(db.scalars(
+                select(HistoricalMatchRecord.away_team_id).where(*filters).distinct()
+            ).all())
+            team_count = len(home_ids | away_ids)
+            if team_count < 8:
+                continue
+
+            active = db.scalar(select(TrainingJob.id).where(
+                TrainingJob.league_key == league,
+                TrainingJob.status.in_(("queued", "running")),
+            ).limit(1))
+            if active is not None:
+                continue
+
+            artifact = db.scalar(select(LeagueModelArtifact).where(
+                LeagueModelArtifact.league_key == league,
+            ))
+            if (
+                artifact is not None
+                and artifact.model_version == MODEL_VERSION
+                and artifact.last_training_match_at is not None
+                and latest_kickoff is not None
+                and artifact.last_training_match_at >= latest_kickoff
+            ):
+                continue
+
+            latest_job = db.scalar(select(TrainingJob).where(
+                TrainingJob.league_key == league,
+            ).order_by(TrainingJob.id.desc()).limit(1))
+            if (
+                latest_job is not None
+                and latest_job.status == "failed"
+                and isinstance(latest_job.result, dict)
+                and latest_job.result.get("training_data_quality_gate") == gate_name
+                and latest_job.finished_at is not None
+                and latest_observed is not None
+                and latest_observed <= latest_job.finished_at
+            ):
+                continue
+
+            job = TrainingJob(
+                league_key=league, status="queued", attempts=0, max_attempts=4,
+            )
+            db.add(job)
+            db.flush()
+            queued.append((league, int(match_count), team_count, job.id))
+        db.commit()
+    for league, match_count, team_count, job_id in queued:
+        log.info(
+            "initial verified-history training queued league=%s matches=%s teams=%s job=%s",
+            league, match_count, team_count, job_id,
+        )
+    if not queued:
+        log.info("no stale league model met the verified-history training minimum")
 
 
 def _heartbeat_loop() -> None:
