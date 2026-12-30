@@ -2202,6 +2202,31 @@ async def _collect_registered_sources_unlocked(
                         match_key_for_summary = canonical_match_key(key, row)
                         if match_key_for_summary:
                             match_rows[match_key_for_summary] = row
+                    def summary_players_have_team_attribution(player_rows):
+                        if not isinstance(player_rows, list):
+                            return False
+                        valid = set()
+                        starters = {"home": set(), "away": set()}
+                        for player in player_rows:
+                            if not isinstance(player, dict):
+                                continue
+                            player_id = player.get("player_id") or player.get("id")
+                            side = str(player.get("side") or "").strip().lower()
+                            if side not in {"home", "away"} or not player_id:
+                                continue
+                            if not (player.get("team") and player.get("name") or player.get("player_name")):
+                                continue
+                            if player.get("minutes") is None or not isinstance(player.get("starter"), bool):
+                                continue
+                            valid.add((side, str(player_id)))
+                            if player.get("starter") is True:
+                                starters[side].add(str(player_id))
+                        return (
+                            len(valid) >= 18
+                            and len(starters["home"]) >= 8
+                            and len(starters["away"]) >= 8
+                        )
+
                     already_complete = set()
                     if match_rows:
                         with SessionLocal() as summary_lookup_db:
@@ -2216,16 +2241,13 @@ async def _collect_registered_sources_unlocked(
                                     existing_payload.get("postmatch_player_stats")
                                     if isinstance(existing_payload, dict) else None
                                 )
-                                if isinstance(existing_player_rows, list) and len(existing_player_rows) >= 10:
+                                if summary_players_have_team_attribution(existing_player_rows):
                                     already_complete.add(existing_key)
                             existing_summary_rows.close()
                     summary_todo_all = [
                         (match_key, row) for match_key, row in match_rows.items()
                         if match_key not in already_complete
-                        and not (
-                            isinstance(row.get("postmatch_player_stats"), list)
-                            and len(row.get("postmatch_player_stats")) >= 10
-                        )
+                        and not summary_players_have_team_attribution(row.get("postmatch_player_stats"))
                     ]
                     # A full league season can contain hundreds of ESPN summaries.
                     # Loading every roster and box score in one pass exceeded the
