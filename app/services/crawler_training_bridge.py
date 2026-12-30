@@ -165,6 +165,60 @@ def _has_player_form(value: dict[str, Any]) -> bool:
     return True
 
 
+def _materialize_block_evidence(payload: dict[str, Any]) -> dict[str, Any]:
+    """Expose normalized training fields from the crawler's 20-block evidence store.
+
+    Keep original block payloads intact for audit. Only copy observed values;
+    never synthesize missing player identities, sides, timestamps, or odds.
+    """
+    result = dict(payload or {})
+    blocks = result.get("_block_payloads")
+    if not isinstance(blocks, dict):
+        return result
+
+    team_block = blocks.get("16_postmatch_team_stats")
+    if isinstance(team_block, dict):
+        team_stats = dict(result.get("postmatch_team_stats") or {})
+        for field, value in team_block.items():
+            if field not in {"pulled_at", "available_at", "source_name", "quality_status", "update_status"} and _present(value):
+                old = team_stats.get(field)
+                if isinstance(old, dict) and isinstance(value, dict):
+                    team_stats[field] = {**value, **old}
+                elif not _present(old):
+                    team_stats[field] = value
+        if team_stats:
+            result["postmatch_team_stats"] = team_stats
+
+    player_block = blocks.get("17_postmatch_player_stats")
+    if isinstance(player_block, dict) and not isinstance(result.get("postmatch_player_stats"), list):
+        rows = player_block.get("player_rows") or player_block.get("players")
+        if isinstance(rows, list) and rows:
+            result["postmatch_player_stats"] = rows
+
+    lineup_block = blocks.get("10_lineup")
+    if isinstance(lineup_block, dict):
+        for field in (
+            "lineup_confirmed", "lineup_observed_at", "lineup_source_status",
+            "lineup_observation_status", "lineup_published_at", "formation",
+            "starting_xi", "substitutes", "player_positions", "shirt_numbers",
+            "captain", "absent_players", "injury_suspension_list",
+            "availability_report", "availability_observed_at",
+            "expected_starting_xi", "expected_lineup_status",
+        ):
+            if not _present(result.get(field)) and _present(lineup_block.get(field)):
+                result[field] = lineup_block[field]
+
+    odds_block = blocks.get("14_odds")
+    if isinstance(odds_block, dict):
+        quotes = odds_block.get("verified_quotes") or odds_block.get("odds_quotes") or odds_block.get("pre_match_odds_quotes")
+        if not result.get("_odds_quotes") and isinstance(quotes, list):
+            result["_odds_quotes"] = quotes
+        opening = odds_block.get("opening_odds")
+        if not _present(result.get("odds_opening")) and _present(opening):
+            result["odds_opening"] = opening
+    return result
+
+
 def _normalized_player_match_stats(payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Attach team attribution from the same-match roster when ESPN omits it.
 
@@ -173,10 +227,13 @@ def _normalized_player_match_stats(payload: dict[str, Any]) -> list[dict[str, An
     by home/away; use that exact player-ID membership to fill attribution only.
     Post-match roster membership is never promoted to pre-match XI evidence.
     """
+    payload = _materialize_block_evidence(payload)
     rows = payload.get("postmatch_player_stats")
     if not isinstance(rows, list):
         return []
     side_by_player: dict[str, str] = {}
+    home_id = str(payload.get("home_team_id") or "")
+    away_id = str(payload.get("away_team_id") or "")
     for field in ("starting_xi", "postmatch_official_lineup"):
         roster = payload.get(field)
         if not isinstance(roster, dict):
@@ -198,6 +255,12 @@ def _normalized_player_match_stats(payload: dict[str, Any]) -> list[dict[str, An
         player = dict(original)
         player_id = player.get("player_id") or player.get("id")
         side = str(player.get("side") or "").strip().lower()
+        if side not in {"home", "away"}:
+            player_team_id = str(player.get("team_id") or "")
+            if player_team_id and home_id and player_team_id == home_id:
+                side = "home"
+            elif player_team_id and away_id and player_team_id == away_id:
+                side = "away"
         if side not in {"home", "away"} and player_id not in (None, ""):
             side = side_by_player.get(str(player_id), "")
         if side in {"home", "away"}:
@@ -401,7 +464,7 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                 .order_by(CrawlerRecord.id.asc())
             ).all()
             for crawler in rows:
-                payload = dict(crawler.payload or {})
+                payload = _materialize_block_evidence(dict(crawler.payload or {}))
                 if payload.get("is_adult_competition") is not True:
                     continue
                 if str(payload.get("match_status") or "").lower() not in COMPLETED:
