@@ -183,6 +183,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "name": "ESPN historical results",
                 "provider": "espn",
                 "refresh_interval_minutes": 10080,
+                "missing_retry_interval_minutes": 1440,
                 "identity_only_date": True,
                 "allow_finished_identity_only": True,
                 "data_categories": ["01_match_basics", "02_team_identity", "05_result_labels", "16_postmatch_team_stats", "17_postmatch_player_stats", "18_event_timeline", "19_shot_map"],
