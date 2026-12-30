@@ -416,3 +416,88 @@ def test_verified_odds_requires_complete_pre_match_european_1x2():
     assert _verified_odds_family(asian_only, kickoff) is False
     assert _verified_odds_family(complete_1x2, kickoff) is True
     assert _verified_odds_family(post_kickoff, kickoff) is False
+
+def test_canonical_fixture_aggregation_combines_evidence_from_sibling_quarantine_rows():
+    from types import SimpleNamespace
+    from app.services.crawler_training_bridge import _aggregate_canonical_evidence
+
+    anchor = {
+        "home_team": "Liverpool",
+        "away_team": "Arsenal",
+        "is_adult_competition": True,
+        "match_status": "finished",
+        "postmatch_team_stats": {"shots": {"home": 15, "away": 9}},
+        "_source_observations": [{"source": "results-a", "provider": "publisher-a"}],
+    }
+    sibling = SimpleNamespace(payload={
+        "home_team": "Liverpool FC",
+        "away_team": "Arsenal",
+        "is_adult_competition": True,
+        "postmatch_team_stats": {"corners": {"home": 7, "away": 3}},
+        "postmatch_player_stats": [
+            {"player_id": "h1", "name": "Home Player", "minutes": 90, "side": "home"}
+        ],
+        "_source_observations": [{"source": "stats-b", "provider": "publisher-b"}],
+    })
+    historical_only = SimpleNamespace(payload={
+        "home_team": "Liverpool", "away_team": "Arsenal",
+        "is_adult_competition": False,
+        "postmatch_team_stats": {"possession": {"home": 60, "away": 40}},
+    })
+
+    merged = _aggregate_canonical_evidence(
+        anchor, [sibling, historical_only], "EPL"
+    )
+    assert merged["postmatch_team_stats"]["shots"]["home"] == 15
+    assert merged["postmatch_team_stats"]["corners"]["away"] == 3
+    assert "possession" not in merged["postmatch_team_stats"]
+    assert merged["postmatch_player_stats"][0]["player_id"] == "h1"
+    assert {row["source"] for row in merged["_source_observations"]} == {
+        "results-a", "stats-b"
+    }
+
+
+def test_materialize_block_evidence_merges_partial_root_and_catalog_blocks():
+    from app.services.crawler_training_bridge import _materialize_block_evidence
+
+    payload = {
+        "postmatch_player_stats": [
+            {"player_id": "p1", "name": "Player One", "minutes": 90, "side": "home"}
+        ],
+        "derived_team_technical_trends": {
+            "shots": {"home": 12, "away": 8}
+        },
+        "_block_payloads": {
+            "07_team_technical_trends": {
+                "shots_on_target": {"home": 5, "away": 3},
+                "corners": {"home": 6, "away": 4},
+                "rolling_possession": {"home": 54, "away": 46},
+                "_derived_max_input_match_date": "2026-12-18",
+                "_derived_as_of_match_date": "2026-12-20",
+            },
+            "08_player_form": {
+                "player_last10_appearances": {
+                    "home": [[{"minutes": 90, "starter": True} for _ in range(5)] for _ in range(8)],
+                    "away": [[{"minutes": 85, "starter": True} for _ in range(5)] for _ in range(8)],
+                },
+                "_derived_max_input_match_date": "2026-12-18",
+                "_derived_as_of_match_date": "2026-12-20",
+            },
+            "17_postmatch_player_stats": {
+                "player_rows": [
+                    {"player_id": "p1", "name": "Player One", "minutes": 90,
+                     "side": "home", "team": "Home FC", "starter": True},
+                    {"player_id": "p2", "name": "Player Two", "minutes": 90,
+                     "side": "away", "team": "Away FC", "starter": True},
+                ]
+            },
+        },
+    }
+
+    merged = _materialize_block_evidence(payload)
+    assert merged["derived_team_technical_trends"]["shots"]["home"] == 12
+    assert merged["derived_team_technical_trends"]["shots_on_target"]["away"] == 3
+    assert merged["derived_player_form"]["player_last10_appearances"]["home"]
+    assert len(merged["postmatch_player_stats"]) == 2
+    assert merged["postmatch_player_stats"][0]["team"] == "Home FC"
+    assert merged["postmatch_player_stats"][1]["player_id"] == "p2"
