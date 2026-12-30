@@ -331,7 +331,7 @@ const TEAM_ZH={
 };
 function teamZh(name){const raw=String(name||'');if(TEAM_ZH[raw])return TEAM_ZH[raw];return raw.replace(/ FC$/,'足球俱乐部').replace(/ United$/,'联队');}
 function leagueZh(key){return LEAGUE_ZH[key]||key;}
-const DISPLAY_TIME_ZONE='America/New_York';
+const DISPLAY_TIME_ZONE='Asia/Shanghai';
 function localDateKey(value){
  const d=new Date(value);if(Number.isNaN(d.getTime()))return '';
  const parts=new Intl.DateTimeFormat('en-CA',{timeZone:DISPLAY_TIME_ZONE,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(d);
@@ -1376,7 +1376,7 @@ def leagues():
 
 @app.get("/v1/matches/ready")
 def ready_matches(date: str | None = None, db: Session = Depends(get_db)):
-    """List upcoming target-league fixtures, optionally scoped to an ET calendar day."""
+    """List upcoming target-league fixtures, optionally scoped to a China Standard Time calendar day."""
     now = datetime.now(timezone.utc)
     query = db.query(Match).filter(
         Match.status.in_(["scheduled", "not_started"]),
@@ -1387,7 +1387,7 @@ def ready_matches(date: str | None = None, db: Session = Depends(get_db)):
     )
     if date:
         try:
-            local_start = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=ZoneInfo("America/New_York"))
+            local_start = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=ZoneInfo("Asia/Shanghai"))
         except ValueError:
             raise HTTPException(status_code=400, detail="date must use YYYY-MM-DD format")
         local_end = local_start + timedelta(days=1)
@@ -1395,7 +1395,7 @@ def ready_matches(date: str | None = None, db: Session = Depends(get_db)):
             Match.kickoff_utc >= local_start.astimezone(timezone.utc),
             Match.kickoff_utc < local_end.astimezone(timezone.utc),
         )
-    candidates = query.order_by(Match.kickoff_utc.asc()).limit(1000).all()
+    candidates = query.order_by(Match.kickoff_utc.asc()).limit(300).all()
     listed = []
     required_sections = {"fixture", "recent_form", "team_statistics"}
     for match in candidates:
