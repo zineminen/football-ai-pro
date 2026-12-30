@@ -54,7 +54,7 @@ def test_leagues_has_nine_isolated_adult_competitions():
 def test_only_championship_is_enabled_for_the_new_strict_history_pipeline():
     leagues = client.get("/v1/leagues").json()
     assert leagues["PRIMEIRA_LIGA"]["provider_collection_enabled"] is False
-    assert leagues["PRIMEIRA_LIGA"]["activation_status"] == "blocked_pending_verified_provider_identity_and_history"
+    assert "activation_status" not in leagues["PRIMEIRA_LIGA"]
     assert leagues["EFL_CHAMPIONSHIP"]["provider_collection_enabled"] is True
     assert "activation_status" not in leagues["EFL_CHAMPIONSHIP"]
 
