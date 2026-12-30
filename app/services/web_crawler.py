@@ -3200,6 +3200,14 @@ async def _collect_registered_sources_unlocked(
                 except Exception:
                     pass
             source_results.append(result)
+    # Capture upcoming bilateral injury/availability reports before the heavier
+    # historical derivation backlog. This keeps near-term fixtures fresh even
+    # when a league has hundreds of older records to enrich.
+    try:
+        availability_summary = await collect_espn_availability(key)
+    except Exception as exc:
+        availability_summary = {"status": "failed", "error": type(exc).__name__}
+
     derived_records_updated = 0
     block_quality_counts: dict[str, dict[str, int]] = {}
     derivation_version = "2026-12-month-window-v3-adult-metadata"
@@ -3371,10 +3379,6 @@ async def _collect_registered_sources_unlocked(
             "history_promotion_status": "failed",
             "history_promotion_error": type(exc).__name__,
         }
-    try:
-        availability_summary = await collect_espn_availability(key)
-    except Exception as exc:
-        availability_summary = {"status": "failed", "error": type(exc).__name__}
     try:
         baseline_refresh = build_recent_baseline_snapshots(key)
     except Exception as exc:
