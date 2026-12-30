@@ -45,6 +45,10 @@ def acquire_heavy_operation(owner: str, timeout: float = -1) -> bool:
     except Exception:
         if connection is not None:
             try:
+                connection.invalidate()
+            except Exception:
+                pass
+            try:
                 connection.close()
             except Exception:
                 pass
@@ -65,8 +69,12 @@ def release_heavy_operation(owner: str | None = None) -> None:
             )
             connection.commit()
         except Exception:
-            # Closing the PostgreSQL session also releases its advisory lock.
-            pass
+            # Invalidate the pooled DBAPI connection so PostgreSQL closes the
+            # session and releases any advisory lock that could not be unlocked.
+            try:
+                connection.invalidate()
+            except Exception:
+                pass
         finally:
             try:
                 connection.close()
