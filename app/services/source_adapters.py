@@ -180,7 +180,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "record_kind": "fixture_and_result",
             })
             feeds.append({
-                "name": "ESPN historical results",
+                "name": "ESPN historical match details",
                 "provider": "espn",
                 "refresh_interval_minutes": 10080,
                 "missing_retry_interval_minutes": 1440,
