@@ -250,6 +250,36 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "format": "oddshistory_html", "timezone": tz,
                 "competition_scope": "adult_men_first_team", "pre_match_only": True,
             })
+        oddslike_urls = {
+            "EPL": "https://oddslike.cn/en/l/%E8%8B%B1%E8%B6%85",
+            "EFL_CHAMPIONSHIP": "https://oddslike.cn/en/l/%E8%8B%B1%E5%86%A0",
+            "LALIGA": "https://oddslike.cn/en/l/%E8%A5%BF%E7%94%B2",
+            "SERIE_A": "https://oddslike.cn/en/l/%E6%84%8F%E7%94%B2",
+            "BUNDESLIGA": "https://oddslike.cn/en/l/%E5%BE%B7%E7%94%B2",
+            "LIGUE_1": "https://oddslike.cn/en/l/%E6%B3%95%E7%94%B2",
+            "J_LEAGUE": "https://oddslike.cn/en/l/%E6%97%A5%E8%81%8C",
+            "A_LEAGUE_MEN": "https://oddslike.cn/en/l/%E6%BE%B3%E8%B6%85",
+        }
+        if league in oddslike_urls:
+            feeds.append({
+                "name": "OddsLike historical odds",
+                "provider": "oddslike",
+                "refresh_interval_minutes": 720,
+                "missing_retry_interval_minutes": 720,
+                "url": oddslike_urls[league],
+                "format": "html",
+                "record_kind": "oddslike_history",
+                "league_name": LEAGUES[league]["name"],
+                "identity_only_date": True,
+                "allow_finished_identity_only": True,
+                "historical_only": True,
+                "competition_scope": "adult_men_first_team",
+                "data_categories": ["05_result_labels", "14_odds"],
+                "provided_fields": {
+                    "05_result_labels": ["full_time_score"],
+                    "14_odds": ["publication_time_1x2_odds", "source_quote_date", "quote_time_status"],
+                },
+            })
         sportmonks_leagues = {
             "EPL": ("Premier League", ["Premier League"], "England"),
             "EFL_CHAMPIONSHIP": ("Championship", ["Championship", "EFL Championship"], "England"),
@@ -472,6 +502,94 @@ def _extract_odds_quotes(record: dict[str, Any], source_config: dict[str, Any]) 
             "captured_at": quote.get(source_config.get("odds_timestamp_field", "captured_at")),
             "source_marks_opening": quote.get(source_config.get("odds_opening_field", "is_opening")) is True,
             "raw": quote,
+        })
+    return output
+
+
+def _parse_oddslike_history_records(records: list[dict[str, Any]],
+                                  source_config: dict[str, Any],
+                                  league_key: str | None) -> list[dict[str, Any]]:
+    """Parse OddsLike public competition archive rows; quote time is explicitly unknown."""
+    output = []
+    captured_at = datetime.now(timezone.utc).isoformat()
+    league_name = source_config.get("league_name") or (
+        LEAGUES.get(league_key, {}).get("name") if league_key else None
+    )
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        values = {str(key).strip().casefold(): value for key, value in record.items()}
+        date_value = str(values.get("date") or "").strip()
+        if not re.fullmatch(r"\\d{4}-\\d{2}-\\d{2}", date_value):
+            continue
+        fixture = str(values.get("fixture") or "").strip()
+        teams = re.split(r"\\s+vs\\.?\\s+", fixture, maxsplit=1, flags=re.IGNORECASE)
+        if len(teams) != 2:
+            continue
+        home, away = (team.strip() for team in teams)
+        if not home or not away:
+            continue
+        odds_text = str(values.get("odds h/d/a") or values.get("odds") or "")
+        odds_values = re.findall(r"(?<![A-Za-z])\\d+(?:\\.\\d+)?", odds_text)
+        if len(odds_values) < 3:
+            continue
+        try:
+            odds = {
+                "home": float(odds_values[0]),
+                "draw": float(odds_values[1]),
+                "away": float(odds_values[2]),
+            }
+        except (TypeError, ValueError):
+            continue
+        score_text = str(values.get("score") or "").strip()
+        score_match = re.search(r"(\\d+)\\s*[:–-]\\s*(\\d+)", score_text)
+        home_score = int(score_match.group(1)) if score_match else None
+        away_score = int(score_match.group(2)) if score_match else None
+        match_id = f"oddslike:{league_key or 'unknown'}:{date_value}:{home.casefold()}:{away.casefold()}"
+        output.append({
+            "source_record_id": match_id,
+            "source_match_id": match_id,
+            "match_id": match_id,
+            "competition": league_name,
+            "source_competition_label": values.get("competition"),
+            "competition_category": "adult_men_first_team",
+            "is_adult_competition": True,
+            "home_team": home,
+            "away_team": away,
+            "home_team_name_en": home,
+            "away_team_name_en": away,
+            "match_date": date_value,
+            "match_status": "finished" if score_match else "unknown",
+            "historical_only": True,
+            "identity_only_date": True,
+            "result_label": {
+                "home_score": home_score,
+                "away_score": away_score,
+                "half_home_score": None,
+                "half_away_score": None,
+            },
+            "_odds_quotes": [{
+                "bookmaker": "OddsLike archive (bookmaker unspecified)",
+                "market_type": "european_1x2",
+                "handicap_line": None,
+                "decimal_odds": odds,
+                "captured_at": captured_at,
+                "source_marks_opening": False,
+                "raw": {
+                    "source": "OddsLike",
+                    "source_quote_timestamp": None,
+                    "source_quote_date": date_value,
+                    "quote_time_status": "not_exposed_by_source",
+                    "quote_stage": "publication_time",
+                    "raw_odds_text": odds_text,
+                    "source_url": source_config.get("url"),
+                },
+            }],
+            "source_quote_date": date_value,
+            "quote_time_status": "not_exposed_by_source",
+            "source_url": source_config.get("url"),
+            "source_fields": sorted(str(key) for key in record.keys()),
+            "feature_scope": "historical_result_and_publication_odds_reference_only",
         })
     return output
 
@@ -1259,6 +1377,8 @@ def parse_source_payload(payload: bytes, content_type: str, fmt: str,
     else:
         raise SourceConfigError(f"unsupported format: {fmt}")
     record_kind = source_config.get("record_kind")
+    if record_kind == "oddslike_history":
+        return _parse_oddslike_history_records(records, source_config, league_key)
     if record_kind == "understat_shot_map":
         return _parse_understat_match_records(records, source_config, league_key)
     if record_kind == "sportmonks_fixture_odds":
