@@ -25,7 +25,7 @@ from urllib.parse import quote, urlparse, urljoin
 
 import httpx
 from fastapi import APIRouter, Header, HTTPException, Query
-from sqlalchemy import DateTime, Integer, JSON, String, Text, Boolean, select, UniqueConstraint, func, text, update
+from sqlalchemy import DateTime, Integer, JSON, String, Text, Boolean, select, UniqueConstraint, func, text, update, or_
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.config import settings
@@ -2892,6 +2892,9 @@ async def _collect_registered_sources_unlocked(
                         if existing:
                             existing.payload = _merge_source_observation(
                                 existing.payload or {}, row, name, record_source_url, record_id, key)
+                            # Any new source evidence invalidates the derived snapshot marker.
+                            existing.payload.pop("_derived_refresh_version", None)
+                            existing.payload.pop("_derived_refresh_at", None)
                             existing.payload["_block_payloads"] = build_block_payloads(
                                 existing.payload, existing.source_name, now_utc,
                                 "pending_review", "enriched")
@@ -2984,11 +2987,15 @@ async def _collect_registered_sources_unlocked(
             source_results.append(result)
     derived_records_updated = 0
     block_quality_counts: dict[str, dict[str, int]] = {}
+    derivation_version = "2026-12-month-window-v1"
     derivation_filter = (
         CrawlerRecord.league_key == key,
         CrawlerRecord.canonical_match_key.is_not(None),
         CrawlerRecord.status.in_(FEATURE_DERIVATION_RECORD_STATUSES),
-        CrawlerRecord.id.in_(touched_record_ids),
+        or_(
+            CrawlerRecord.id.in_(touched_record_ids),
+            CrawlerRecord.payload["_derived_refresh_version"].as_string().is_distinct_from(derivation_version),
+        ),
     )
     record_ids = []
     record_ids_by_month: dict[str, list[int]] = {}
@@ -3071,6 +3078,8 @@ async def _collect_registered_sources_unlocked(
                         except ValueError:
                             pass
                     payload.update(derive_pre_match_features(payload, league_payloads))
+                    payload["_derived_refresh_version"] = derivation_version
+                    payload["_derived_refresh_at"] = datetime.now(timezone.utc).isoformat()
                     payload["canonical_match_key"] = record.canonical_match_key
                     pulled = record.pulled_at or datetime.now(timezone.utc)
                     payload["pulled_at"] = pulled.isoformat()
@@ -3103,15 +3112,35 @@ async def _collect_registered_sources_unlocked(
     if promotion_summary is None:
         promotion_summary = promote_verified_upcoming_fixtures(key)
     try:
-        logger.info("crawler training promotion start league=%s", key)
+        logger.info("crawler training promotion start league=%s records=%s", key, len(record_ids))
         from app.services.crawler_training_bridge import promote_completed_crawler_history
-        history_training_summary = promote_completed_crawler_history(key, record_ids=touched_record_ids)
+        history_training_summary = {
+            "history_promoted": 0,
+            "history_skipped_quality": 0,
+            "history_skipped_identity": 0,
+            "history_partial_enrichment": 0,
+        }
+        # Promotion sessions are also bounded; do not keep hundreds of decoded
+        # quarantine JSON records attached to one SQLAlchemy identity map.
+        for promotion_start in range(0, len(record_ids), 64):
+            batch_summary = promote_completed_crawler_history(
+                key, record_ids=record_ids[promotion_start:promotion_start + 64]
+            )
+            for summary_key, summary_value in batch_summary.items():
+                if isinstance(summary_value, int) and not isinstance(summary_value, bool):
+                    history_training_summary[summary_key] = (
+                        history_training_summary.get(summary_key, 0) + summary_value
+                    )
+                elif summary_key not in history_training_summary:
+                    history_training_summary[summary_key] = summary_value
+        history_training_summary["history_promotion_status"] = "completed"
         logger.info(
-            "crawler training promotion complete league=%s promoted=%s skipped_quality=%s skipped_identity=%s",
+            "crawler training promotion complete league=%s promoted=%s skipped_quality=%s skipped_identity=%s partial_enrichment=%s",
             key,
             history_training_summary.get("history_promoted", 0),
             history_training_summary.get("history_skipped_quality", 0),
             history_training_summary.get("history_skipped_identity", 0),
+            history_training_summary.get("history_partial_enrichment", 0),
         )
     except Exception as exc:
         logger.exception("crawler-to-training promotion failed for league=%s", key)
