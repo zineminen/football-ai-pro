@@ -3156,7 +3156,7 @@ async def _collect_registered_sources_unlocked(
             source_results.append(result)
     derived_records_updated = 0
     block_quality_counts: dict[str, dict[str, int]] = {}
-    derivation_version = "2026-12-month-window-v1"
+    derivation_version = "2026-12-month-window-v2-adult-only"
     derivation_filter = (
         CrawlerRecord.league_key == key,
         CrawlerRecord.canonical_match_key.is_not(None),
