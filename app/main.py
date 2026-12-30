@@ -143,7 +143,7 @@ async def _registered_collection_loop():
                 )
                 # Defer all fits until every league has completed its collection
                 # pass; this prevents the trainer from overlapping the next league.
-                if promoted_count >= MIN_PROMOTED_ROWS_FOR_AUTO_RETRAIN:
+                if promoted_count > 0:
                     promoted_for_retrain[league_key] = promoted_count
             except Exception:
                 logger.exception("public crawler failed for league=%s", league_key)
@@ -860,6 +860,23 @@ def _training_worker_state(db: Session) -> tuple[bool, datetime | None]:
     return online, last_seen
 
 
+def _required_training_sample_count(db: Session, league_key: str) -> int:
+    """Initial fit requires 100 strict matches; later fits require 100 new ones."""
+    artifact = db.query(LeagueModelArtifact).filter(
+        LeagueModelArtifact.league_key == league_key,
+    ).first()
+    if (
+        artifact is not None
+        and artifact.model_version == MODEL_VERSION
+        and artifact.status == "ready"
+    ):
+        return max(
+            MIN_TRAINING_MATCHES,
+            int(artifact.sample_count or 0) + MIN_PROMOTED_ROWS_FOR_AUTO_RETRAIN,
+        )
+    return MIN_TRAINING_MATCHES
+
+
 def _enqueue_training_job(
     db: Session, league_key: str, *, queue_after_active: bool = False,
 ) -> TrainingJob:
@@ -871,34 +888,26 @@ def _enqueue_training_job(
     if queued is not None:
         return queued
     running = next((job for job in active_jobs if job.status == "running"), None)
-    if running is not None and not queue_after_active:
+    # The active fit will snapshot its own eligible rows. The worker performs a
+    # post-fit delta check and queues one follow-up only if a full new batch
+    # arrived after that snapshot.
+    if running is not None:
         return running
 
     eligible_count = count_training_eligible_matches(db, league_key)
+    required_count = _required_training_sample_count(db, league_key)
     latest = db.query(TrainingJob).filter(
         TrainingJob.league_key == league_key,
     ).order_by(TrainingJob.id.desc()).first()
 
-    if running is not None and queue_after_active:
-        # Queue a follow-up only when the new history brings the strict,
-        # fully evidenced sample above the minimum. Partial enrichment alone
-        # must not create another doomed training run.
-        if eligible_count < MIN_TRAINING_MATCHES:
-            return running
-        pending = db.query(TrainingJob).filter(
-            TrainingJob.league_key == league_key,
-            TrainingJob.status == "queued",
-        ).order_by(TrainingJob.id.desc()).first()
-        if pending is not None:
-            return pending
-        job = TrainingJob(league_key=league_key, status="queued", attempts=0, max_attempts=4)
-        db.add(job)
-        db.commit()
-        db.refresh(job)
-        return job
-
     if latest is not None and latest.status == "waiting_for_eligible_history":
-        if eligible_count < MIN_TRAINING_MATCHES:
+        latest.result = {
+            "status": "waiting_for_eligible_history",
+            "eligible_match_count": eligible_count,
+            "minimum_match_count": required_count,
+        }
+        if eligible_count < required_count:
+            db.commit()
             return latest
         latest.status = "queued"
         latest.attempts = 0
@@ -911,13 +920,7 @@ def _enqueue_training_job(
         db.refresh(latest)
         return latest
 
-    if eligible_count < MIN_TRAINING_MATCHES:
-        # Persist one waiting state instead of repeatedly launching workers
-        # against a large accepted-results table with too few fully enriched
-        # matches. It becomes a real queued job when the eligible count reaches
-        # MIN_TRAINING_MATCHES.
-        if latest is not None:
-            return latest
+    if eligible_count < required_count:
         waiting = TrainingJob(
             league_key=league_key,
             status="waiting_for_eligible_history",
@@ -926,7 +929,7 @@ def _enqueue_training_job(
             result={
                 "status": "waiting_for_eligible_history",
                 "eligible_match_count": eligible_count,
-                "minimum_match_count": MIN_TRAINING_MATCHES,
+                "minimum_match_count": required_count,
             },
         )
         db.add(waiting)
@@ -934,9 +937,7 @@ def _enqueue_training_job(
         db.refresh(waiting)
         return waiting
 
-    # A failed zero-eligible-history run must not be retried against unchanged
-    # evidence. New fully enriched history changes observed_at and permits a
-    # new run once the minimum eligible sample is available.
+    # Do not retry a failed insufficient-history job against unchanged evidence.
     if (
         latest is not None
         and latest.status == "failed"
