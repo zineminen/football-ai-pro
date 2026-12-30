@@ -772,32 +772,9 @@ def promote_completed_crawler_history(
     promoted = skipped_quality = skipped_identity = partial_enrichment = 0
     now = datetime.now(timezone.utc)
     with SessionLocal() as db:
-        # Build canonical history indexes once per league. The previous per-fixture
-        # JSON-path lookup scanned the full history table for every quarantine row,
-        # making a large complement pass quadratic in practice.
-        prior_history = db.execute(
-            select(
-                HistoricalMatchRecord.id,
-                HistoricalMatchRecord.home_team_id, HistoricalMatchRecord.home_team,
-                HistoricalMatchRecord.away_team_id, HistoricalMatchRecord.away_team,
-                HistoricalMatchRecord.provider_match_id,
-                HistoricalMatchRecord.validation_status,
-                HistoricalMatchRecord.raw_record["canonical_match_key"].as_string().label("canonical_match_key"),
-            ).where(HistoricalMatchRecord.league_key == key)
-        ).all()
-        team_ids = {}
-        history_by_provider_id = {}
-        history_by_canonical_key = {}
-        for history_id, home_team_id, home_team, away_team_id, away_team, provider_match_id, validation_status, history_canonical_key in prior_history:
-            if home_team and home_team_id:
-                team_ids.setdefault(_identity_team(home_team, key), home_team_id)
-            if away_team and away_team_id:
-                team_ids.setdefault(_identity_team(away_team, key), away_team_id)
-            if validation_status == "accepted":
-                if provider_match_id:
-                    history_by_provider_id.setdefault(str(provider_match_id), int(history_id))
-                if history_canonical_key:
-                    history_by_canonical_key.setdefault(str(history_canonical_key), int(history_id))
+        # Select the bounded quarantine workset first, then fetch only history
+        # rows that can match those canonical fixtures. Never materialize every
+        # historical row for a league during a complement pass.
         row_query = select(CrawlerRecord.id).where(
             CrawlerRecord.league_key == key,
             CrawlerRecord.status == "quarantined",
@@ -809,13 +786,7 @@ def promote_completed_crawler_history(
                 return {"history_promoted": 0, "history_skipped_quality": 0, "history_skipped_identity": 0, "history_partial_enrichment": 0}
             row_query = row_query.where(CrawlerRecord.id.in_(selected_ids))
         else:
-            # Drain the untouched quarantine backlog in bounded batches. Rows
-            # already reviewed are revisited only when a new collection pass
-            # explicitly touches their IDs, avoiding endless full-table scans.
-            # Revisit never-promoted legacy rows and stale partial mirrors on
-            # a bounded cadence. Newly persisted partial evidence is not rescanned
-            # every five-minute collection pass, but it is retried after six hours
-            # or immediately when it still carries the old no-history-write note.
+            # Drain untouched rows and retry stale partial evidence only.
             retry_cutoff = now - timedelta(hours=6)
             row_query = row_query.where(or_(
                 CrawlerRecord.reviewed_at.is_(None),
@@ -825,6 +796,55 @@ def promote_completed_crawler_history(
             if max_records is not None:
                 row_query = row_query.limit(max(1, int(max_records)))
         row_ids = db.scalars(row_query.order_by(CrawlerRecord.id.asc())).all()
+        if not row_ids:
+            return {"history_promoted": 0, "history_skipped_quality": 0, "history_skipped_identity": 0, "history_partial_enrichment": 0}
+
+        candidate_identity_rows = db.execute(
+            select(CrawlerRecord.canonical_match_key, CrawlerRecord.payload)
+            .where(CrawlerRecord.id.in_(row_ids))
+        ).all()
+        candidate_match_keys = sorted({
+            str(match_key) for match_key, _payload in candidate_identity_rows if match_key
+        })
+        legacy_provider_keys = set()
+        for match_key, _payload in candidate_identity_rows:
+            parts = str(match_key or "").split(":")
+            if len(parts) >= 4:
+                legacy_provider_keys.add(
+                    f"{str(league.get('dataset') or key).lower().replace('_', '-')}:"
+                    f"{parts[1]}:{parts[2]}:{parts[3]}"
+                )
+
+        history_query = select(
+            HistoricalMatchRecord.id,
+            HistoricalMatchRecord.home_team_id, HistoricalMatchRecord.home_team,
+            HistoricalMatchRecord.away_team_id, HistoricalMatchRecord.away_team,
+            HistoricalMatchRecord.provider_match_id,
+            HistoricalMatchRecord.validation_status,
+            HistoricalMatchRecord.raw_record["canonical_match_key"].as_string().label("canonical_match_key"),
+        ).where(
+            HistoricalMatchRecord.league_key == key,
+            HistoricalMatchRecord.validation_status == "accepted",
+            or_(
+                HistoricalMatchRecord.provider_match_id.in_(sorted(legacy_provider_keys))
+                if legacy_provider_keys else False,
+                HistoricalMatchRecord.raw_record["canonical_match_key"].as_string().in_(candidate_match_keys)
+                if candidate_match_keys else False,
+            ),
+        )
+        prior_history = db.execute(history_query).all()
+        team_ids = {}
+        history_by_provider_id = {}
+        history_by_canonical_key = {}
+        for history_id, home_team_id, home_team, away_team_id, away_team, provider_match_id, validation_status, history_canonical_key in prior_history:
+            if home_team and home_team_id:
+                team_ids.setdefault(_identity_team(home_team, key), home_team_id)
+            if away_team and away_team_id:
+                team_ids.setdefault(_identity_team(away_team, key), away_team_id)
+            if provider_match_id:
+                history_by_provider_id.setdefault(str(provider_match_id), int(history_id))
+            if history_canonical_key:
+                history_by_canonical_key.setdefault(str(history_canonical_key), int(history_id))
         # Full JSON evidence can be large; process a bounded set of crawler rows
         # and commit each chunk instead of retaining every ORM payload at once.
         for batch_start in range(0, len(row_ids), 25):
