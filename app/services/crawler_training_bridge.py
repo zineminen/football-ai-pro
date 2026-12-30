@@ -401,10 +401,21 @@ def promote_completed_crawler_history(league_key: str) -> dict[str, int]:
                 pre_match_team_trends = _validated_pre_match_derived(payload, "derived_team_technical_trends", "07_team_technical_trends", kickoff)
                 postmatch_stats_complete = _stats_family(stats)
                 prematch_trends_complete = _pre_match_technical_family(pre_match_team_trends)
-                lineup_time = _aware(payload.get("lineup_published_at"))
+                lineup_timestamp_kind = "provider_publication"
+                lineup_raw_time = payload.get("lineup_published_at")
+                if not lineup_raw_time:
+                    lineup_raw_time = payload.get("lineup_observed_at")
+                    lineup_timestamp_kind = "collector_observation"
+                lineup_time = _aware(lineup_raw_time)
+                lineup_time_evidence_valid = (
+                    lineup_timestamp_kind == "provider_publication"
+                    or payload.get("lineup_source_status")
+                    == "third_party_complete_team_sheets_observed_before_kickoff"
+                )
                 verified_lineup = (
                     payload.get("lineup_confirmed") is True
                     and lineup_time is not None
+                    and lineup_time_evidence_valid
                     and lineup_time < kickoff
                     and _has_complete_starting_xi(payload.get("starting_xi"))
                 )
