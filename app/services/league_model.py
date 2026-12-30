@@ -81,10 +81,94 @@ def _quality_snapshot(raw: dict[str, Any], field: str, kickoff: datetime | None)
     return value
 
 
-def _compact_training_raw_record(raw: Any) -> dict[str, Any]:
-    """Keep only bounded feature evidence needed by the model; discard unrelated source payloads."""
+def _materialize_training_evidence(raw: Any) -> dict[str, Any]:
+    """Read existing normalized fields and legacy 20-block payloads without fetching new data.
+
+    This is a lossless field adapter only: it never invents timestamps, XI,
+    availability, bookmaker quotes, player identities, or pre-match status.
+    """
     if not isinstance(raw, dict):
         return {}
+    result = dict(raw)
+    blocks = result.get("canonical_data_blocks") or result.get("_block_payloads") or {}
+    if not isinstance(blocks, dict):
+        blocks = {}
+
+    def fill_dict(target_name: str, source: Any, excluded: set[str] | None = None) -> None:
+        if not isinstance(source, dict):
+            return
+        target = dict(result.get(target_name) or {})
+        for name, value in source.items():
+            if name in (excluded or set()) or value in (None, "", [], {}):
+                continue
+            old_value = target.get(name)
+            if old_value in (None, "", [], {}):
+                target[name] = value
+            elif isinstance(old_value, dict) and isinstance(value, dict):
+                target[name] = {**value, **old_value}
+        if target:
+            result[target_name] = target
+
+    # Team statistics are post-match evidence and are safe only as lagged
+    # historical features; all four bilateral minimum metrics are still checked.
+    fill_dict("postmatch_team_stats", blocks.get("16_postmatch_team_stats"), {
+        "pulled_at", "available_at", "source_name", "quality_status", "update_status",
+    })
+
+    # These two snapshots must carry their original source-date guards.
+    if not result.get("pre_match_player_form"):
+        form = blocks.get("08_player_form")
+        if isinstance(form, dict):
+            result["pre_match_player_form"] = form
+    if not result.get("pre_match_team_technical_trends"):
+        trends = blocks.get("07_team_technical_trends")
+        if isinstance(trends, dict):
+            result["pre_match_team_technical_trends"] = trends
+
+    # Player rows are accepted only when the stored block already contains
+    # identifiable row objects. Metric-only arrays are not reinterpreted.
+    player_block = blocks.get("17_postmatch_player_stats")
+    if not result.get("postmatch_player_stats") and isinstance(player_block, dict):
+        rows = player_block.get("player_rows") or player_block.get("players")
+        if isinstance(rows, list):
+            result["postmatch_player_stats"] = rows
+
+    lineup_block = blocks.get("10_lineup")
+    if isinstance(lineup_block, dict):
+        fill_dict("pre_match_lineup", lineup_block)
+        if not result.get("pre_match_availability") and isinstance(lineup_block.get("availability_report"), dict):
+            result["pre_match_availability"] = lineup_block["availability_report"]
+
+    odds_block = blocks.get("14_odds")
+    if isinstance(odds_block, dict) and not result.get("pre_match_odds_quotes"):
+        quotes = (
+            odds_block.get("verified_quotes")
+            or odds_block.get("odds_quotes")
+            or odds_block.get("pre_match_odds_quotes")
+        )
+        if isinstance(quotes, list):
+            normalized = []
+            for quote in quotes:
+                if not isinstance(quote, dict):
+                    continue
+                item = dict(quote)
+                # The block key itself identifies the 1X2 market; retain the
+                # quote's own timestamp and source fields for strict validation.
+                if "european_1x2_odds" in odds_block and not item.get("market_type"):
+                    item["market_type"] = "european_1x2"
+                if item.get("captured_at") and not item.get("source_quote_timestamp"):
+                    item["source_quote_timestamp"] = item["captured_at"]
+                normalized.append(item)
+            result["pre_match_odds_quotes"] = normalized
+
+    return result
+
+
+def _compact_training_raw_record(raw: Any) -> dict[str, Any]:
+    """Keep bounded model evidence after adapting already-stored legacy block layouts."""
+    if not isinstance(raw, dict):
+        return {}
+    raw = _materialize_training_evidence(raw)
     allowed = (
         "half_time_home_score", "half_time_away_score",
         "postmatch_team_stats", "postmatch_player_stats",
@@ -194,7 +278,6 @@ def count_training_eligible_matches(db: Session, league_key: str) -> int:
         HistoricalMatchRecord.raw_record.label("raw_record"),
     ).where(
         HistoricalMatchRecord.league_key == key,
-        HistoricalMatchRecord.training_eligible.is_(True),
         HistoricalMatchRecord.validation_status == "accepted",
         HistoricalMatchRecord.evidence_status.in_((
             "official_confirmed", "user_screenshot_confirmed",
@@ -1141,7 +1224,6 @@ def train_league_model(db: Session, league_key: str) -> dict[str, Any]:
         HistoricalMatchRecord.raw_record.label("raw_record"),
     ).where(
         HistoricalMatchRecord.league_key == key,
-        HistoricalMatchRecord.training_eligible.is_(True),
         HistoricalMatchRecord.validation_status == "accepted",
         HistoricalMatchRecord.evidence_status.in_(["official_confirmed", "user_screenshot_confirmed", "independently_cross_checked", "cross_checked", "result_history_match", "independent_result_source_and_accepted_history_match"]),
         HistoricalMatchRecord.match_status.in_(["closed", "ended", "finished"]),
