@@ -249,40 +249,6 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                 "format": "oddshistory_html", "timezone": tz,
                 "competition_scope": "adult_men_first_team", "pre_match_only": True,
             })
-        # Football-Data.co.uk historical CSVs are fetched at a low frequency only.
-        # They are outcome-label/history inputs, never live odds or confirmed current fixtures.
-        football_data_codes = {
-            "EPL": "E0", "EFL_CHAMPIONSHIP": "E1", "LALIGA": "SP1",
-            "SERIE_A": "I1", "BUNDESLIGA": "D1", "LIGUE_1": "F1",
-            "PRIMEIRA_LIGA": "P1",
-        }
-        if league in football_data_codes:
-            feeds.append({
-                "name": "football-data.co.uk",
-                "provider": "football-data.co.uk",
-                "refresh_interval_minutes": 10080,
-                "data_categories": ["05_result_labels"],
-                "provided_fields": {
-                    "05_result_labels": ["FTHG", "FTAG", "HTHG", "HTAG"],
-                },
-                "url": (
-                    "https://www.football-data.co.uk/mmz4281/2627/"
-                    f"{football_data_codes[league]}.csv"
-                ),
-                "format": "csv",
-                "timezone": tz,
-                "competition_scope": "adult_men_first_team",
-                "historical_only": True,
-                "season_code": "2627",
-                "date_field": "Date",
-                "time_field": "Time",
-                "home_field": "HomeTeam",
-                "away_field": "AwayTeam",
-                "full_time_home_field": "FTHG",
-                "full_time_away_field": "FTAG",
-                "half_time_home_field": "HTHG",
-                "half_time_away_field": "HTAG",
-            })
         sportmonks_leagues = {
             "EPL": ("Premier League", ["Premier League"], "England"),
             "EFL_CHAMPIONSHIP": ("Championship", ["Championship", "EFL Championship"], "England"),
