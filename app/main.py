@@ -237,10 +237,12 @@ async def _registered_collection_loop():
 
 async def _historical_complement_backfill():
     """Merge the existing quarantine backlog into canonical history before fresh collection."""
+    logger.info("historical complement backfill task started leagues=%s", len(COLLECTION_LEAGUES))
     await asyncio.sleep(10)
     from app.services.crawler_training_bridge import promote_completed_crawler_history
 
     for league_key in COLLECTION_LEAGUES:
+        logger.info("historical complement backfill league started=%s", league_key)
         for attempt in range(3):
             try:
                 result = await asyncio.to_thread(
