@@ -1009,7 +1009,14 @@ def _date_key(value: Any) -> str | None:
 
 
 def derive_pre_match_features(target: dict[str, Any], league_payloads: list[dict[str, Any]]) -> dict[str, Any]:
-    """Derive pre-match features only from same-league records dated strictly before the fixture."""
+    """Derive pre-match features only for verified adult first-team fixtures."""
+    if target.get("is_adult_competition") is not True:
+        return {}
+    if YOUTH_MARKERS.search(" ".join(
+        str(target.get(field) or "")
+        for field in ("competition", "home_team", "away_team")
+    )):
+        return {}
     target_date = _date_key(target.get("match_date") or target.get("kickoff_utc"))
     if not target_date:
         return {}
@@ -3198,6 +3205,7 @@ async def _collect_registered_sources_unlocked(
         CrawlerRecord.league_key == key,
         CrawlerRecord.canonical_match_key.is_not(None),
         CrawlerRecord.status.in_(FEATURE_DERIVATION_RECORD_STATUSES),
+        CrawlerRecord.payload["is_adult_competition"].as_boolean().is_(True),
         or_(
             CrawlerRecord.id.in_(touched_record_ids),
             CrawlerRecord.payload["_derived_refresh_version"].as_string().is_distinct_from(derivation_version),
