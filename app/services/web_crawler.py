@@ -2353,7 +2353,7 @@ async def _collect_registered_sources_unlocked(
                     league_data = response.json()
                     match_items = league_data.get("dates", []) if isinstance(league_data, dict) else []
                     league_teams = league_data.get("teams", {}) if isinstance(league_data, dict) else {}
-                    cutoff_date = (now_utc - timedelta(days=45)).date()
+                    cutoff_date = date(2021, 7, 1)  # Five target seasons: 2021-22 through 2025-26.
                     selected_matches = []
                     for match_item in match_items if isinstance(match_items, list) else []:
                         if not isinstance(match_item, dict) or not (match_item.get("isResult") is True or str(match_item.get("isResult") or "").lower() in {"true", "1"}):
@@ -2364,33 +2364,33 @@ async def _collect_registered_sources_unlocked(
                                 selected_matches.append(match_item)
                         except ValueError:
                             continue
-                    semaphore = asyncio.Semaphore(4)
-                    async def fetch_understat_match(match_item):
+                    # Process one fixture at a time. A fixture's detail payload is
+                    # fully fetched and parsed before the next fixture is requested.
+                    rows = []
+                    for match_item in selected_matches:
                         match_id = match_item.get("id")
                         if match_id is None:
-                            return []
+                            continue
                         match_url = f"https://understat.com/getMatchData/{quote(str(match_id))}"
                         if not _safe_url(match_url):
                             understat_errors.append("unsafe_match_url")
-                            return []
-                        async with semaphore:
-                            try:
-                                match_response = await client.get(match_url, headers=request_headers, timeout=45)
-                                if match_response.status_code != 200:
-                                    understat_errors.append(f"match_{match_id}_http_{match_response.status_code}")
-                                    return []
-                                if len(match_response.content) > MAX_RESPONSE_BYTES:
-                                    understat_errors.append(f"match_{match_id}_response_too_large")
-                                    return []
-                                match_record = {"match_meta": match_item, "league_teams": league_teams, "match_data": match_response.json()}
-                                match_payload = json.dumps([match_record]).encode("utf-8")
-                                return parse_source_payload(match_payload, "application/json", "json",
-                                                            source_config=source, league_key=key)
-                            except Exception as exc:
-                                understat_errors.append(f"match_{match_id}_{type(exc).__name__}")
-                                return []
-                    match_results = await asyncio.gather(*(fetch_understat_match(item) for item in selected_matches))
-                    rows = [row for group in match_results for row in group]
+                            continue
+                        try:
+                            match_response = await client.get(match_url, headers=request_headers, timeout=45)
+                            if match_response.status_code != 200:
+                                understat_errors.append(f"match_{match_id}_http_{match_response.status_code}")
+                                continue
+                            if len(match_response.content) > MAX_RESPONSE_BYTES:
+                                understat_errors.append(f"match_{match_id}_response_too_large")
+                                continue
+                            match_record = {"match_meta": match_item, "league_teams": league_teams, "match_data": match_response.json()}
+                            match_payload = json.dumps([match_record]).encode("utf-8")
+                            rows.extend(parse_source_payload(
+                                match_payload, "application/json", "json",
+                                source_config=source, league_key=key,
+                            ))
+                        except Exception as exc:
+                            understat_errors.append(f"match_{match_id}_{type(exc).__name__}")
                     result["understat_matches_considered"] = len(selected_matches)
                     result["understat_match_fetch_errors"] = len(understat_errors)
                 else:
