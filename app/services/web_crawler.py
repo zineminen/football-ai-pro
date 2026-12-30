@@ -18,7 +18,7 @@ import re
 import secrets
 import threading
 import unicodedata
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from typing import Any
 from urllib.parse import quote, urlparse, urljoin
