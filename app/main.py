@@ -82,6 +82,12 @@ def _initialize_database_once():
         _DB_SCHEMA_READY = True
 
 
+# Local/test SQLite has no remote DNS dependency and may be initialized eagerly.
+# Production PostgreSQL initialization is deferred to the retrying startup hook.
+if engine.dialect.name == "sqlite":
+    _initialize_database_once()
+
+
 app = FastAPI(title="Football AI Pro", version="3.10.0")
 
 @app.on_event("startup")
