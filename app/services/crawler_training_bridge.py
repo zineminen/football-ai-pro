@@ -465,10 +465,11 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                     feature_families["verified_pre_match_odds"],
                 ))
                 if not feature_families["strict_training_eligible"]:
-                    # Preserve the verified result for result-first training.
-                    # Missing enrichment is tracked separately and can be added
-                    # monotonically when later sources provide it.
-                    partial_enrichment += 1
+                    # A verified score alone is not a training sample under the
+                    # user's evidence contract. Keep it quarantined until every
+                    # required same-match evidence family is present.
+                    skipped_quality += 1
+                    continue
 
                 canonical = str(crawler.canonical_match_key or "")
                 provider_id = "crawler:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:56]
@@ -505,7 +506,7 @@ def promote_completed_crawler_history(league_key: str, record_ids: set[int] | li
                     "pre_match_lineup": pre_match_lineup,
                     "pre_match_availability": availability_report if pre_match_availability_complete else {},
                     "feature_quality": feature_families,
-                    "training_admission_policy": "verified_result_identity_and_kickoff; optional_technical_player_lineup_odds_enrichment",
+                    "training_admission_policy": "complete_team_technical_stats AND complete_player_match_stats AND pre_match_player_form AND verified_pre_match_XI AND pre_match_availability_for_both_teams AND verified_pre_match_odds",
                     "feature_timing_policy": "postmatch_stats_are_lagged_until_a_later_fixture; never same_match_pre_match_inputs",
                 }
                 record_values = {
