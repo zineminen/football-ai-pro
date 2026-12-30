@@ -46,7 +46,7 @@ def add_history(db, count=120, include_half_time=False, league_key="EPL", eviden
             away_team_id=away, away_team=away,
             home_score=hs, away_score=aws, match_status="closed",
             source="cross-checked public history", evidence_status=evidence_status,
-            validation_status="accepted", quarantine_reasons=[],
+            validation_status="accepted", training_eligible=True, quarantine_reasons=[],
             record_fingerprint=f"{i:064x}", raw_record={
                 **({"half_time_home_score": max(0, hs - 1), "half_time_away_score": min(aws, max(0, hs - 1))} if include_half_time else {}),
                 "postmatch_team_stats": {
@@ -836,6 +836,7 @@ def test_model_trains_on_eligible_subset_without_waiting_for_all_history_enrichm
     records = db.query(HistoricalMatchRecord).order_by(HistoricalMatchRecord.kickoff_utc.asc()).all()
     for index, record in enumerate(records):
         if index >= 100:
+            record.training_eligible = False
             record.raw_record = {}
             continue
         kickoff = record.kickoff_utc
