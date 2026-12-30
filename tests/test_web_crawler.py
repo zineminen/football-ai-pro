@@ -65,6 +65,7 @@ def test_default_registry_uses_independent_public_sites_and_only_enabled_leagues
     assert "openfootball" in providers
     assert "football-data.co.uk" not in providers
     assert "oddshistory" in providers
+    assert "oddslike" in providers
     assert "espn" in providers
     for league in ("EPL", "EFL_CHAMPIONSHIP", "LALIGA", "SERIE_A", "BUNDESLIGA",
                    "LIGUE_1", "J_LEAGUE", "A_LEAGUE_MEN"):
@@ -373,6 +374,8 @@ def test_source_refresh_configuration_has_category_scope_and_long_refresh_for_hi
     assert epl_sources["ESPN historical results"]["summary_enrichment"] is True
     assert "calendar_year" in epl_sources["ESPN historical results"]["url"]
     assert "17_postmatch_player_stats" in epl_sources["ESPN historical results"]["data_categories"]
+    assert epl_sources["OddsLike historical odds"]["refresh_interval_minutes"] == 720
+    assert "14_odds" in epl_sources["OddsLike historical odds"]["data_categories"]
     j1_sources = {item["name"]: item for item in registry["J_LEAGUE"]}
     assert "openfootball-world-japan" in j1_sources
     assert len({item["provider"] for item in registry["J_LEAGUE"]}) >= 3
@@ -1102,3 +1105,31 @@ def test_compact_derivation_history_keeps_recent_stats():
     compact = _compact_derivation_payload(payload, "2025-01-01")
     assert compact["postmatch_team_stats"]["shots"]["home"] == 10
     assert compact["postmatch_player_stats"][0]["name"] == "Player"
+
+
+def test_oddslike_archive_parser_keeps_unexposed_quote_time_unverified():
+    from app.services.source_adapters import parse_source_payload
+
+    html = b"""
+    <table>
+      <tr><th>Date</th><th>No.</th><th>Competition</th><th>Fixture</th><th>Odds H/D/A</th><th>Score</th><th>Result</th></tr>
+      <tr><td>2026-12-28</td><td>Sun 006</td><td>Premier League</td><td>Palace vs Arsenal</td><td>8.30 / 4.70 / 1.24</td><td>1:1</td><td>Draw</td></tr>
+    </table>
+    """
+    rows = parse_source_payload(
+        html, "text/html", "html", {},
+        {
+            "record_kind": "oddslike_history",
+            "league_name": "Premier League",
+            "url": "https://oddslike.cn/en/l/example",
+        },
+        "EPL",
+    )
+    assert len(rows) == 1
+    assert rows[0]["home_team"] == "Palace"
+    assert rows[0]["away_team"] == "Arsenal"
+    assert rows[0]["result_label"]["home_score"] == 1
+    quote = rows[0]["_odds_quotes"][0]
+    assert quote["decimal_odds"] == {"home": 8.30, "draw": 4.70, "away": 1.24}
+    assert quote["raw"]["source_quote_timestamp"] is None
+    assert quote["raw"]["quote_time_status"] == "not_exposed_by_source"
