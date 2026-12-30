@@ -239,7 +239,21 @@ def _training_data_quality(record: Any) -> tuple[bool, int]:
             == "third_party_complete_team_sheets_observed_before_kickoff"
         )
     )
-    lineup_complete = (
+    # An official match report's recorded starting XI is authoritative evidence
+    # of the actual XI, even when the report is published after the match.
+    # It is used as historical lineup evidence, never as a time-travelling
+    # pre-match forecast feature.
+    official_lineup = raw.get("postmatch_official_lineup") or raw.get("official_match_report_lineup") or {}
+    official_lineup_status = str(
+        official_lineup.get("source_status") or official_lineup.get("lineup_source_status") or ""
+    ).lower() if isinstance(official_lineup, dict) else ""
+    official_lineup_valid = (
+        isinstance(official_lineup, dict)
+        and official_lineup_status in {"official_confirmed", "official_match_report", "official_postmatch_report"}
+        and bool(official_lineup.get("source_url") or official_lineup.get("official_source_url"))
+        and _has_complete_starting_xi(official_lineup.get("starting_xi"))
+    )
+    lineup_complete = official_lineup_valid or (
         isinstance(lineup, dict)
         and lineup.get("lineup_confirmed") is True
         and lineup_time is not None
