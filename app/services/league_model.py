@@ -1663,12 +1663,17 @@ def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
         return {"status": "not_trained", "league_key": key, "model_ready": False}
     artifact_data = artifact.artifact or {}
     model_current = artifact.model_version == MODEL_VERSION
+    strict_training_count = count_training_eligible_matches(db, key)
+    strict_artifact_current = (
+        strict_training_count >= MIN_TRAINING_MATCHES
+        and int(artifact.sample_count or 0) <= strict_training_count
+    )
     multi_market_ready = (
         len(artifact_data.get("home_goal_weights", [])) == 5
         and len(artifact_data.get("away_goal_weights", [])) == 5
         and len(artifact_data.get("total_goal_weights", [])) == 7
     )
-    model_ready = artifact.status == "ready" and model_current
+    model_ready = artifact.status == "ready" and model_current and strict_artifact_current
     status_metrics = artifact.metrics or {}
     status_challenger_enabled = (
         artifact_data.get("expanded_feature_challenger", {}).get("production_enabled") is True
@@ -1680,12 +1685,19 @@ def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
         or status_challenger_enabled
     )
     return {
-        "status": artifact.status if model_current else "stale_artifact_requires_retraining",
+        "status": (
+            artifact.status if model_ready
+            else "blocked_strict_training_evidence" if model_current and not strict_artifact_current
+            else "stale_artifact_requires_retraining"
+            if not model_current else "blocked_strict_training_evidence"
+        ),
         "league_key": key,
         "model_version": artifact.model_version,
         "required_model_version": MODEL_VERSION,
         "model_current": model_current,
         "model_ready": model_ready,
+        "strict_training_eligible_matches": strict_training_count,
+        "artifact_sample_count_matches_strict_history": strict_artifact_current,
         "multi_market_ready": model_ready and multi_market_ready,
         "draw_validation": draw_validation,
         "recommendation_eligible": model_ready and overall_quality_pass and draw_validation["status"] == "passed",
@@ -1713,18 +1725,18 @@ def get_league_model_status(db: Session, league_key: str) -> dict[str, Any]:
         "modules": {
             "one_x_two": (
                 "trained_quality_pass"
-                if artifact.status == "ready" and overall_quality_pass and draw_validation["status"] == "passed"
+                if model_ready and overall_quality_pass and draw_validation["status"] == "passed"
                 else "trained_quality_warning_draw_validation_blocked"
-                if artifact.status == "ready" and draw_validation["status"] != "passed"
-                else "trained_quality_warning" if artifact.status == "ready" else "unavailable"
+                if model_ready and draw_validation["status"] != "passed"
+                else "trained_quality_warning" if model_ready else "unavailable"
             ),
             "handicap_1x2": (
                 "trained_quality_pass"
-                if artifact.status == "ready"
+                if model_ready
                 and len(artifact_data.get("goal_margin_weights", [])) == len(MARGIN_CLASS_NAMES)
                 and ((artifact.metrics or {}).get("goal_margin_validation") or {}).get("quality_status") == "validated_better_than_prevalence_baseline"
                 else "trained_quality_warning"
-                if artifact.status == "ready" and len(artifact_data.get("goal_margin_weights", [])) == len(MARGIN_CLASS_NAMES)
+                if model_ready and len(artifact_data.get("goal_margin_weights", [])) == len(MARGIN_CLASS_NAMES)
                 else "unavailable"
             ),
             "exact_score": (
@@ -1766,6 +1778,19 @@ def predict_from_league_model(
     ))
     if artifact_row is None:
         return {"status": "blocked", "reason": "No trained, validated model exists for this league."}
+    strict_training_count = count_training_eligible_matches(db, key)
+    if (
+        strict_training_count < MIN_TRAINING_MATCHES
+        or int(artifact_row.sample_count or 0) > strict_training_count
+    ):
+        return {
+            "status": "blocked",
+            "reason": "该联赛现有模型工件并非由当前六类完整证据准入的历史样本训练；严格合格样本不足，已阻止使用旧工件。",
+            "league_key": key,
+            "strict_training_eligible_matches": strict_training_count,
+            "stored_artifact_sample_count": int(artifact_row.sample_count or 0),
+            "recommendation_eligible": False,
+        }
     if artifact_row.model_version != MODEL_VERSION:
         return {
             "status": "blocked",
