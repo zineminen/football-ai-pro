@@ -2386,12 +2386,22 @@ async def _collect_registered_sources_unlocked(
                                         team.get("displayName") or team.get("name")
                                         or form_team.get("displayName") or form_team.get("name")
                                     )
+                                    group_key_text = str(group_key or "").strip()
                                     explicit_side = str(
                                         player_group.get("homeAway") or player_group.get("side")
-                                        or player_group.get("location") or group_key or ""
+                                        or player_group.get("location") or group_key_text or ""
                                     ).strip().lower()
                                     if explicit_side not in {"home", "away"}:
-                                        explicit_side = None
+                                        if group_key_text.casefold() in {"home", "h", "1"}:
+                                            explicit_side = "home"
+                                        elif group_key_text.casefold() in {"away", "a", "2"}:
+                                            explicit_side = "away"
+                                        elif group_key_text and group_key_text == str(row.get("home_team_id") or ""):
+                                            explicit_side = "home"
+                                        elif group_key_text and group_key_text == str(row.get("away_team_id") or ""):
+                                            explicit_side = "away"
+                                        else:
+                                            explicit_side = None
                                     if not team_id and explicit_side == "home":
                                         team_id = str(row.get("home_team_id") or "") or None
                                     elif not team_id and explicit_side == "away":
