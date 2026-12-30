@@ -2171,7 +2171,7 @@ async def _collect_registered_sources_unlocked(
                                 if isinstance(existing_player_rows, list) and len(existing_player_rows) >= 10:
                                     already_complete.add(existing_key)
                             existing_summary_rows.close()
-                    summary_todo = [
+                    summary_todo_all = [
                         (match_key, row) for match_key, row in match_rows.items()
                         if match_key not in already_complete
                         and not (
@@ -2179,6 +2179,14 @@ async def _collect_registered_sources_unlocked(
                             and len(row.get("postmatch_player_stats")) >= 10
                         )
                     ]
+                    # A full league season can contain hundreds of ESPN summaries.
+                    # Loading every roster and box score in one pass exceeded the
+                    # 512 MiB service limit and caused repeated OOM restarts. Persist
+                    # a small deterministic page, then continue the remaining fixtures
+                    # on the next missing-evidence scan.
+                    summary_batch_limit = 24
+                    summary_todo = summary_todo_all[:summary_batch_limit]
+                    summary_deferred = max(0, len(summary_todo_all) - len(summary_todo))
                     summary_errors = []
                     summary_player_rows = 0
                     summary_semaphore = asyncio.Semaphore(2)
@@ -2715,9 +2723,11 @@ async def _collect_registered_sources_unlocked(
                     result["summary_fetch_attempted"] = len(summary_todo)
                     result["summary_player_rows"] = summary_player_rows
                     result["summary_fetch_errors"] = len(summary_errors)
+                    result["summary_fetch_deferred"] = summary_deferred
                     logger.info(
-                        "crawler ESPN summary enrichment league=%s attempted=%s player_rows=%s errors=%s already_complete=%s",
-                        key, len(summary_todo), summary_player_rows, len(summary_errors), len(already_complete),
+                        "crawler ESPN summary enrichment league=%s attempted=%s deferred=%s player_rows=%s errors=%s already_complete=%s batch_limit=%s",
+                        key, len(summary_todo), summary_deferred, summary_player_rows,
+                        len(summary_errors), len(already_complete), summary_batch_limit,
                     )
                 result["rows_seen"] = len(rows)
                 logger.info(
