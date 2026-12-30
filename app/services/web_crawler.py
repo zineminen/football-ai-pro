@@ -2140,6 +2140,22 @@ async def _collect_registered_sources_unlocked(
     # The full league history remains a read-only feature input, not a repeated target set.
     touched_record_ids: set[int] = set()
     touched_match_dates: set[str] = set()
+    # Backfill a bounded quarantine slice before network collection. This keeps
+    # the history-complement loop progressing even when a slow provider/source
+    # stalls later in the same league's collection pass.
+    if not dry_run:
+        try:
+            from app.services.crawler_training_bridge import promote_completed_crawler_history
+            early_backfill = promote_completed_crawler_history(key, max_records=50)
+            logger.info(
+                "crawler early history backlog league=%s promoted=%s partial=%s skipped_identity=%s",
+                key,
+                early_backfill.get("history_promoted", 0),
+                early_backfill.get("history_partial_enrichment", 0),
+                early_backfill.get("history_skipped_identity", 0),
+            )
+        except Exception:
+            logger.exception("crawler early history backlog failed league=%s", key)
     logger.info("crawler source-gap scan start league=%s batch=64", key)
     with SessionLocal() as db:
         source_gap_flags = _source_gap_flags(db, key, sources)
