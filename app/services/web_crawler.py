@@ -2321,6 +2321,8 @@ async def _collect_registered_sources_unlocked(
                                     if exact_kickoff.tzinfo is None or exact_kickoff.utcoffset() is None:
                                         continue
                                     row["kickoff_utc"] = exact_kickoff.astimezone(timezone.utc).isoformat()
+                                    row["kickoff_precision"] = "provider_exact"
+                                    row["kickoff_source"] = "ESPN summary header"
                                     row.pop("identity_only_date", None)
                                     row.pop("source_timezone_status", None)
                                     break
