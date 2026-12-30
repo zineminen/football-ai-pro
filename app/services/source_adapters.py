@@ -140,6 +140,7 @@ def _default_public_registry() -> dict[str, list[dict[str, Any]]]:
                     "name": "openfootball",
                     "provider": "openfootball",
                     "refresh_interval_minutes": 60,
+                    "stale_fetch_retry_interval_minutes": 5,
                     # OpenFootball publishes match dates and kickoff strings without a
                     # documented timezone contract; use it for identity/date corroboration only.
                     "identity_only_date": True,
