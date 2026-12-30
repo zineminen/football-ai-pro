@@ -805,20 +805,74 @@ def test_nonlinear_challenger_is_serializable_and_returns_valid_probabilities():
     assert abs(sum(probabilities) - 1.0) < 1e-8
 
 
-def test_result_verified_history_can_train_before_optional_enrichment_is_complete():
+def test_model_trains_on_eligible_subset_without_waiting_for_all_history_enrichment():
     db = make_db()
     add_history(db, count=120)
-    for record in db.query(HistoricalMatchRecord).all():
-        record.raw_record = {}
+    records = db.query(HistoricalMatchRecord).order_by(HistoricalMatchRecord.kickoff_utc.asc()).all()
+    for index, record in enumerate(records):
+        if index >= 100:
+            record.raw_record = {}
+            continue
+        kickoff = record.kickoff_utc
+        observed_at = (kickoff - timedelta(hours=1)).isoformat()
+        source_day = (kickoff.date() - timedelta(days=1)).isoformat()
+        raw = dict(record.raw_record or {})
+        raw["postmatch_player_stats"] = [
+            {
+                "player_id": f"{index}-home-{player}",
+                "side": "home",
+                "name": f"Home player {player}",
+                "team": record.home_team,
+                "minutes": 90,
+                "starter": player < 9,
+            }
+            for player in range(9)
+        ] + [
+            {
+                "player_id": f"{index}-away-{player}",
+                "side": "away",
+                "name": f"Away player {player}",
+                "team": record.away_team,
+                "minutes": 90,
+                "starter": player < 9,
+            }
+            for player in range(9)
+        ]
+        raw["pre_match_player_form"] = {
+            "_derived_as_of_match_date": source_day,
+            "_derived_max_input_match_date": source_day,
+            "player_last10_appearances": {
+                "home": [[{"minutes": 90, "starter": True} for _ in range(5)] for _ in range(8)],
+                "away": [[{"minutes": 85, "starter": True} for _ in range(5)] for _ in range(8)],
+            },
+        }
+        raw["pre_match_lineup"] = {
+            "lineup_confirmed": True,
+            "lineup_published_at": observed_at,
+            "starting_xi": {
+                "home": [{"player_id": f"{index}-home-xi-{p}"} for p in range(11)],
+                "away": [{"player_id": f"{index}-away-xi-{p}"} for p in range(11)],
+            },
+        }
+        raw["pre_match_availability"] = {
+            "source_status": "third_party_reported",
+            "observed_at": observed_at,
+            "teams": {
+                "home": {"status": "third_party_reported"},
+                "away": {"status": "third_party_reported"},
+            },
+        }
+        raw["pre_match_odds_quotes"] = [{
+            "source_quote_timestamp": observed_at,
+            "decimal_odds": {"home": 2.1, "draw": 3.2, "away": 3.5},
+        }]
+        record.raw_record = raw
     db.commit()
 
     result = train_league_model(db, "EPL")
 
-    # The core model derives pre-match Elo/form only from earlier verified
-    # results. Missing stats, player form, lineups and odds do not block its
-    # first fit; those fields remain unavailable until independently collected.
+    # The 100 fully evidenced rows train immediately; the remaining 20
+    # incomplete rows stay out of this run and can enter after enrichment.
     assert result["status"] == "trained"
-    assert result["verified_match_count"] == 120
-    assert result["training_quality_eligible_count"] == 0
-    assert result["excluded_incomplete_match_count"] == 120
+    assert result["sample_count"] == 100
     assert result["model_created"] is True
