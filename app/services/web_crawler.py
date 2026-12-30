@@ -859,6 +859,40 @@ def _merge_availability_report(existing: Any, incoming: Any) -> dict[str, Any]:
     return result
 
 
+def _merge_observed_nested(
+    old: Any, new: Any, field_path: str, source_name: str,
+    source_url: str, observed_at: str, conflicts: list[dict[str, Any]],
+) -> Any:
+    """Fill nested stat gaps without discarding populated home/away observations."""
+    if old in (None, "", [], {}):
+        return new
+    if new in (None, "", [], {}):
+        return old
+    if isinstance(old, dict) and isinstance(new, dict):
+        merged = dict(old)
+        for key, value in new.items():
+            merged[key] = _merge_observed_nested(
+                merged.get(key), value, f"{field_path}.{key}", source_name,
+                source_url, observed_at, conflicts,
+            )
+        return merged
+    if isinstance(old, list) and isinstance(new, list):
+        merged = list(old)
+        for item in new:
+            if item not in merged:
+                merged.append(item)
+        return merged
+    if old != new:
+        conflict = {
+            "field": field_path, "existing_value": old, "incoming_value": new,
+            "incoming_source": source_name, "incoming_source_url": source_url,
+            "observed_at": observed_at,
+        }
+        if conflict not in conflicts:
+            conflicts.append(conflict)
+    return old
+
+
 def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any], source_name: str,
                               source_url: str, source_record_id: str,
                               league_key: str | None = None) -> dict[str, Any]:
@@ -988,8 +1022,11 @@ def _merge_source_observation(existing: dict[str, Any], incoming: dict[str, Any]
         if isinstance(incoming_obj, dict) and incoming_obj:
             current_obj = dict(merged.get(dict_field) or {})
             for field_name, field_value in incoming_obj.items():
-                if field_value not in (None, "", [], {}):
-                    current_obj[field_name] = field_value
+                current_obj[field_name] = _merge_observed_nested(
+                    current_obj.get(field_name), field_value,
+                    f"{dict_field}.{field_name}", source_name,
+                    source_url, observed_at, conflicts,
+                )
             merged[dict_field] = current_obj
     if incoming.get("lineup_confirmed") is True:
         incoming_lineup_time = incoming.get("lineup_published_at") or ""
