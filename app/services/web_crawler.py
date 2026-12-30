@@ -2069,7 +2069,21 @@ async def _collect_registered_sources_unlocked(
                 if source.get("summary_enrichment") is True and provider == "espn":
                     match_rows = {}
                     for row in rows:
-                        if row.get("match_status") != "finished" or not row.get("event_id"):
+                        if not row.get("event_id"):
+                            continue
+                        should_enrich_finished = row.get("match_status") == "finished"
+                        should_check_confirmed_lineup = False
+                        if row.get("match_status") == "scheduled" and row.get("kickoff_utc"):
+                            try:
+                                upcoming_kickoff = datetime.fromisoformat(str(row["kickoff_utc"]).replace("Z", "+00:00"))
+                                should_check_confirmed_lineup = (
+                                    upcoming_kickoff.tzinfo is not None
+                                    and now_utc < upcoming_kickoff <= now_utc + timedelta(hours=2)
+                                    and row.get("lineup_confirmed") is not True
+                                )
+                            except (TypeError, ValueError):
+                                should_check_confirmed_lineup = False
+                        if not (should_enrich_finished or should_check_confirmed_lineup):
                             continue
                         match_key_for_summary = canonical_match_key(key, row)
                         if match_key_for_summary:
@@ -2240,6 +2254,67 @@ async def _collect_registered_sources_unlocked(
                                             if stat_category and stat_category not in player["stat_categories"]:
                                                 player["stat_categories"].append(stat_category)
                                 player_stats = list(players_by_key.values())
+                                # ESPN soccer summaries commonly expose the player roster
+                                # under top-level rosters[], not boxscore.players[]. The
+                                # previous parser only read the latter, yielding zero player
+                                # rows even when the API returned both team sheets.
+                                roster_lineups = {"home": [], "away": []}
+                                if not player_stats:
+                                    roster_groups = summary_payload.get("rosters") or []
+                                    team_forms = boxscore.get("form") or []
+                                    for roster_index, roster_group in enumerate(roster_groups if isinstance(roster_groups, list) else []):
+                                        if not isinstance(roster_group, dict):
+                                            continue
+                                        form_group = team_forms[roster_index] if isinstance(team_forms, list) and roster_index < len(team_forms) else {}
+                                        form_team = form_group.get("team") if isinstance(form_group, dict) else {}
+                                        form_team = form_team if isinstance(form_team, dict) else {}
+                                        team_id = str(form_team.get("id") or roster_group.get("teamId") or "")
+                                        team_name = form_team.get("displayName") or form_team.get("name") or roster_group.get("teamName")
+                                        side = (
+                                            "home" if team_id and team_id == str(row.get("home_team_id") or "")
+                                            else "away" if team_id and team_id == str(row.get("away_team_id") or "")
+                                            else ("home" if roster_index == 0 else "away" if roster_index == 1 else None)
+                                        )
+                                        roster_players = roster_group.get("roster") or []
+                                        for roster_player in roster_players if isinstance(roster_players, list) else []:
+                                            if not isinstance(roster_player, dict):
+                                                continue
+                                            athlete = roster_player.get("athlete") or {}
+                                            athlete = athlete if isinstance(athlete, dict) else {}
+                                            player_id = str(athlete.get("id")) if athlete.get("id") is not None else None
+                                            player_name = athlete.get("displayName") or athlete.get("fullName") or athlete.get("shortName")
+                                            if not player_name:
+                                                continue
+                                            position_obj = roster_player.get("position") or athlete.get("position") or {}
+                                            position = position_obj.get("name") or position_obj.get("abbreviation") if isinstance(position_obj, dict) else position_obj
+                                            subbed_in = roster_player.get("subbedIn")
+                                            subbed_out = roster_player.get("subbedOut")
+                                            starter = roster_player.get("starter") is True
+                                            player = {
+                                                "player_id": player_id, "player_name": player_name, "name": player_name,
+                                                "team_id": team_id, "team": team_name, "side": side,
+                                                "jersey": athlete.get("jersey") or roster_player.get("jersey"),
+                                                "position": position, "starter": starter,
+                                                "appearances": roster_player.get("active", True),
+                                                "subbed_in": subbed_in, "subbed_out": subbed_out,
+                                                "stats": {},
+                                            }
+                                            for field_name in ("minutes", "goals", "assists", "shots", "shots_on_target",
+                                                               "key_passes", "tackles", "interceptions", "clearances",
+                                                               "blocks", "saves", "yellow", "red", "xg", "xa", "rating"):
+                                                raw_value = roster_player.get(field_name)
+                                                if raw_value not in (None, ""):
+                                                    try:
+                                                        number = float(raw_value)
+                                                        player[field_name] = int(number) if number.is_integer() else number
+                                                    except (TypeError, ValueError):
+                                                        pass
+                                            player_stats.append(player)
+                                            if side and starter:
+                                                roster_lineups[side].append({
+                                                    "player_id": player_id, "player_name": player_name,
+                                                    "position": position, "jersey": player["jersey"],
+                                                })
                                 # ESPN summary exposes team box-score statistics separately
                                 # from scoreboard competitors on some soccer events. Normalize
                                 # the bilateral core metrics before merging the summary into the
@@ -2307,8 +2382,26 @@ async def _collect_registered_sources_unlocked(
                                     row["postmatch_player_stats"] = player_stats
                                     summary_player_rows += len(player_stats)
                                     row["_espn_summary_event_id"] = str(row.get("event_id"))
+                                if any(roster_lineups.values()):
+                                    official_lineups = roster_lineups
                                 if any(official_lineups.values()):
                                     row["postmatch_official_lineup"] = official_lineups
+                                # Only a roster observed while the fixture is still scheduled
+                                # and before its verified kickoff can become pre-match lineup
+                                # evidence. A finished-match roster remains post-match only.
+                                if row.get("match_status") == "scheduled" and row.get("kickoff_utc"):
+                                    try:
+                                        verified_kickoff = datetime.fromisoformat(str(row["kickoff_utc"]).replace("Z", "+00:00"))
+                                        if (verified_kickoff.tzinfo is not None and verified_kickoff > now_utc
+                                                and len(official_lineups.get("home") or []) >= 11
+                                                and len(official_lineups.get("away") or []) >= 11):
+                                            row["lineup_confirmed"] = True
+                                            row["lineup_published_at"] = now_utc.isoformat()
+                                            row["lineup_observation_status"] = "complete_team_sheets_observed_before_kickoff"
+                                            row["starting_xi"] = official_lineups
+                                            row["substitutes"] = substitutes or None
+                                    except (TypeError, ValueError):
+                                        pass
                                 if substitutes:
                                     row["postmatch_substitutes"] = substitutes
                                 summary_plays = (
