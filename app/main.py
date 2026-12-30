@@ -1262,8 +1262,6 @@ async def sync_match_fixture(match_id: int, db: Session = Depends(get_db)):
     season_id = targets.get(match.league_key.upper())
     if not season_id:
         raise HTTPException(status_code=400, detail={"status": "unsupported_league"})
-    if not match.is_adult_competition:
-        raise HTTPException(status_code=400, detail={"status": "youth_competition_excluded"})
     remaining = FIXTURE_SYNC_COOLDOWN_SECONDS - (time.monotonic() - _last_fixture_sync_at)
     if remaining > 0:
         raise HTTPException(status_code=429, detail={
