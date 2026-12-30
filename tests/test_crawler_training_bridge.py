@@ -525,3 +525,83 @@ def test_player_form_snapshots_are_not_concatenated_without_player_identity():
     selected = _merge_evidence_json(old, more_complete, "player_last10_appearances")
     assert len(selected["home"]) == 8
     assert len(selected["away"]) == 8
+
+
+def test_partial_canonical_evidence_is_saved_but_stays_quarantined_and_not_trainable(monkeypatch):
+    from datetime import datetime, timezone
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import sessionmaker
+    from app.database import Base
+    from app.models_history import HistoricalMatchRecord
+    from app.services import crawler_training_bridge as bridge
+    from app.services.web_crawler import CrawlerRecord, _identity_team
+    from app.leagues import get_league
+    from app.services.data_catalog import DATA_BLOCKS
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    monkeypatch.setattr(bridge, "SessionLocal", factory)
+
+    kickoff = datetime(2026, 12, 20, 15, 0, tzinfo=timezone.utc)
+    league = get_league("EPL")
+    dataset_key = league["dataset"]
+    home, away = "Liverpool", "Arsenal"
+    home_key, away_key = _identity_team(home, "EPL"), _identity_team(away, "EPL")
+    legacy_id = (
+        f"{str(dataset_key).lower().replace('_', '-')}:"
+        f"2026-12-20:{home_key}:{away_key}"
+    )
+    canonical = f"EPL:2026-12-20:{home_key}:{away_key}"
+    blocks = {key: {} for key in DATA_BLOCKS}
+
+    with factory() as db:
+        history = HistoricalMatchRecord(
+            league_key="EPL", dataset_key=dataset_key,
+            provider_match_id=legacy_id, kickoff_utc=kickoff,
+            home_team_id="home-id", home_team=home,
+            away_team_id="away-id", away_team=away,
+            home_score=1, away_score=0, match_status="finished",
+            source="official_import", evidence_status="official_confirmed",
+            validation_status="accepted", training_eligible=False,
+            quarantine_reasons=[], record_fingerprint="a" * 64,
+            raw_record={}, observed_at=kickoff,
+        )
+        crawler = CrawlerRecord(
+            league_key="EPL", source_name="ESPN",
+            source_url="https://www.espn.com/soccer/",
+            source_record_id="fixture-2026-12-20",
+            canonical_match_key=canonical, canonical_identity_checked=True,
+            status="quarantined", quality_score=90, reasons=[],
+            payload={
+                "is_adult_competition": True,
+                "competition": "Premier League",
+                "home_team": home, "away_team": away,
+                "kickoff_utc": kickoff.isoformat(),
+                "kickoff_precision": "provider_exact",
+                "match_status": "finished",
+                "result_label": {"home_score": 1, "away_score": 0},
+                "_block_payloads": blocks,
+                "_source_observations": [],
+            },
+            pulled_at=kickoff,
+        )
+        db.add_all([history, crawler])
+        db.commit()
+        crawler_id = crawler.id
+
+    result = bridge.promote_completed_crawler_history("EPL", record_ids={crawler_id})
+    assert result["history_promoted"] == 0
+    assert result["history_partial_enrichment"] == 1
+
+    with factory() as db:
+        saved = db.scalar(select(HistoricalMatchRecord).where(
+            HistoricalMatchRecord.league_key == "EPL",
+            HistoricalMatchRecord.provider_match_id == legacy_id,
+        ))
+        quarantined = db.get(CrawlerRecord, crawler_id)
+        assert saved is not None
+        assert saved.training_eligible is False
+        assert saved.validation_status == "accepted"
+        assert len(saved.raw_record["canonical_data_blocks"]) == 20
+        assert quarantined.status == "quarantined"
